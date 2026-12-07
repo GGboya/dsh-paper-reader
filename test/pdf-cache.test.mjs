@@ -10,7 +10,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
-import { mkdtempSync, mkdirSync, writeFileSync, utimesSync, rmSync, readFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, writeFileSync, utimesSync, rmSync, readFileSync, chmodSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -405,4 +405,25 @@ test('V6 空闲译文预取不得拆掉可见视图的懒渲染器（长文档�
   const kids = T.getChildren()
   assert.equal(kids.length, 16)
   assert.ok(kids[15].children.length > 0, '预取之后远端页仍必须能补画（这正是修前的空白页）')
+})
+
+test('H1b /api/pdf：读取出错不抛未处理的 error，连接被销毁', async (t) => {
+  const D = mkdtempSync(join(tmpdir(), 'dpr-pdf-stream-err-'))
+  mkdirSync(join(D, 'lib'), { recursive: true })
+  const pdf = join(D, 'lib', 'paper.pdf')
+  writeFileSync(pdf, '%PDF-1.4\n%%EOF\n')
+  chmodSync(pdf, 0o000) // stat 成功，open 时 EACCES
+  t.after(() => { chmodSync(pdf, 0o600); rmSync(D, { recursive: true, force: true }) })
+  const uncaught = []
+  const onUncaught = (e) => uncaught.push(e)
+  process.on('uncaughtException', onUncaught)
+  t.after(() => process.off('uncaughtException', onUncaught))
+
+  const { base, close } = await bootRoutes(D)
+  t.after(close)
+  await fetch(base + '/paper-reader/api/pdf?topic=lib&name=paper', { signal: AbortSignal.timeout(2000) })
+    .then((r) => r.arrayBuffer())
+    .catch(() => {}) // 响应被销毁，客户端读取失败是预期
+  await new Promise((r) => setTimeout(r, 50))
+  assert.deepEqual(uncaught.map((e) => e.code), [], '流错误必须被处理')
 })

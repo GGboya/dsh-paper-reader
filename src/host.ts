@@ -5,6 +5,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { createReadStream, existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs'
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
+import { pipeline } from 'node:stream'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import type { PluginConfig } from './tools.ts'
 import {
@@ -1522,7 +1523,8 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
           `attachment; filename="paper.pdf"; filename*=UTF-8''${encodeURIComponent(name)}`
       }
       res.writeHead(200, headers)
-      createReadStream(pdfPath).pipe(res)
+      // pipeline：读取中途出错（文件被删/不可读）时销毁响应，而不是抛未处理的 'error' 事件。
+      pipeline(createReadStream(pdfPath), res, () => {})
       return
     }
 
