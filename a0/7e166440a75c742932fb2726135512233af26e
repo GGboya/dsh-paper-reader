@@ -1,0 +1,19 @@
+test/storage-config.test.mjs
+  s_125eaa76b9c06e::t_6083bb56a4529d 36-39,95-97,105,109,113,115,117,119
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8-2612082032.91",
+  "base_commit_sha": "a07e166440a75c742932fb2726135512233af26e",
+  "prompts": {},
+  "sessions": {
+    "s_125eaa76b9c06e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "581abf9d-ab51-4c1a-a402-266a6a3c4282",
+        "model": "unknown"
+      },
+      "human_author": "ggboysongyuhang <ggboysongyuhang@didiglobal.com>"
+    }
+  }
+}
