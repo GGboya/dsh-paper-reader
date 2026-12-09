@@ -10,7 +10,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
-import { mkdtempSync, mkdirSync, writeFileSync, utimesSync, rmSync, readFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, writeFileSync, utimesSync, rmSync, readFileSync, chmodSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -82,6 +82,28 @@ test('H1 /api/pdf：ETag 命中 304；文件变化后 ETag 变化；download 头
   const dl = await fetch(url + '&download=1')
   assert.equal(dl.status, 200)
   assert.match(dl.headers.get('content-disposition') || '', /attachment/)
+})
+
+test('H2 /api/pdf：读流出错（stat 之后文件不可读）不得抛出未捕获的 error 事件', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, async (t) => {
+  const D = mkdtempSync(join(tmpdir(), 'dpr-pdf-stream-error-'))
+  t.after(() => rmSync(D, { recursive: true, force: true }))
+  mkdirSync(join(D, 'lib'), { recursive: true })
+  // 权限 000：stat 成功，createReadStream 打开时发出 EACCES（与 stat 之后文件被删/被锁同一条路径）。
+  const pdf = join(D, 'lib', 'paper.pdf')
+  writeFileSync(pdf, '%PDF-1.4\n%%EOF\n')
+  chmodSync(pdf, 0)
+
+  const uncaught = []
+  const onUncaught = (err) => uncaught.push(err)
+  process.on('uncaughtException', onUncaught)
+  t.after(() => process.off('uncaughtException', onUncaught))
+
+  const { base, close } = await bootRoutes(D)
+  t.after(close)
+
+  await fetch(base + '/paper-reader/api/pdf?topic=lib&name=paper', { signal: AbortSignal.timeout(2000) }).then((r) => r.arrayBuffer(), () => null)
+  await new Promise((r) => setTimeout(r, 100))
+  assert.deepEqual(uncaught.map((e) => e.code), [], '读流 error 必须被处理，不能变成 uncaughtException')
 })
 
 /* ══════════ 阅读器：loadPdf 的 GC / 并发顺序 ══════════ */
