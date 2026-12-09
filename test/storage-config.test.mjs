@@ -33,6 +33,10 @@ const { registerTools } = await import(pathToFileURL(join(REPO, 'dist', 'tools.j
 
 const isWin = process.platform === 'win32'
 const dirs = []
+// 「原样 resolve」类断言的夹具必须是**平台原生绝对路径**：Windows 上 `/tmp/x` 只缺盘符（驱动器相对），
+// resolve 会补上当前盘符变成 `D:\tmp\x`，而 join 不会——拿 POSIX 形状的夹具去比，两边必然对不上。
+const PROFILE_DIR = join(tmpdir(), 'x', 'profile')
+const ENV_DIR = join(tmpdir(), 'x', 'env')
 /** 临时目录（统一登记，after 统一清）。 */
 function tempDir(prefix = 'dpr-storage-') {
   const d = mkdtempSync(join(tmpdir(), prefix))
@@ -88,9 +92,9 @@ const skipRoot = (t) => { if (isWin || process.getuid?.() === 0) t.skip('需要 
 // ═══════════════════════════════════════════════════════════════════════════
 
 test('S1 优先级：profile > 环境变量 > 默认；空白字符串按「没配」处理（不会落到进程工作目录）', () => {
-  assert.deepEqual(S.baseLibraryDir('/tmp/x/profile', {}), { dir: join('/tmp/x/profile'), source: 'profile' }, 'profile 路径原样 resolve')
-  assert.equal(S.baseLibraryDir(undefined, { DSH_PAPER_READER_DATA: '/tmp/x/env' }).source, 'env')
-  assert.equal(S.baseLibraryDir('   ', { DSH_PAPER_READER_DATA: '/tmp/x/env' }).dir, join('/tmp/x/env'), '空白 profile 值 ⇒ 环境变量')
+  assert.deepEqual(S.baseLibraryDir(PROFILE_DIR, {}), { dir: PROFILE_DIR, source: 'profile' }, 'profile 路径原样 resolve')
+  assert.equal(S.baseLibraryDir(undefined, { DSH_PAPER_READER_DATA: ENV_DIR }).source, 'env')
+  assert.equal(S.baseLibraryDir('   ', { DSH_PAPER_READER_DATA: ENV_DIR }).dir, ENV_DIR, '空白 profile 值 ⇒ 环境变量')
   assert.equal(S.baseLibraryDir(undefined, {}).source, 'default')
   assert.equal(S.baseLibraryDir(undefined, {}).dir, join(homedir(), '.dsh-paper-reader', 'data'))
   assert.equal(S.baseLibraryDir('', {}).source, 'default', '空串不会解析成 cwd')
@@ -98,21 +102,21 @@ test('S1 优先级：profile > 环境变量 > 默认；空白字符串按「没�
 
 test('S2 生效位置：设置页 > profile；相对路径的覆盖值一律忽略；写完立刻生效，删掉立刻回落', async () => {
   const lib = newLibrary()
-  assert.equal(S.resolveLibraryDir('/tmp/x/profile').dir, join('/tmp/x/profile'))
+  assert.equal(S.resolveLibraryDir(PROFILE_DIR).dir, PROFILE_DIR)
   const target = freshTarget()
   await mkdirSync(target, { recursive: true })
   await S.writeStorageConfig(target)
-  assert.deepEqual(S.resolveLibraryDir('/tmp/x/profile'), { dir: target, source: 'file' })
+  assert.deepEqual(S.resolveLibraryDir(PROFILE_DIR), { dir: target, source: 'file' })
   assert.deepEqual(await S.readStorageConfig(), { dir: target })
   // 覆盖值是相对路径 / 坏 JSON：当作没设（绝不让文献库落到进程工作目录）
   writeFileSync(S.storageConfigPath(), JSON.stringify({ dir: 'relative/lib' }))
-  assert.equal(S.resolveLibraryDir('/tmp/x/profile').source, 'profile', '相对路径的覆盖值必须被忽略')
+  assert.equal(S.resolveLibraryDir(PROFILE_DIR).source, 'profile', '相对路径的覆盖值必须被忽略')
   writeFileSync(S.storageConfigPath(), '{not json')
-  assert.equal(S.resolveLibraryDir('/tmp/x/profile').source, 'profile', '坏 JSON 必须被忽略')
+  assert.equal(S.resolveLibraryDir(PROFILE_DIR).source, 'profile', '坏 JSON 必须被忽略')
   await S.writeStorageConfig(target)
-  assert.equal(S.resolveLibraryDir('/tmp/x/profile').source, 'file')
+  assert.equal(S.resolveLibraryDir(PROFILE_DIR).source, 'file')
   await S.clearStorageConfig()
-  assert.equal(S.resolveLibraryDir('/tmp/x/profile').source, 'profile')
+  assert.equal(S.resolveLibraryDir(PROFILE_DIR).source, 'profile')
   assert.equal(existsSync(S.storageConfigPath()), false)
   assert.ok(lib)
 })
