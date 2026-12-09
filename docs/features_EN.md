@@ -9,9 +9,11 @@ The README lists only the core capabilities; prerequisites, costs, known limitat
 - [Embedding semantic search](#embedding-semantic-search)
 - [Selection translation (formulas preserved)](#selection-translation-formulas-preserved)
 - [Notes](#notes)
+- [Highlights](#highlights)
 - [Bilingual split view (two modes)](#bilingual-split-view-two-modes)
 - [PDF dark mode](#pdf-dark-mode)
 - [Per-paper folders (incl. old-library migration)](#per-paper-folders-incl-old-library-migration)
+- [Storage directory: move the library to another disk](#storage-directory-move-the-library-to-another-disk)
 - [Nested subtopics](#nested-subtopics)
 - [Scoped asking](#scoped-asking)
 - [Long-document performance & view switching](#long-document-performance--view-switching)
@@ -90,7 +92,7 @@ That bubble has **no** "insert into chat" and **no** "copy" button, and the plug
 
 ## Notes
 
-**How to use**: selecting text still opens the original "select-to-ask" bubble exactly as before, now with two extra small buttons — **Note** saves the passage with its page, and **Global search** finds that passage in the document. Annotated passages are circled by a **dashed blue rounded box**; hover the **dashed border** (a ±5px ring around it) to read the note, click it to edit or delete — the interior of the box stays completely inert, so selecting text inside works as usual. The **Notes** button in the toolbar opens the notes window, which shares the find window's behaviour (draggable, edge-resizable, position remembered); the list is ordered by page and clicking an entry jumps back with a flash inside the box. Every entry also has a **Delete** button in its upper-right corner; click **Confirm delete** to remove it without returning to the source first. Notes taken in the Chinese column of the split view jump back correctly too.
+**How to use**: selecting text still opens the original "select-to-ask" bubble exactly as before, now with two extra small buttons — **Note** saves the passage with its page, and **Global search** finds that passage in the document. Annotated passages are circled by a **dashed blue rounded box**; hover the **dashed border** (a ±5px ring around it) to read the note, click it to edit or delete — the interior of the box stays completely inert, so selecting text inside works as usual. The **Notes** button in the toolbar opens the notes window, which shares the find window's behaviour (draggable, edge-resizable, position remembered); the list is ordered by page and clicking an entry jumps back with a flash inside the box. Every entry also has a **Delete** button in its upper-right corner; click **Confirm delete** to remove it without returning to the source first. Notes taken in the Chinese column of the split view jump back correctly too, and so do notes taken in the Chinese / bilingual view: their box is drawn in the version they were made in (the list labels them), and clicking the entry switches to that version first.
 
 **Where they live**: one `<paper>.notes.json` per paper, next to `.txt` / `.study.json`. Notes follow the paper file — they survive a browser change, and move with the library if you take it to another machine; they also move with the paper on rename/delete (deletion goes to the trash and is recoverable). The file is plain JSON, so you can back it up or migrate it by hand.
 
@@ -99,6 +101,21 @@ That bubble has **no** "insert into chat" and **no** "copy" button, and the plug
 - **No cross-tab lock**: saving is a whole-file read-modify-write. If the same paper is saved from two tabs at once, the later write wins (a note can be lost); saving concurrently with delete/rename can, in an extreme race, recreate the notes file at the old path. Accepted for a single-user plugin.
 - Anchors are character ranges in that page's text layer. If the PDF itself is replaced or re-parsed so its text layer changes, the wavy underline may no longer match; the note body is still there and the list entry jumps to the page.
 - A corrupted notes file (hand-edited invalid JSON) reads as an empty list rather than blocking the paper; fix it by replacing/removing that `.notes.json`.
+
+## Highlights
+
+**How to use it**: select text in the paper; the bubble shows a "Highlight" row with four color dots (yellow / green / blue / pink). Click a dot and the selection gets a band in that color — one click and it is saved. In the notes window (toolbar button), highlights and notes share one list (highlight entries carry a color dot and show the highlighted text or the comment); click an entry to jump to the passage. **Click a band** in the page to add a short comment, change its color, or delete it.
+
+**Notes vs. highlights**: a highlight is a marker pen — "this sentence matters", with an optional comment. A note must have a body and is drawn as a blue dashed box around the passage.
+
+**Where they live**: one `<paper>.highlights.json` per paper, next to the notes and study file, following the paper — they survive a browser change and move with the paper on rename/delete (deletion goes to the trash and is recoverable). They are stored in a **separate file** from notes: an older plugin version reading the notes file drops entries without a body as bad data, so mixing them in would lose every highlight on a downgrade.
+
+**Known limitations (stated honestly)**:
+
+- Highlights work in the original, Chinese and bilingual views. Like a note, a highlight is anchored as a character range of the page's text layer, and it remembers **which document it was made on**: the band only appears in that document — a highlight made in the Chinese view shows up when you read the Chinese version and is not drawn in the original (the texts do not correspond, so drawing it there would only put it on other words). The list labels such entries, and clicking one switches to that version before jumping; in split view, highlights made in the Chinese column are drawn only there.
+- Before a band is drawn, the text at the stored offsets is checked against the highlighted words: after the PDF is replaced, the translation is regenerated or another translation version is selected, highlights whose text has changed are no longer drawn as bands (ones that still occur exactly once on the page follow the text), while the entry and comment stay in the list — better not drawn than drawn over other words. Scanned PDFs have no text layer and cannot be highlighted (no color dots appear).
+- Same as notes: whole-file read-modify-write, no cross-tab lock; a corrupt file reads as an empty list and never blocks opening the paper.
+- Highlights live only in the local file; the companion model does **not** read them automatically (they are not part of the conversation context).
 
 ## One-click Chinese: live progress & no more truncated paragraphs
 
@@ -172,6 +189,20 @@ An existing flat library (artifacts loose in the topic folder) **does not need m
 - CLI form: `npm run migrate` (i.e. `node dist/migrate.js`), flags `--data-dir <dir>`, `--dry-run` (default; read-only, changes nothing) / `--apply` / `--rollback <log>`, `--yes`, `--no-hash`; usage errors exit 64, and a corrupt migration log **fails loudly pointing at the line** instead of the classic "rolled back 0 files" false success.
 - Running transcriptions or translations block migration (409 busy); execution yields the event loop file-by-file and does not freeze other requests.
 
+## Storage directory: move the library to another disk
+
+The library defaults to `~/.dsh-paper-reader/data` (on Windows: `C:\Users\<you>\.dsh-paper-reader\data`). Imported PDFs, transcripts, generated translations, notes and study records all live there. If the system drive is tight on space, point it somewhere else under **Settings → Paper Reader → Storage directory**.
+
+- **Takes effect immediately on save** — no restart. Precedence: the settings page > the profile's `dataDir` > the `DSH_PAPER_READER_DATA` environment variable > the default location; "Reset to default" falls back to the later ones without moving any file.
+- **Move existing papers too** (checkbox): the whole library (including the trash and translation versions) is **copied** to the new directory; the plugin switches only after every file has been checked against the manifest and its size, and the settings card shows copy progress. If it fails midway (disk full, no permission, file in use) **nothing is switched** and the original library is untouched.
+- **Files in the original directory are never deleted automatically.** Once the new location looks right, delete the old directory yourself to reclaim the space — the plugin will not do it for you, because deleting is irreversible.
+- Unchecked means **switch only**: current papers stay where they are and the library shows the contents of the new directory. That directory must be empty (or not exist yet) or already be a library — unrelated folders are never forced into reading as a library.
+- **Costs and known limitations**:
+  - A companion chat's working directory is the absolute path at creation time. After the storage location changes, **past chats are not deleted but no longer show under their paper** (they still point at the old directory); switch back and they reappear.
+  - The translation environment `.venv-pdf2zh` does not move with the library: the existing one keeps being used, no reinstall. To take it off the system drive too, delete the `.venv-pdf2zh` next to the old directory — the next translation reinstalls it next to the new one.
+  - When the drive the settings point to is unplugged (external disk, USB stick), the sidebar reports "storage directory unavailable" and the `list_papers` tool reports the reason instead of showing an empty library; plug it back in and refresh.
+  - A drive root, system directory, user directory, the dsh data directory, the temp directory, **or any of their parents** cannot be the storage directory.
+
 ## Nested subtopics
 
 Topics can contain subtopics to any depth (limits: 16 levels, 100 chars per segment); rename and move-under-another-parent are supported.
@@ -179,6 +210,7 @@ Topics can contain subtopics to any depth (limits: 16 levels, 100 chars per segm
 - Deleting a non-empty topic still goes through the clear-plan + typed-name confirmation: the plan lists every paper in the **entire subtree**, and any paper with a running session or in-flight translation blocks the delete (409) — you never see just the first level.
 - Creating / renaming / uploading runs **collision prechecks**: hitting an existing paper folder, old flat-layout artifacts, or a same-name-different-case object is a 409 naming the real on-disk entry — data is never silently shadowed.
 - Over-long topic names from old libraries (beyond current limits) can still be **deleted, renamed, and cleared** (boundary operations skip the length limit); you just cannot create new structures with those names.
+- **Drag a paper onto another topic**: drop the paper row on the target topic to move it — the same path as "⋯ → Move to..." (the PDF, translations, notes, highlights and study records move together; past chats are kept but detach from the new location). Hovering over a collapsed topic for a moment expands it, so deep subtopics are reachable without letting go first; dropping back on the current topic is a no-op. Moving a topic itself still uses "Move to..." — topics are not draggable, to avoid clashing with the official sidebar's drag handle.
 
 ## Scoped asking
 
@@ -214,7 +246,7 @@ Aimed at papers of dozens or hundreds of pages, and at reading that keeps flippi
 - Deletion = **moved to trash** `data/.trash/<timestamp>/` (with a manifest). The **Trash** button at the top of the sidebar shows what is in there, with **Restore** or **Delete forever** per entry and a one-click **Empty trash**; the trash is never cleaned up automatically, so empty it by hand when needed
 - **Restore** puts the whole paper back into its **original topic** (recreating the topic if it was deleted; a paper deleted from the legacy flat layout is gathered into a per-paper folder). It **never overwrites**: if a paper with the same name is already there, the restore is refused and the conflict is named. Past chats of the paper are listed under it again (deletion never touched the sessions themselves)
 - Besides papers, the trash also lists hidden files such as `.DS_Store` that were taken along by "clear topic" or "delete topic" (shown as "Other files from topic X"); they can be restored or deleted forever as well. Entries that cannot be restored safely (no manifest, PDF missing, original topic path gone) say so and only offer **Delete forever**
-- Files moved to trash = the paper's same-named artifacts: `<paper>.pdf`, `.txt`, `.pages.json`, `.transcript.json`, `.mineru.md`, `.mineru.json`, `.embeddings.json`, `.study.json`, `.notes.json`, plus translation variants `<paper>-en.pdf` / `-zh.pdf` / `-dual.pdf` (including leftover `.tmp-*`); chat history is **not** deleted (it lives in dsh's session store)
+- Files moved to trash = the paper's same-named artifacts: `<paper>.pdf`, `.txt`, `.pages.json`, `.transcript.json`, `.mineru.md`, `.mineru.json`, `.embeddings.json`, `.study.json`, `.notes.json`, `.highlights.json`, plus translation variants `<paper>-en.pdf` / `-zh.pdf` / `-dual.pdf` (including leftover `.tmp-*`); chat history is **not** deleted (it lives in dsh's session store)
 - **Preconditions**: deletion/rename/move is refused while the paper has a running session, a translation in progress, or another delete/rename/move in flight
 - **Safety boundary**: deletes/renames/moves only ever touch the library directory; path traversal (`..`, absolute paths, symlink escapes) is rejected; a mid-way failure rolls back already-moved files
 - After a rename/move: transcripts/translations/study profiles/notes move along; past chat sessions are **kept** but no longer listed under the new location (session ids encode the old location); case-only renames work on macOS/Windows

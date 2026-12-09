@@ -985,7 +985,7 @@ function loadReader({ innerWidth = 1200, store: storeInit = null } = {}) {
       getViewMode: () => viewMode,
       getVariant: () => zhVariant,
       setTrResp: (r) => { ctrl.trResp = r },
-      openSplit, getPdfDocZh: () => pdfDocZh,
+      openSplit, getPdfDocZh: () => pdfDocZh, loadViewDoc,
       // 同步滚动开关（模式 B）：偏好读写 + 两处同步 + 一次性对齐
       onSplitScroll, alignSplit, attachSplitScroll, teardownSplit, updateSyncToggle, columnPages,
       setSyncScroll, getSyncScroll: () => syncScroll, readSyncPref, SYNC_SCROLL_KEY, variantKey,
@@ -1676,6 +1676,36 @@ test('F3 刷新后恢复分屏：openSplit 必须先 await ensurePdfjs（pdf.js 
   const atLib = body.indexOf('pdfjsLib.getDocument')   // 注释里也提到 pdfjsLib，所以盯调用点
   assert.ok(atEnsure > 0, `openSplit 必须先 await ensurePdfjs（F3）`)
   assert.ok(atLib > atEnsure, `ensurePdfjs 必须在触 pdfjsLib 之前：ensure@${atEnsure} lib@${atLib}`)
+})
+
+test('F4 刷新后恢复中文版/对照版：loadViewDoc 也必须先等 ensurePdfjs（单文档视图同一竞态）', async () => {
+  const R = loadReader()
+  R.t.setCurrent({ topic: 'lib', name: 'paper' })
+  const urls = []
+  const stubDoc = {
+    numPages: 2,
+    getPage: async () => ({
+      getViewport: () => viewport(),
+      render: () => ({ promise: Promise.resolve() }),
+      getTextContent: () => ({ items: [] }),
+      destroy: async () => {},
+    }),
+  }
+  const lib = {
+    GlobalWorkerOptions: {},
+    TextLayer: class { async render() {} },
+    getDocument: ({ url }) => { urls.push(url); return { promise: Promise.resolve(stubDoc) } },
+  }
+  R.t.armColdPdfjs(lib)   // pdfjsLib 未就绪；旧实现在这里直接 ReferenceError，被 openPaper 吞成「退回原文」
+  const doc = await R.t.loadViewDoc('zh')
+  assert.equal(doc, stubDoc)
+  assert.ok(urls.some((u) => u.includes('variant=zh')), `必须真的加载中文版：${JSON.stringify(urls)}`)
+  // 结构层也守住顺序：ensurePdfjs 早于第一次 getDocument（2026-12-09 真机间歇复现）
+  const at = SCRIPT_SRC.indexOf('function loadViewDoc(')
+  const body = SCRIPT_SRC.slice(at, SCRIPT_SRC.indexOf('\n}\n', at))
+  const atEnsure = body.indexOf('ensurePdfjs()')
+  const atGet = body.indexOf('.getDocument(')
+  assert.ok(atEnsure > 0 && atGet > atEnsure, `loadViewDoc 必须先 ensurePdfjs 再 getDocument：${atEnsure}/${atGet}`)
 })
 
 test('D1 无任何变体时「对照/分屏」按钮可见但 disabled，且 title 说明原因（队长裁定）', () => {

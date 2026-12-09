@@ -20,6 +20,7 @@ import { createHash } from 'node:crypto'
 import { basename, dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { dshHome, isPaperDir, isPaperPDF, resolveDataDir } from './library.ts'
+import { resolveLibraryDir } from './storage-config.ts'
 import { matchArtifactName, PAPER_STEM_SUFFIXES, TRASH_DIR } from './library-manage.ts'
 
 export const DONE_MARKER = '.migration-v1.done'
@@ -896,6 +897,8 @@ export function migrateMain(argv: string[] = process.argv.slice(2)): number {
   const dataDir = arg('--data-dir')
   const mode = argv.includes('--apply') ? 'apply' : argv.includes('--rollback') ? 'rollback' : 'dry-run'
   const home = arg('--home')
+  // 没给 --data-dir 时用**生效**的文献库：用户在「设置 → 存储目录」里搬过库的话，命令行也要跟着指过去
+  const effectiveDir = () => resolveLibraryDir(undefined, home).dir
   if (argv.includes('--help') || argv.includes('-h')) {
     console.log(USAGE)
     return 0
@@ -907,18 +910,18 @@ export function migrateMain(argv: string[] = process.argv.slice(2)): number {
         console.error('回滚需要日志路径：--rollback <migration-log.jsonl>')
         return 64
       }
-      const r = rollbackMigration(dataDir ?? resolveDataDir(), logPath)
+      const r = rollbackMigration(dataDir ?? effectiveDir(), logPath)
       console.log(`已回滚 ${r.restored} 个文件；删除空目录 ${r.dirsRemoved.length} 个。`)
       return 0
     }
-    const plan = planMigration(dataDir ?? resolveDataDir(), home ?? dshHome())
+    const plan = planMigration(dataDir ?? effectiveDir(), home ?? dshHome())
     console.log(formatMigrationReport(plan))
     if (mode === 'dry-run') return 0
     if (!argv.includes('--yes')) {
       console.error('执行迁移需要显式 --yes（先人工核对上面的干跑报告）')
       return 64
     }
-    const r = runMigration(dataDir ?? resolveDataDir(), { hash: !argv.includes('--no-hash'), ...(home ? { home } : {}) })
+    const r = runMigration(dataDir ?? effectiveDir(), { hash: !argv.includes('--no-hash'), ...(home ? { home } : {}) })
     if (r.partial) {
       console.log(`⚠️ 部分完成：复制 ${r.copied}，删除源 ${r.removed}；**跳过 ${r.skippedPapers.length} 篇**（源文件原地未动）：`)
       for (const sp of r.skippedPapers) console.log(`   · ${sp.paper}：${sp.reason}（${sp.code}）`)

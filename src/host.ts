@@ -18,7 +18,6 @@ import {
   paperDirAncestor,
   paperPdfPath,
   paperRefFor,
-  resolveDataDir,
   resolvePaper,
   resolveUploadTopic,
   validateEntryBoundary,
@@ -123,6 +122,20 @@ import {
 } from './migrate.ts'
 import { noteOrigin } from './origin.ts'
 import { deleteNote, isNoteError, readNotes, upsertNote } from './notes.ts'
+import { deleteHighlight, isHighlightError, readHighlights, upsertHighlight } from './highlights.ts'
+import {
+  RelocateError,
+  baseLibraryDir,
+  checkStorageTarget,
+  clearStorageConfig,
+  ensureLibraryDir,
+  libraryStats,
+  relocateLibrary,
+  resolveLibraryDir,
+  sessionPrefixFor as scopedSessionPrefix,
+  sessionScopeFor,
+  type RelocateProgress,
+} from './storage-config.ts'
 import { isOpenCodeEndpoint, openCodeSessionId } from './opencode.ts'
 import {
   clearThemeConfig,
@@ -258,7 +271,13 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
   const workspaceRegistry = (ctx as unknown as { workspaceRegistry?: WorkspaceRegistryLike }).workspaceRegistry
   const agentDefaultModel = (ctx as unknown as { agentDefaultModel?: AgentDefaultModelLike }).agentDefaultModel
   const llm = (ctx as unknown as { llm?: HarnessLlmLike }).llm
-  const dataDir = resolveDataDir(config.dataDir)
+  /** 生效的文献库根目录：每次现算——设置页改了存储目录立刻生效，不用重启（见 src/storage-config.ts）。 */
+  const libDir = (): string => resolveLibraryDir(config.dataDir).dir
+  // 基准位置（profile / 环境变量 / 默认）是我们自己的目录：启动时不存在就建（与改造前一致）。
+  // 设置页指定的目录不代建：磁盘没接上时界面要如实显示「不可用」，而不是悄悄建出一个空库。
+  ensureLibraryDir(resolveLibraryDir(config.dataDir))
+  /** 搬迁进度（设置面板轮询用）：同一时刻只会有一次搬迁。 */
+  let relocateState: RelocateProgress | null = null
   const harnessModel = () => {
     try { return currentHarnessModel(agentDefaultModel, llm) } catch { return null }
   }
@@ -283,7 +302,7 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
     if (topic) args.topic = topic
     if (name) args.name = name
     try {
-      return resolvePaper(dataDir, args)
+      return resolvePaper(libDir(), args)
     } catch {
       // 原先普通 Error 会冒泡成 500 且把「PDF 不存在: /abs/path」这类绝对路径写进响应体；
       // 这里统一成 404 + 只含名称的文案（读路径也一样，语义更准且不泄露服务端路径）。
@@ -291,9 +310,13 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
     }
   }
 
-  /** 每篇文献的伴读会话 id（确定性，重启/刷新后可续）；n 支持同文献多会话（会话1/2/…）。 */
+  /** 每篇文献的伴读会话 id（确定性，重启/刷新后可续）；n 支持同文献多会话（会话1/2/…）。
+   *  形如 `dpr-<base64url(topic/name)>`；设置页把存储目录指到别处后变成 `dps-<位置>-<…>`
+   *  ——会话的工作目录是创建时的绝对路径，换盘后旧会话对不上新位置，按位置区分它们才会「脱钩」
+   *  而不是留下一批工作目录已失效的会话（规则与 tools.ts / 客户端共用 storage-config.ts）。 */
+  const sessionScope = () => sessionScopeFor(resolveLibraryDir(config.dataDir), config.dataDir)
   const sessionPrefixFor = (ref: { topic: string; name: string }) =>
-    `dpr-${Buffer.from(`${ref.topic}/${ref.name}`).toString('base64url')}`
+    scopedSessionPrefix(ref.topic, ref.name, sessionScope())
 
   /** 扫描某文献的全部伴读会话（不过滤）：按 dsh 会话列表过滤 id 前缀；兼容 v1 无后缀旧会话=会话1。
    *  n 的分配必须基于这份全量扫描（含归档/空白）——用过滤后的列表算 maxN 会跟
@@ -345,7 +368,7 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
   const workspaceCache = new Map<string, string>()
   /** 删/改/清空一个专题（可能是路径）后，把**整棵子树**的工作区缓存键清掉（方案 §B2.4）。 */
   const dropWorkspaceCache = (topicPath: string) => {
-    const base = join(dataDir, ...topicPath.split('/').filter(Boolean))
+    const base = join(libDir(), ...topicPath.split('/').filter(Boolean))
     const prefix = base.endsWith(sep) ? base : base + sep
     for (const k of [...workspaceCache.keys()]) {
       if (k === base || k.startsWith(prefix)) workspaceCache.delete(k)
@@ -448,7 +471,7 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
 
   /** 专题级会话准入：该专题内任一篇文献会话状态不明/在跑 → 拒绝。 */
   const requireTopicSessionsClear = async (topic: string, res: Res): Promise<boolean> => {
-    for (const p of listPapers(dataDir, topic)) {
+    for (const p of listPapers(libDir(), topic)) {
       if (!(await requireSessionClear(p, res))) return false
     }
     return true
@@ -478,6 +501,25 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
   /** 正在转录的文献（`topic\u0000name`）：/migrate 的 busy 门用（评审 E3）。 */
   const activeTranscribes = new Set<string>()
 
+  /** 换到 `to` 之后会有多少个伴读会话与新位置脱钩（会话 id 按存储位置区分，见 sessionPrefixFor）。
+   *  只数当前库里论文名下的会话；会话服务不可用时返回 null（不假装是 0，前端据此不报数字）。 */
+  const detachedSessionCount = async (from: string, to: string): Promise<number | null> => {
+    const prevScope = sessionScope()
+    const nextScope = sessionScopeFor({ dir: to, source: 'file' }, config.dataDir)
+    if (nextScope === prevScope) return 0
+    if (typeof sessionController?.list !== 'function') return null
+    try {
+      const prefixes = new Set(listPapers(from).map((p) => scopedSessionPrefix(p.topic, p.name, prevScope)))
+      const all = await sessionController.list({}, AbortSignal.timeout(15_000))
+      return all.items.filter((s) => {
+        for (const pre of prefixes) if (s.sessionId === pre || s.sessionId.startsWith(pre + '-')) return true
+        return false
+      }).length
+    } catch {
+      return null
+    }
+  }
+
   /**
    * 该范围（或其子树）是否有写操作在途。读路径**不阻塞**（方案 §B3.2：fail-soft），
    * 只在提示里如实说「正在被修改，本次只给了 N 篇」。
@@ -504,9 +546,9 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
   /** 全库在飞译文（评审 E3 的 busy 门）：迁移会搬走这些论文的产物，必须等它们完成。 */
   const translationBusyPapers = (): string[] => {
     const out: string[] = []
-    for (const p of listPapers(dataDir)) {
+    for (const p of listPapers(libDir())) {
       try {
-        if (zhStatus(paperRefFor(dataDir, p.topic, p.name)).busy) out.push(`${p.topic}/${p.name}`)
+        if (zhStatus(paperRefFor(libDir(), p.topic, p.name)).busy) out.push(`${p.topic}/${p.name}`)
       } catch { /* 读不到的单篇不阻塞迁移（迁移自己会如实报 unreadable/冲突） */ }
     }
     return out
@@ -536,20 +578,20 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
       } catch {
         throw notFound('文献不存在（path 指向的文件不可读）')
       }
-      assertInside(realDataDir(dataDir), real) // 越界/符号链接逃逸 → 400 escape-rejected
-      return resolvePaper(dataDir, { path: abs })
+      assertInside(realDataDir(libDir()), real) // 越界/符号链接逃逸 → 400 escape-rejected
+      return resolvePaper(libDir(), { path: abs })
     }
     // exactOptionalPropertyTypes: true —— 不能把 undefined 直接挂到可选属性上
     const args: { topic?: string; name?: string } = {}
     if (body.topic !== undefined) args.topic = body.topic
     if (body.name !== undefined) args.name = body.name
-    return resolvePaper(dataDir, args)
+    return resolvePaper(libDir(), args)
   }
 
   /** 破坏性路由用的文献定位：把 resolvePaper 的普通 Error 统一成 404（含符号链接 .pdf 的情况）。 */
   const resolveLibraryPaper = (topic: string, name: string): PaperRef => {
     try {
-      return resolvePaper(dataDir, { topic, name })
+      return resolvePaper(libDir(), { topic, name })
     } catch {
       throw notFound(`文献不存在：${name}`)
     }
@@ -617,9 +659,16 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
     if (sub === '/api/library' && req.method === 'GET') {
       // F-C：pdfPath 必须按**该篇实际所在布局**给（新布局论文夹 / 旧布局平铺）。
       // 写死新布局会让未迁移旧库里的平铺论文 pdfPath 指向不存在的路径（直接影响用户现在正在用的库）。
-      const papers = listPapers(dataDir).map((p) => ({ ...p, pdfPath: paperPdfPath(dataDir, p.topic, p.name) }))
+      // 存储目录可用性如实带出去（storage）：设置页指向的磁盘没接上时，侧栏要显示「目录不可用」，
+      // 不能让用户以为文献库空了。基准目录缺了就建（与改造前一致）；设置页指定的目录不代建。
+      const loc = resolveLibraryDir(config.dataDir)
+      const avail = ensureLibraryDir(loc)
+      const storage = avail.ok
+        ? { dir: loc.dir, source: loc.source, available: true }
+        : { dir: loc.dir, source: loc.source, available: false, error: avail.error }
+      const papers = listPapers(loc.dir).map((p) => ({ ...p, pdfPath: paperPdfPath(loc.dir, p.topic, p.name) }))
       // topics 保持「一级子目录」语义（既有调用方/测试），新增 tree = 完整嵌套树（子专题 UI 用）
-      json(res, 200, { dataDir, topics: listTopics(dataDir), papers, tree: listTopicTree(dataDir) })
+      json(res, 200, { dataDir: loc.dir, topics: listTopics(loc.dir), papers, tree: listTopicTree(loc.dir), storage })
       return
     }
 
@@ -633,7 +682,7 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
         // mkdir(recursive) 天然能一次建多级（方案 §B2.2「天然建多级」）；这里挡的是父链里**已存在**的那几段
         // ——符号链接 / 指向库外的段一律拒（不隐式穿越），不存在的段交给 mkdir 创建。
         const name = validateTopicPath(body.name, false)
-        const root = realDataDir(dataDir)
+        const root = realDataDir(libDir())
         const segs = name.split('/')
         const leaf = segs[segs.length - 1]!
         const parentSegs = segs.slice(0, -1)
@@ -661,7 +710,7 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
         }
         for (let i = 1; i < segs.length; i++) {
           if (!existsSync(join(root, ...segs.slice(0, i)))) break
-          resolveTopicDir(dataDir, segs.slice(0, i).join('/'))
+          resolveTopicDir(libDir(), segs.slice(0, i).join('/'))
         }
         const dir = join(root, ...segs)
         // 目标本身已是论文目录（嵌套层）→ 409：它在列表里会被当成论文，永远不是可用的专题。
@@ -669,7 +718,7 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
           throw new ManageError('target-exists', 409, `已存在同名论文：${leaf}（不能当专题）`, { conflicts: [leaf] })
         }
         // 已存在 → 必须是真目录且不是符号链接（与 upload 同一条链路）；不存在 → 词法层已保证不越界
-        if (existsSync(dir)) resolveTopicDir(dataDir, name)
+        if (existsSync(dir)) resolveTopicDir(libDir(), name)
         else assertInside(root, dir)
         await mkdir(dir, { recursive: true })
         json(res, 200, { ok: true, topic: name })
@@ -708,12 +757,12 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
       // 顺序：目标目录的全部校验都在**读 body 之前**——越界目标不消费请求体、不碰盘。
       let dir: string
       try {
-        dir = resolveUploadTopic(dataDir, topicPath)
+        dir = resolveUploadTopic(libDir(), topicPath)
       } catch (err) { json(res, 400, { error: readableError(err), code: 'escape-rejected' }); return }
       // 我们的加严：上游放行「real 落在库内」的符号链接专题，我们一律拒（评审 §B 点名表扬）。
       try {
-        if (existsSync(dir)) resolveTopicDir(dataDir, topicPath)
-        else assertInside(realDataDir(dataDir), dir)
+        if (existsSync(dir)) resolveTopicDir(libDir(), topicPath)
+        else assertInside(realDataDir(libDir()), dir)
       } catch (err) {
         if (libFail(res, err)) return
         throw err
@@ -727,7 +776,7 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
       //    「文件夹优先」规则会永久遮蔽它们（学习进度不可见、产物从 API 不可删）。
       // ④ B3：仅大小写不同的同名目录 / 平铺文件 ⇒ 409，文案点名磁盘上的真实冲突对象。
       try {
-        const root = realDataDir(dataDir)
+        const root = realDataDir(libDir())
         const paperSeg = paperDirAncestor(root, topicPath.split('/'))
         if (paperSeg) {
           throw new ManageError('target-exists', 409, `专题路径落在论文目录里，不能上传：${paperSeg}`, { conflicts: [paperSeg] })
@@ -825,7 +874,7 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
         return
       }
       try {
-        const plan = planPaperDelete(dataDir, topic, name)
+        const plan = planPaperDelete(libDir(), topic, name)
         const ref = resolveLibraryPaper(plan.topic, plan.name)
         const sessions = await sessionInfo(ref)
         const zh = zhStatus(ref)
@@ -855,14 +904,14 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
       if (topicPath === null) return
       await withInflight(`paper\u0000${topicPath}\u0000${String(body.name ?? '')}`, res, async () => {
         try {
-          const plan = planPaperDelete(dataDir, body.topic, body.name)
+          const plan = planPaperDelete(libDir(), body.topic, body.name)
           const ref = resolveLibraryPaper(plan.topic, plan.name)
           const sessions = await sessionInfo(ref)          // 全部前提先校验，再动手
           if (!(await requireSessionClear(ref, res))) return
           if (zhStatus(ref).busy) {
             throw new ManageError('translation-busy', 409, '该文献正在生成译文，请等待完成后再删除', {})
           }
-          const r = deletePaper(dataDir, plan.topic, plan.name)
+          const r = deletePaper(libDir(), plan.topic, plan.name)
           // `deleted` = 上游字段名（上游用例断言），`moved` = 我们的；同源同义
           json(res, 200, { ...r, deleted: r.moved, sessions: toWire(sessions) })
         } catch (err) {
@@ -885,14 +934,14 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
         try {
           // 先校验名称/越界/存在（planPaperDelete 内部做全套检查）——不能先 resolvePaper：
           // 非法名会在那里抛出非 ManageError 的普通错误，被外层记成 500。
-          const plan = planPaperDelete(dataDir, body.topic, body.name)
+          const plan = planPaperDelete(libDir(), body.topic, body.name)
           const ref = resolveLibraryPaper(plan.topic, plan.name)
           const sessions = await sessionInfo(ref)
           if (!(await requireSessionClear(ref, res))) return
           if (zhStatus(ref).busy) {
             throw new ManageError('translation-busy', 409, '该文献正在生成译文，请等待完成后再重命名', {})
           }
-          const r = renamePaper(dataDir, ref.topic, ref.name, rawTo)
+          const r = renamePaper(libDir(), ref.topic, ref.name, rawTo)
           // 会话 id 内嵌 topic/name → 改名后旧会话不再出现在该文献的列表里（不删除，如实回显）
           json(res, 200, { ...r, name: r.to, detachedSessions: sessions.total })
         } catch (err) {
@@ -912,14 +961,14 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
       if (topicPath === null || toTopic === null) return
       await withInflight(`paper\u0000${topicPath}\u0000${String(body.name ?? '')}`, res, async () => {
         try {
-          const plan = planPaperDelete(dataDir, topicPath, body.name)
+          const plan = planPaperDelete(libDir(), topicPath, body.name)
           const ref = resolveLibraryPaper(plan.topic, plan.name)
           const sessions = await sessionInfo(ref)
           if (!(await requireSessionClear(ref, res))) return
           if (zhStatus(ref).busy) {
             throw new ManageError('translation-busy', 409, '该文献正在生成译文，请等待完成后再移动', {})
           }
-          const r = movePaper(dataDir, plan.topic, plan.name, toTopic)
+          const r = movePaper(libDir(), plan.topic, plan.name, toTopic)
           json(res, 200, { ...r, topic: r.toTopic, name: r.name, detachedSessions: sessions.total })
         } catch (err) {
           if (!libFail(res, err)) throw err
@@ -954,7 +1003,7 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
           if (body.confirmName !== undefined && body.confirmName !== name) {
             throw new ManageError('confirm-mismatch', 400, '需要 confirmName 与 name 完全一致才允许删除专题', {})
           }
-          const plan = planTopicDelete(dataDir, name)     // 全部前提先校验，再动手
+          const plan = planTopicDelete(libDir(), name)     // 全部前提先校验，再动手
           if (plan.entries.length > 0) {
             // clearEndpoint：非空专题的「下一步」——UI 据此进入**批量清空**中间态（上游评论第 10 条）
             throw new ManageError('topic-not-empty', 409, `专题内还有 ${plan.entries.length} 个条目（${plan.papers.length} 篇文献），请用批量清空或先逐篇删除`, {
@@ -966,11 +1015,11 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
           }
           if (!(await requireTopicSessionsClear(plan.name, res))) return
           let busy = 0
-          for (const p of listPapers(dataDir, plan.name)) {
+          for (const p of listPapers(libDir(), plan.name)) {
             if (zhStatus(resolveLibraryPaper(p.topic, p.name)).busy) busy++
           }
           if (busy > 0) throw new ManageError('translation-busy', 409, '该专题有正在生成译文的文献，请等待完成后再删除', {})
-          const r = deleteTopic(dataDir, plan.name)
+          const r = deleteTopic(libDir(), plan.name)
           dropWorkspaceCache(plan.name)  // 清掉指向已删目录（含子树）的工作区缓存
           json(res, 200, { ...r, archivedSessionsNote: true })
         } catch (err) {
@@ -998,11 +1047,11 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
       await withInflight(`topic\u0000${topicPath}`, res, async () => {
         try {
           const name = topicPath
-          const plan = planTopicDelete(dataDir, name)      // 复用同一个「存在且合法」校验
+          const plan = planTopicDelete(libDir(), name)      // 复用同一个「存在且合法」校验
           if (!(await requireTopicSessionsClear(plan.name, res))) return
           let busy = 0
           let detached = 0
-          for (const p of listPapers(dataDir, plan.name)) {
+          for (const p of listPapers(libDir(), plan.name)) {
             const ref = resolveLibraryPaper(p.topic, p.name)
             const s = await sessionInfo(ref)
             if (s.unknown) {
@@ -1013,7 +1062,7 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
             if (zhStatus(ref).busy) busy++
           }
           if (busy > 0) throw new ManageError('translation-busy', 409, '该专题有正在生成译文的文献，请等待完成后再重命名', {})
-          const r = renameTopic(dataDir, plan.name, toPath)
+          const r = renameTopic(libDir(), plan.name, toPath)
           dropWorkspaceCache(plan.name)
           // 响应补 `topic`（上游 UI/文档读法）——我们的 RenameResult 用 from/to
           json(res, 200, { ...r, topic: r.to, detachedSessions: detached })
@@ -1037,7 +1086,7 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
       const topic = badTopicPath(res, rawTopic, true)
       if (topic === null) return
       try {
-        const plan = planTopicClear(dataDir, topic)
+        const plan = planTopicClear(libDir(), topic)
         // D（评审 D2）：确认框必须逐篇列出**整棵子树**的论文。旧实现只遍历根层 `plan.papers`
         // ⇒ 子专题里的论文不在「将删除什么」清单里，而 `papersCount` 却包含子树（两个数字自相矛盾，
         // 用户在确认框里根本看不到要删的子专题论文）。
@@ -1093,7 +1142,7 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
       }
       await withInflight(`topic\u0000${topicPath}`, res, async () => {
         try {
-          const plan = planTopicClear(dataDir, topicPath)   // 存在性 404 / 越界 400 / 符号链接专题 400
+          const plan = planTopicClear(libDir(), topicPath)   // 存在性 404 / 越界 400 / 符号链接专题 400
           if (plan.papersCount === 0) {
             throw new ManageError('bad-request', 400, '专题已为空，请用删除专题', { clearEndpoint: '/api/library/delete-topic' })
           }
@@ -1112,7 +1161,7 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
           if (busyTrans.length > 0) {
             throw new ManageError('translation-busy', 409, `以下文献正在生成译文，请等待完成后再清空：${busyTrans.join('、')}`, { papers: busyTrans })
           }
-          const r = clearTopic(dataDir, plan.topic)
+          const r = clearTopic(libDir(), plan.topic)
           dropWorkspaceCache(plan.topic)     // 清掉指向已清空目录（含子树）的工作区缓存
           json(res, 200, { ...r, detachedSessions: detached, archivedSessionsNote: true })
         } catch (err) {
@@ -1130,7 +1179,7 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
        历史伴读会话随之回到它名下（会话本体删除时本来就没动）。 */
     if (sub === '/api/library/trash' && req.method === 'GET') {
       try {
-        json(res, 200, listTrash(dataDir))
+        json(res, 200, listTrash(libDir()))
       } catch (err) {
         if (!libFail(res, err)) throw err
       }
@@ -1140,7 +1189,7 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
     if (sub === '/api/library/trash/restore' && req.method === 'POST') {
       const body = (await readBody(req)) as { id?: unknown }
       try {
-        const r = restoreTrashItem(dataDir, body.id)
+        const r = restoreTrashItem(libDir(), body.id)
         // 目录是新建的 ⇒ 指向旧目录的工作区缓存作废，下次建会话时重新注册
         dropWorkspaceCache(r.topic)
         let sessions = { total: 0, running: 0 }
@@ -1161,7 +1210,7 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
     if (sub === '/api/library/trash/purge' && req.method === 'POST') {
       const body = (await readBody(req)) as { id?: unknown }
       try {
-        json(res, 200, purgeTrashItem(dataDir, body.id))
+        json(res, 200, purgeTrashItem(libDir(), body.id))
       } catch (err) {
         if (!libFail(res, err)) throw err
       }
@@ -1176,10 +1225,113 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
         return
       }
       try {
-        json(res, 200, emptyTrash(dataDir))
+        json(res, 200, emptyTrash(libDir()))
       } catch (err) {
         if (!libFail(res, err)) throw err
       }
+      return
+    }
+
+    /* ── 存储目录：设置面板的读写口 + 整库搬迁 ──────────────────────────────────
+       文献库默认在 ~/.dsh-paper-reader/data（Windows 上落在系统盘 C:）。论文、转录缓存、译文、笔记
+       都存进去，C 盘容易被吃满——这里让用户把它指到别的磁盘。规则与实现在 src/storage-config.ts：
+         · GET     回显生效位置 / 来源 / 可用性 / 体量。路径本身就是用户要看的东西，不脱敏；
+         · DELETE  清掉设置页的覆盖，回落到 profile 的 dataDir / 环境变量 / 默认（不移动、不删除任何文件）；
+         · POST check    只校验 + 出预览：确认框里的数字（多少篇、多大、多少会话会脱钩）全部来自这里；
+         · POST relocate 执行切换：confirm=relocate-library 是**必需**的栅栏（与布局迁移同一口径）；
+         · GET  status   搬迁进度：大库复制要几分钟，设置面板轮询它显示进度。
+       任何一条路径都**不会删除原目录的文件**；中途失败时原库与配置一字未动。 */
+    const storagePayload = async () => {
+      const loc = resolveLibraryDir(config.dataDir)
+      const base = baseLibraryDir(config.dataDir)
+      const avail = ensureLibraryDir(loc)
+      return {
+        dir: loc.dir,
+        source: loc.source,
+        baseDir: base.dir,
+        available: avail.ok,
+        ...(avail.ok ? {} : { error: avail.error }),
+        stats: await libraryStats(loc.dir),
+        relocating: relocateState !== null,
+      }
+    }
+    if (sub === '/api/storage' && req.method === 'GET') {
+      json(res, 200, await storagePayload())
+      return
+    }
+    if (sub === '/api/storage' && req.method === 'DELETE') {
+      await clearStorageConfig()
+      workspaceCache.clear() // 目录换了：工作区缓存里的键全是旧位置的绝对路径
+      json(res, 200, { ok: true, ...(await storagePayload()) })
+      return
+    }
+    if (sub === '/api/storage/check' && req.method === 'POST') {
+      const body = (await readBody(req)) as { dir?: unknown; migrate?: unknown }
+      const migrate = body.migrate === true
+      const from = libDir()
+      const verdict = checkStorageTarget(body.dir, { from, migrate })
+      if (!verdict.ok) {
+        json(res, 400, { error: verdict.error, code: verdict.code })
+        return
+      }
+      json(res, 200, {
+        ok: true, dir: verdict.target.dir, state: verdict.target.state, migrate, from,
+        stats: await libraryStats(from),
+        detachedSessions: await detachedSessionCount(from, verdict.target.dir),
+      })
+      return
+    }
+    if (sub === '/api/storage/relocate' && req.method === 'POST') {
+      const body = (await readBody(req)) as { dir?: unknown; migrate?: unknown; confirm?: unknown }
+      if (body.confirm !== 'relocate-library') {
+        json(res, 400, { error: '需要 confirm=relocate-library 才允许切换存储目录（请先 POST /api/storage/check 核对预览）', code: 'confirm-mismatch' })
+        return
+      }
+      const migrate = body.migrate === true
+      const from = libDir()
+      // 执行前重新校验一遍：预览之后盘上的情况可能变了
+      const verdict = checkStorageTarget(body.dir, { from, migrate })
+      if (!verdict.ok) {
+        json(res, 400, { error: verdict.error, code: verdict.code })
+        return
+      }
+      await withInflight('migrate\u0000library', res, async () => {
+        try {
+          // 与布局迁移同口径的 busy 门：复制期间不允许有删除/改名/转录/译文在飞
+          // （withInflight 已经把本次的键放进去，所以是「除自己之外还有在途操作」）
+          if (inflight.size > 1) {
+            throw new ManageError('busy', 409, '有删除/重命名/迁移操作正在进行，请稍后再切换存储目录', {})
+          }
+          if (migrate) {
+            const transcribing = [...activeTranscribes].map((k) => k.split('\u0000').join('/'))
+            const translating = translationBusyPapers()
+            const busy = [...transcribing, ...translating]
+            if (busy.length > 0) {
+              throw new ManageError('busy', 409, `有文献正在转录/生成译文，请等待完成后再迁移：${busy.slice(0, 3).join('、')}${busy.length > 3 ? ' 等' : ''}`, { papers: busy })
+            }
+          }
+          const detached = await detachedSessionCount(from, verdict.target.dir)
+          relocateState = { phase: 'copy', files: 0, totalFiles: 0, bytes: 0, totalBytes: 0, current: '' }
+          let r
+          try {
+            r = await relocateLibrary({ from, to: verdict.target.dir, migrate, onProgress: (p) => { relocateState = p } })
+          } finally {
+            relocateState = null
+          }
+          workspaceCache.clear() // 目录换了：会话按新目录重新注册工作区
+          json(res, 200, { ...r, detachedSessions: detached })
+        } catch (err) {
+          if (err instanceof RelocateError) {
+            json(res, 500, { error: err.message, code: err.code })
+            return
+          }
+          if (!libFail(res, err)) throw err
+        }
+      })
+      return
+    }
+    if (sub === '/api/storage/status' && req.method === 'GET') {
+      json(res, 200, relocateState ? { busy: true, ...relocateState } : { busy: false })
       return
     }
 
@@ -1188,7 +1340,7 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
        回滚日志必须在我们的 migration-logs 目录内（不认任意路径，防被当成任意文件读写口）。 */
     if (sub === '/api/library/migrate-plan' && req.method === 'GET') {
       try {
-        const plan = planMigration(dataDir)
+        const plan = planMigration(libDir())
         json(res, 200, { ok: true, plan, report: formatMigrationReport(plan) })
       } catch (err) {
         if (!libFail(res, err)) throw err
@@ -1213,7 +1365,7 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
             throw new ManageError('busy', 409, `有文献正在转录/生成译文，请等待完成后再执行迁移：${busy.slice(0, 3).join('、')}${busy.length > 3 ? ' 等' : ''}`, { papers: busy })
           }
           // E3：用异步执行体（每复制/删除一个文件让出事件循环），大库迁移期间 PDF 流 / SSE / 读接口仍可响应。
-          const r = await runMigrationAsync(dataDir)
+          const r = await runMigrationAsync(libDir())
           json(res, 200, r)
         } catch (err) {
           if (err instanceof MigrationAborted) {
@@ -1251,7 +1403,7 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
       }
       await withInflight('migrate\u0000library', res, async () => {
         try {
-          const r = rollbackMigration(dataDir, logPath)
+          const r = rollbackMigration(libDir(), logPath)
           json(res, 200, r)
         } catch (err) {
           // E1：坏行/不可读日志是 MigrationError（带 migrate-log-* 机器码）。必须**如实**回答，
@@ -1322,6 +1474,53 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
     }
 
 
+    /* ── 高亮（每篇一个 <论文>.highlights.json，与笔记同一套口径）──────────────────
+       划词铺色 + 可选批注；与笔记**分文件**存（理由见 src/highlights.ts）。
+       读只读、写要过写路径边界；高亮是用户数据，格式错误只回 400 + 可读中文文案。
+       文件不存在 → 空列表（新论文天然没有高亮，阅读器不必特判）。 */
+    if (sub === '/api/highlights' && req.method === 'GET') {
+      // 与笔记同口径：只认 topic + name，不接受 path 直指任意文件
+      const u = new URL(url)
+      u.searchParams.delete('path')
+      const ref = locate(u)
+      json(res, 200, await readHighlights(ref.pdfPath))
+      return
+    }
+    if (sub === '/api/highlights' && req.method === 'POST') {
+      const rawBody = await readBody(req)
+      if (!(typeof rawBody === 'object' && rawBody !== null)) {
+        json(res, 400, { error: '非法请求体', code: 'bad-request' })
+        return
+      }
+      const body = rawBody as {
+        topic?: string
+        name?: string
+        action?: string
+        id?: string
+        highlight?: unknown
+        path?: unknown
+      }
+      try {
+        if (typeof body.topic !== 'string' || !body.topic || typeof body.name !== 'string' || !body.name) {
+          json(res, 400, { error: '缺少 topic / name', code: 'bad-request' })
+          return
+        }
+        if (rejectWritePath(body, res)) return
+        const ref = locateForWrite({ topic: body.topic, name: body.name })
+        const file = body.action === 'delete'
+          ? await deleteHighlight(ref.pdfPath, body.id)
+          : await upsertHighlight(ref.pdfPath, body.highlight)
+        json(res, 200, file)
+      } catch (err) {
+        if (isHighlightError(err)) {
+          json(res, 400, { error: err.message, code: err.code })
+          return
+        }
+        if (!manageFail(res, err)) throw err
+      }
+      return
+    }
+
     /* ── 划词翻译（公式保留，契约 docs/selection-translate-requirements.md §3.9）─────
        客户端只送「按页 + 按 display 归属切好的 chunk」；行内公式的还原（选区文本 ↔ MinerU
        text 块对齐）在服务端做，所以请求体里**没有任何矩形/bbox/pageSize**。
@@ -1371,7 +1570,7 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
           args.topic = body.topic
           args.name = body.name
         }
-        ref = resolvePaper(dataDir, args)
+        ref = resolvePaper(libDir(), args)
       } catch {
         throw notFound('文献不存在（划词翻译需要先能定位到该文献）')
       }
@@ -1428,7 +1627,7 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
     // n 用全量扫描分配（含归档/空白），绝不与磁盘上已有目录撞号。
     if (sub === '/api/sessions/new' && req.method === 'POST') {
       const body = (await readBody(req)) as { topic?: string; name?: string }
-      const ref = resolvePaper(dataDir, body)
+      const ref = resolvePaper(libDir(), body)
       const visible = await listPaperSessions(ref)
       const newest = visible[visible.length - 1]
       if (newest && newest.blank && !newest.running) {
@@ -1447,7 +1646,7 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
     if (sub === '/api/sessions/archive' && req.method === 'POST') {
       const body = (await readBody(req)) as { sessionId?: string; topic?: string; name?: string }
       const sessionId = body.sessionId ?? ''
-      const ref = resolvePaper(dataDir, body)
+      const ref = resolvePaper(libDir(), body)
       if (!sessionId.startsWith(sessionPrefixFor(ref) + '-') && sessionId !== sessionPrefixFor(ref)) {
         json(res, 400, { error: '会话不属于该文献' })
         return
@@ -1604,8 +1803,8 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
         }
         const endpointForRun = bridge?.endpoint ?? endpoint
         const r = body.force
-          ? await restartTranslation(ref, dataDir, endpointForRun, hooks, runOptions, versionMeta)
-          : await startTranslation(ref, dataDir, endpointForRun, hooks, runOptions, versionMeta)
+          ? await restartTranslation(ref, libDir(), endpointForRun, hooks, runOptions, versionMeta)
+          : await startTranslation(ref, libDir(), endpointForRun, hooks, runOptions, versionMeta)
         if (!r.started) await bridge?.close()
         json(res, r.started ? 200 : 409, r)
       } catch (err) {
@@ -2109,7 +2308,7 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
         json(res, 503, { error: '当前 profile 没有 sessionController 服务，无法注入会话（headless?）' })
         return
       }
-      const ref = resolvePaper(dataDir, body)
+      const ref = resolvePaper(libDir(), body)
       const existing = await listPaperSessions(ref)
       let n: number
       if (body.fresh) {
@@ -2168,7 +2367,7 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
       let scopeInfo: Record<string, unknown> | null = null
       if (scope) {
         try {
-          const ctx = buildScopeContext(dataDir, ref, scope, body.question)
+          const ctx = buildScopeContext(libDir(), ref, scope, body.question)
           lines.push(ctx.block)
           if (scopeBusy(ctx.scopePath)) {
             lines.push(`（提示：该范围内的目录正在被修改，本次只给了 ${ctx.papers.length - ctx.omitted} 篇）`)

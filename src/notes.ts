@@ -15,8 +15,9 @@ export interface NoteAnchor {
     page: number;
     start: number;
     end: number;
-    /** 锚点算在哪一列：原文列 'orig'（默认）还是译文列 'zh'（分屏时在中文列划的词） */
-    doc?: 'orig' | 'zh';
+    /** 锚点划在哪一份文档的文本层上：原文 'orig'（默认，缺省即它）/ 纯中文版 'zh'（分屏的中文列也是它）/
+     *  中英对照版 'dual'。同一页在三份文档里文字各不相同，偏移只在自己那一份里成立。 */
+    doc?: 'orig' | 'zh' | 'dual';
 }
 
 export interface PaperNote {
@@ -70,7 +71,8 @@ function clampInt(v: unknown, lo: number, hi: number): number | null {
     return i < lo || i > hi ? null : i;
 }
 
-function normalizeAnchor(raw: unknown): NoteAnchor | undefined {
+/** 锚点校验（笔记与高亮共用同一份：`{page, start, end, doc?}`，只当不透明区间校验范围）。 */
+export function normalizeAnchor(raw: unknown): NoteAnchor | undefined {
     if (!raw || typeof raw !== 'object') return undefined;
     const o = raw as Record<string, unknown>;
     const page = clampInt(o.page, 1, MAX_PAGE);
@@ -78,7 +80,7 @@ function normalizeAnchor(raw: unknown): NoteAnchor | undefined {
     const end = clampInt(o.end, 0, 10_000_000);
     if (page === null || start === null || end === null || end <= start) return undefined;
     const anchor: NoteAnchor = { page, start, end };
-    if (o.doc === 'zh' || o.doc === 'orig') anchor.doc = o.doc;
+    if (o.doc === 'zh' || o.doc === 'orig' || o.doc === 'dual') anchor.doc = o.doc;
     return anchor;
 }
 

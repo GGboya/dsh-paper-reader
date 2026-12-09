@@ -14,6 +14,7 @@ import { join, dirname, basename, extname, isAbsolute } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { fileURLToPath } from 'node:url';
 import { dshHome } from "./library.js";
+import { defaultLibraryDir } from './storage-config.js';
 import { ensureBabeldoc, ensureOnnxLayoutDevice } from "./babeldoc-install.js";
 import { isOpenCodeEndpoint, openCodeDriverEnv, openCodeSessionId } from "./opencode.js";
 import { DEFAULT_TRANSLATION_RUN_OPTIONS, type TranslationRunOptions } from "./translation-options.js";
@@ -154,14 +155,20 @@ export function zhStatus(ref: TranslatePaperRef): ZhStatus {
     };
 }
 
-/** 找 babeldoc 可执行文件：pdfqa venv（文献库同级 .venv-pdf2zh）→ PATH → miniconda（仅 macOS）。 */
+/** 找 babeldoc 可执行文件：pdfqa venv（文献库同级 .venv-pdf2zh）→ 默认位置的同级 venv → PATH → miniconda（仅 macOS）。 */
 async function findBabeldoc(dataDir: string): Promise<string | null> {
     const isWin = process.platform === 'win32';
+    const venvBin = (root: string) => isWin
+        ? join(dirname(root), '.venv-pdf2zh', 'Scripts', 'babeldoc.exe')
+        : join(dirname(root), '.venv-pdf2zh', 'bin', 'babeldoc');
+    // 文献库同级的 venv：与 babeldoc-install.ts installBabeldoc 的安装位严格一致
+    const sibling = venvBin(dataDir);
+    // 文献库被「设置 → 存储目录」搬到别的磁盘后，原来装在默认位置（~/.dsh-paper-reader/.venv-pdf2zh）的
+    // 翻译环境照常复用：venv 里全是绝对路径，搬不得；重装要下载几百 MB，不该因为换了存储目录就来一次。
+    const legacy = venvBin(defaultLibraryDir());
     const candidates = [
-        // 与 babeldoc-install.ts installBabeldoc 的安装位严格一致（win32 venv 用 Scripts/）
-        isWin
-            ? join(dirname(dataDir), '.venv-pdf2zh', 'Scripts', 'babeldoc.exe')
-            : join(dirname(dataDir), '.venv-pdf2zh', 'bin', 'babeldoc'),
+        sibling,
+        ...(sibling === legacy ? [] : [legacy]),
         'babeldoc',
         ...(process.platform === 'darwin' ? ['/opt/homebrew/Caskroom/miniconda/base/bin/babeldoc'] : []),
     ];

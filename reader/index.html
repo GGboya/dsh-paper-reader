@@ -244,6 +244,16 @@
   .noteLayer { position: absolute; inset: 0; pointer-events: none; z-index: 4; }
   .note-under { position: absolute; pointer-events: none; border: 2px dashed rgba(47,107,255,.8); border-radius: 6px; background-color: rgba(47,107,255,.04); }
   .note-under.flash { background-color: rgba(47,107,255,.12); }
+  /* ---------- 高亮（划词铺色 + 可选批注）----------
+     逐行铺的半透明色带（荧光笔），层在查找层与笔记层之间；色带不拦截鼠标（命中在 JS 里按坐标算）。
+     与笔记的分工：笔记 = 蓝色虚线框 + 必填正文；高亮 = 色带 + 可选批注。 */
+  .hlLayer { position: absolute; inset: 0; pointer-events: none; z-index: 3; }
+  .hl-band { position: absolute; pointer-events: none; border-radius: 2px; }
+  .hl-band[data-color="yellow"] { background: rgba(255, 212, 0, .45); }
+  .hl-band[data-color="green"] { background: rgba(87, 200, 110, .40); }
+  .hl-band[data-color="blue"] { background: rgba(90, 170, 255, .40); }
+  .hl-band[data-color="pink"] { background: rgba(255, 120, 170, .38); }
+  .hl-band.flash { box-shadow: 0 0 0 2px rgba(47,107,255,.85); }
   #note-tip { position: fixed; z-index: 58; display: none; max-width: 320px; background: var(--panel);
     border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 6px 22px rgba(0,0,0,.18);
     padding: 8px 10px; font-size: 12px; line-height: 1.55; white-space: pre-wrap; word-break: break-word; pointer-events: none; }
@@ -292,6 +302,22 @@
     border-right: 2px solid var(--text-2); border-bottom: 2px solid var(--text-2); border-bottom-right-radius: 3px; opacity: .55; }
   #note-grip-r { position: absolute; top: 34px; right: 0; bottom: 16px; width: 6px; cursor: ew-resize; z-index: 2; }
   #note-grip-b { position: absolute; left: 0; right: 16px; bottom: 0; height: 6px; cursor: ns-resize; z-index: 2; }
+  /* 气泡里的高亮调色板：点哪个色点就用哪种颜色高亮当前选区（一次点击，不用再确认） */
+  #ask-hl-row { display: none; align-items: center; gap: 7px; margin: 4px 0 2px; font-size: 12px; color: var(--text-2); }
+  .hl-dot, .note-color-dot { width: 20px; height: 20px; flex: none; padding: 0; border: 1px solid rgba(0,0,0,.22); border-radius: 50%; cursor: pointer; }
+  .hl-dot[data-hl="yellow"], .note-color-dot[data-hl="yellow"] { background: #ffd400; }
+  .hl-dot[data-hl="green"], .note-color-dot[data-hl="green"] { background: #57c86e; }
+  .hl-dot[data-hl="blue"], .note-color-dot[data-hl="blue"] { background: #5aaaff; }
+  .hl-dot[data-hl="pink"], .note-color-dot[data-hl="pink"] { background: #ff78aa; }
+  .hl-dot:hover, .note-color-dot:hover { transform: scale(1.12); }
+  .hl-dot:focus-visible, .note-color-dot:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .note-color-dot.selected { outline: 2px solid var(--accent); outline-offset: 1px; }
+  #note-colors { display: none; align-items: center; gap: 7px; flex: none; margin-bottom: 6px; font-size: 11.5px; color: var(--text-2); }
+  .note-item .ni-hl { display: inline-block; width: 9px; height: 9px; margin-right: 5px; border-radius: 50%; vertical-align: 1px; }
+  .note-item .ni-hl[data-hl="yellow"] { background: #ffd400; }
+  .note-item .ni-hl[data-hl="green"] { background: #57c86e; }
+  .note-item .ni-hl[data-hl="blue"] { background: #5aaaff; }
+  .note-item .ni-hl[data-hl="pink"] { background: #ff78aa; }
 
   /* ---------- 选中即问浮层 ---------- */
   #ask-scope-row { display: flex; align-items: center; gap: 6px; margin: 2px 0 4px; font-size: 12px; color: var(--text-2); }
@@ -505,7 +531,7 @@
   <!-- 在文中查找（Ctrl+F）：入口紧挨笔记，实际输入条是浮层，不占顶栏宽度 -->
   <button id="find-open" class="tbtn" title="在文中查找（Ctrl+F）" style="display:none" data-icon="search"></button>
   <!-- 笔记：点开是「笔记窗口」（列全部笔记 / 新建 / 编辑） -->
-  <button id="note-open" class="tbtn" title="笔记" style="display:none" data-icon="note"></button>
+  <button id="note-open" class="tbtn" title="笔记与高亮" style="display:none" data-icon="note"></button>
   <button id="dl-btn" class="tbtn" title="下载 PDF" style="display:none" data-icon="download"></button>
   <span class="bar-spacer"></span>
   <button id="scope-chip" class="tbtn" title="提问范围：本篇（点击切换 本篇/所在专题含子专题）">范围：本篇</button>
@@ -580,9 +606,9 @@
 
   <!-- 笔记窗口：与查找窗同一套交互（标题栏拖动 / 三边缩放 / 位置尺寸记忆）。
        列表态显示全部笔记，编辑态换成「引用 + 正文 + 保存/删除」。 -->
-  <div id="note-window" role="dialog" aria-label="笔记">
+  <div id="note-window" role="dialog" aria-label="笔记与高亮">
     <div id="note-head">
-      <span>笔记</span>
+      <span>笔记 / 高亮</span>
       <span id="note-headcount"></span>
       <span class="spacer"></span>
       <button id="note-new" class="tbtn mini" title="把当前选中的文字做成新笔记">＋</button>
@@ -591,6 +617,13 @@
     <div id="note-list"></div>
     <div id="note-editor">
       <div id="note-quote"></div>
+      <!-- 编辑高亮时出现：点色点立即换色 -->
+      <div id="note-colors" role="radiogroup" aria-label="高亮颜色"><span>颜色</span>
+        <button type="button" class="note-color-dot" data-hl="yellow" role="radio" aria-checked="false" title="黄色" aria-label="黄色"></button>
+        <button type="button" class="note-color-dot" data-hl="green" role="radio" aria-checked="false" title="绿色" aria-label="绿色"></button>
+        <button type="button" class="note-color-dot" data-hl="blue" role="radio" aria-checked="false" title="蓝色" aria-label="蓝色"></button>
+        <button type="button" class="note-color-dot" data-hl="pink" role="radio" aria-checked="false" title="粉色" aria-label="粉色"></button>
+      </div>
       <textarea id="note-body" placeholder="写下你的理解、疑问、和别处的联系…（⌘/Ctrl+Enter 保存）"></textarea>
       <div id="note-actions">
         <button id="note-delete" class="tbtn mini" title="删除这条笔记">删除</button>
@@ -608,6 +641,13 @@
 <div id="ask-pop">
   <div class="pop-grip" id="ask-grip" title="拖动移动气泡"></div>
   <div id="ask-quote"></div>
+  <!-- 高亮调色板：只对文字选区出现（扫描件没有文本层，画不出色带） -->
+  <div id="ask-hl-row"><span>高亮</span>
+    <button type="button" class="hl-dot" data-hl="yellow" title="黄色高亮" aria-label="黄色高亮"></button>
+    <button type="button" class="hl-dot" data-hl="green" title="绿色高亮" aria-label="绿色高亮"></button>
+    <button type="button" class="hl-dot" data-hl="blue" title="蓝色高亮" aria-label="蓝色高亮"></button>
+    <button type="button" class="hl-dot" data-hl="pink" title="粉色高亮" aria-label="粉色高亮"></button>
+  </div>
   <!-- 提问范围（方案 §B3.3 入口 1）：默认「本篇」＝改造前行为；「所在专题」会带上整棵子专题的目录内容 -->
   <div id="ask-scope-row">
     <span id="ask-scope-label">范围</span>
@@ -1218,7 +1258,9 @@ async function openPaper(topic, name, opts = {}) {
   if (zhVariant || viewMode === 'split') { fitMode = true; fitBtn.classList.add('active'); }
   // 笔记与公式索引都必须在首次 paintPage 之前到货：paintPage 直接按 notes.list 铺笔记标注框。
   // 两者互不依赖，并行拉取；笔记读失败不阻塞 PDF（loadNotes 内部吞错并保留空列表）。
-  const notesReady = loadNotes().catch(() => { /* 读失败：本页只是没有标注框，不影响读论文 */ });
+  // 高亮同理（loadHighlights）：paintPage 也会按 hl.list 铺色带，必须赶在首次渲染之前到货。
+  const notesReady = Promise.all([loadNotes(), loadHighlights()])
+    .catch(() => { /* 读失败：本页只是没有标注框/色带，不影响读论文 */ });
   // 公式索引（MinerU content_list）：**必须在 loadPdf 之前到货**——热区是在 paintPage 里
   // 按 eqIndex 铺的，先渲染会漏画/残留上一篇的矩形；又必须排在 zhVariant 定稿之后——
   // eqHotEnabled()/renderEqPanel() 都按 zhVariant 决定「译文视图关热区」。失败不影响打开文献。
@@ -1889,6 +1931,19 @@ window.dprFindDebug = () => {
 const NOTE_WIN_KEY = 'dpr.noteWin';
 const NOTE_BODY_MAX = 20000;
 const notes = { list: [], shown: false, editing: null, isNew: true, armed: false, listDeleteId: null, loading: false };
+/* 高亮的状态也放这里（实现见下方「高亮」一节）：笔记窗口把两者合成一份列表，画层函数同时读两份。 */
+const HL_COLORS = ['yellow', 'green', 'blue', 'pink'];   // 顺序与 src/highlights.ts 的 HIGHLIGHT_COLORS 一致
+const HL_COLOR_NAME = { yellow: '黄色', green: '绿色', blue: '蓝色', pink: '粉色' };
+const HL_COLOR_KEY = 'dpr.hl.color';                     // 上次用的颜色（全局偏好，不按篇记）
+/** 锚点所在文档的叫法（笔记窗口列表里标在页号后面）。原文是默认位置，不标。
+ *  锚点记在哪一份文档上（'orig' | 'zh' | 'dual'），色带 / 虚线框就只在那一份里显示——点列表条目会切过去。 */
+const NOTE_DOC_NAME = { zh: '中文版', dual: '对照版' };
+const hl = { list: [], color: 'yellow' };
+try {
+  const savedHlColor = localStorage.getItem(HL_COLOR_KEY);
+  if (HL_COLORS.includes(savedHlColor)) hl.color = savedHlColor;
+} catch { /* 隐私模式：用默认色 */ }
+const isHighlight = (x) => !!(x && typeof x === 'object' && HL_COLORS.includes(x.color));
 let noteWin = { x: null, y: null, w: 330, h: 360 };
 const noteWinEl = $('note-window');
 const noteTipEl = $('note-tip');
@@ -2015,8 +2070,51 @@ async function notesPost(action, note) {
 }
 
 /* ---------- 锚点：选区 ⇄ 字符偏移 ---------- */
-/** 一页文本层的「拼接串 + 文本节点表」；at(off) 给 (文本节点, 节点内偏移)，offsetOf(node,off) 反向换算。
- *  必须用文本节点：Range.setStart(元素, n) 里的 n 是子节点序号（查找高亮踩过这个坑）。 */
+/** 这一页节点上铺的是**哪一份文档**的文本层：'orig' 原文 / 'zh' 纯中文版 / 'dual' 中英对照版。
+ *  笔记与高亮的锚点记在它上面（anchor.doc）：三份文档的同一页文字各不相同，偏移只在自己那份里成立。
+ *  页节点的 data-doc 只有「原文 / 非原文」两档（公式几何只认原文），对照版也叫 'zh'，所以另记精确身份
+ *  data-variant；没有它的节点（测试桩）退回 data-doc。 */
+function pageAnchorDoc(pageEl) {
+  const d = pageEl && pageEl.dataset;
+  return (d && (d.variant || d.doc)) || 'orig';
+}
+
+/** 去掉全部空白，并记住每个保留字符在原串里的下标（锚点校验 / 片段定位用）。
+ *  忽略空白的理由：浏览器 Selection.toString() 会在换行处多出 "\n"，选区两端的空白也被 trim 掉，
+ *  这些都不算「文字变了」。纯函数。 */
+function dprSqueeze(s) {
+  let text = '';
+  const idx = [];
+  for (let i = 0; i < s.length; i++) {
+    if (/\s/.test(s[i])) continue;
+    text += s[i];
+    idx.push(i);
+  }
+  return { text, idx };
+}
+
+/** 锚点校验 + 自愈（纯函数）：一页文本 text 在 [start,end) 上的字必须与 quote 对得上。
+ *  · 对得上 → 原样返回 {start,end}（绝大多数情况，只扫这一小段）；
+ *  · 对不上（译文重译 / 切换了译文版本 / 换过 PDF：同一偏移已经是别的字）→ 整页里这段文字**只出现一次**
+ *    就跟着挪过去；
+ *  · 找不到、或同一页出现多次（分不清是哪一处）→ null：宁可不画，也不画到别的字上。
+ *  quote 为空（没有引文的旧笔记）→ 没有依据可校验，按偏移原样返回。 */
+function dprAnchorRange(text, start, end, quote) {
+  const a = Math.max(0, Math.min(start, text.length));
+  const b = Math.max(a, Math.min(end, text.length));
+  const q = dprSqueeze(String(quote || ''));
+  if (!q.text) return b > a ? { start: a, end: b } : null;
+  const seg = dprSqueeze(text.slice(a, b));
+  if (seg.text.length >= q.text.length && seg.text.startsWith(q.text)) return { start: a, end: b };
+  const page = dprSqueeze(text);
+  const first = page.text.indexOf(q.text);
+  if (first < 0 || page.text.indexOf(q.text, first + 1) >= 0) return null;
+  return { start: page.idx[first], end: page.idx[first + q.text.length - 1] + 1 };
+}
+
+/** 一页文本层的「拼接串 + 文本节点表」；at(off) 给 (文本节点, 节点内偏移)，posOf(容器,偏移) 反向换算
+ *  （文本节点与元素端点都认，见函数内说明）。
+ *  画的时候必须落在文本节点上：Range.setStart(元素, n) 里的 n 是子节点序号（查找高亮踩过这个坑）。 */
 function noteTextHay(pageDiv) {
   const tl = pageDiv && pageDiv.querySelector('.textLayer');
   if (!tl) return null;
@@ -2043,11 +2141,43 @@ function noteTextHay(pageDiv) {
     const node = nodes[idx];
     return [node, Math.max(0, Math.min(off - startOf[idx], node.nodeValue.length))];
   };
-  const offsetOf = (node, off) => {
-    const i = nodes.indexOf(node);
-    return i < 0 ? null : startOf[i] + off;
+  /**
+   * 任意 Range 端点 → 拼接串里的字符偏移；算不出来返回 null。
+   *
+   * 端点可能是文本节点（节点内偏移），也可能是**元素 + 子节点序号**：鼠标划词只要从某个词的开头/
+   * 末尾起止，Chromium 给的就常常是后者（比如「文本层根节点 + 第 N 个子节点」）。早先这里只认文本节点，
+   * 结果普通划词加笔记会静默存成「没有锚点」的笔记、高亮则被拒（真机实测）。现在两种端点都换算：
+   * 元素端点用一个塌缩 Range 当探针，按 `comparePoint` 数出落在它之前的字符数。
+   */
+  const posOf = (container, off) => {
+    const i = nodes.indexOf(container);
+    if (i >= 0) return startOf[i] + Math.max(0, Math.min(off, container.nodeValue.length));
+    if (!container || container.nodeType !== 1 || typeof container.childNodes === 'undefined') return null;
+    const probe = document.createRange();
+    try {
+      probe.setStart(container, Math.max(0, Math.min(off, container.childNodes.length)));
+      probe.collapse(true);
+    } catch { return null }
+    try {
+      let pos = 0;
+      for (const n of nodes) {
+        const len = n.nodeValue.length;
+        if (probe.comparePoint(n, 0) >= 0) return pos;            // 这个节点整段在端点之后（或端点正落在它的开头）
+        if (probe.comparePoint(n, len) <= 0) { pos += len; continue }   // 整段在端点之前（或端点正落在它的末尾）
+        // 端点落在这个节点内部：二分找第一个不早于端点的字符位置
+        let lo = 0;
+        let hi = len;
+        while (lo < hi) {
+          const mid = (lo + hi) >> 1;
+          if (probe.comparePoint(n, mid) < 0) lo = mid + 1;
+          else hi = mid;
+        }
+        return pos + lo;
+      }
+      return pos;                                                   // 端点在全部文本之后
+    } catch { return null }
   };
-  return { hay, at, offsetOf, length: hay.length };
+  return { hay, at, posOf, length: hay.length };
 }
 /** 把当前选区换算成 `{page,start,end,doc}`；换算不出来（扫描件/跨页/结构异常）返回 null */
 function noteAnchorFromSelection() {
@@ -2061,27 +2191,34 @@ function noteAnchorFromSelection() {
   if (!page) return null;
   const hay = noteTextHay(pageEl);
   if (!hay) return null;
-  const start = hay.offsetOf(sel.range.startContainer, sel.range.startOffset);
-  const end = hay.offsetOf(sel.range.endContainer, sel.range.endOffset);
+  const start = hay.posOf(sel.range.startContainer, sel.range.startOffset);
+  const end = hay.posOf(sel.range.endContainer, sel.range.endOffset);
   if (start === null || end === null) return null;
   const a = Math.min(start, end);
   const b = Math.max(start, end);
   if (b - a < 1) return null;
-  // 分屏时在中文列划的词，锚点算的是译文文本层的偏移 → 记下是哪一列，重画时只画回同一列
-  const doc = pageEl.closest('#pdf-pages-zh') ? 'zh' : 'orig';
-  return { page, start: a, end: b, doc, quote: sel.text.slice(0, 400) };
+  // 偏移只对「划词时铺在屏上的那一份文档」成立（原文 / 纯中文版 / 对照版 / 分屏的中文列）：
+  // 记下是哪一份，重画时只画回同一份。早先非分屏时一律记 'orig'，在中文版里划的高亮因此被
+  // 当成原文锚点：译文视图里永远不画，切回原文又会画到不相干的字上。
+  return { page, start: a, end: b, doc: pageAnchorDoc(pageEl), quote: sel.text.slice(0, 400) };
 }
 
 /* ---------- 画笔记标注框（蓝色虚线圆角框，圈住选区范围） ---------- */
 function noteClearLayers() {
   document.querySelectorAll('.noteLayer').forEach((l) => l.remove());
+  document.querySelectorAll('.hlLayer').forEach((l) => l.remove());
   noteHideTip();
 }
 function notePaintPageDiv(div) {
   const tl = div && div.querySelector('.textLayer');
   const page = +(div && div.dataset && div.dataset.page) || 0;
   if (!tl || !page) return;
-  const doc = div.closest && div.closest('#pdf-pages-zh') ? 'zh' : 'orig';
+  // 只画「锚点就落在这份文档上」的条目：这一页节点铺的是哪一份文档（原文 / 纯中文版 / 对照版 /
+  // 分屏的中文列）由页节点自己说了算（pageAnchorDoc）。别份文档的锚点偏移对不上这里的文本层——
+  // 宁可不画（列表里仍能看到，点条目会切到它所在的视图），也不画到错的字上。
+  const doc = pageAnchorDoc(div);
+  // 高亮色带跟着同一套时机铺（逐页渲染 / 缩放 / 切模式都走这里）；下面即使没有笔记也要先铺高亮
+  hlPaintPageDiv(div);
   const list = notes.list.filter((n) => n.anchor && n.anchor.page === page
     && n.anchor.end > n.anchor.start && (n.anchor.doc || 'orig') === doc);
   if (!list.length) return;
@@ -2097,8 +2234,11 @@ function notePaintPageDiv(div) {
   // 与 findLayer 同理：必须插在 textLayer **之前**，否则 paintPage 的 firstChild/lastChild 会取错元素
   div.insertBefore(layer, tl);
   for (const n of list) {
-    const a = Math.max(0, Math.min(n.anchor.start, hay.length - 1));
-    const b = Math.max(a + 1, Math.min(n.anchor.end, hay.length));
+    // 校验：偏移上的字要与这条笔记的引文对得上（对不上 = 重译 / 换过版本，这一条不画）
+    const span = dprAnchorRange(hay.hay, n.anchor.start, n.anchor.end, n.quote);
+    if (!span) continue;
+    const a = Math.max(0, Math.min(span.start, hay.length - 1));
+    const b = Math.max(a + 1, Math.min(span.end, hay.length));
     const [na, oa] = hay.at(a);
     const [nb, ob] = hay.at(b);
     try {
@@ -2128,13 +2268,23 @@ function notePaintPageDiv(div) {
 /** 缩放/切模式/换文档会重建整个 DOM：重画全部标注框 */
 function notesReapply() {
   noteClearLayers();
-  if (!pdfDoc || !notes.list.length) return;
+  if (!pdfDoc || (!notes.list.length && !hl.list.length)) return;
   document.querySelectorAll('#pdf-pages .page, #pdf-pages-zh .page').forEach((div) => notePaintPageDiv(div));
 }
 
 /* ---------- 悬停提示 + 点击命中 ---------- */
 function noteById(id) {
-  return notes.list.find((n) => n.id === id) || null;
+  // 笔记窗口里的条目可能是笔记也可能是高亮：两份列表一起找
+  return notes.list.find((n) => n.id === id) || hl.list.find((h) => h.id === id) || null;
+}
+/** 笔记窗口里的条目：笔记 + 高亮，按原文顺序（页号、起点）；没锚定的排最后。 */
+function noteEntries() {
+  const pos = (x) => (x.anchor && x.anchor.page ? [x.anchor.page, x.anchor.start || 0] : [1e9, 0]);
+  return notes.list.concat(hl.list).sort((a, b) => {
+    const pa = pos(a);
+    const pb = pos(b);
+    return pa[0] !== pb[0] ? pa[0] - pb[0] : pa[1] - pb[1];
+  });
 }
 function noteFindAt(x, y) {
   // 命中区是虚线框的**边框环带**（框外 2px、框内 5px）：贴边悬停/点击 = 操作这条笔记；
@@ -2211,26 +2361,22 @@ function renderNoteList() {
   const head = $('note-headcount');
   if (!list || !head) return;
   noteResetListDelete();
-  head.textContent = notes.list.length ? `${notes.list.length} 条` : '';
+  // 笔记 + 高亮合成一份列表（按原文顺序）；高亮条目前有一个色点，正文位置显示被高亮的原文或批注
+  const sorted = noteEntries();
+  head.textContent = sorted.length ? `${sorted.length} 条` : '';
   list.textContent = '';
-  if (!notes.list.length) {
+  if (!sorted.length) {
     const empty = document.createElement('div');
     empty.id = 'note-empty';
     empty.textContent = notes.loading
       ? '正在读取笔记…'
-      : '还没有笔记。选中正文里的文字 → 点「笔记」，或点标题栏的 ＋ 新建。笔记保存在这篇文献旁边（<论文>.notes.json），换浏览器也不会丢。';
+      : '还没有笔记或高亮。选中正文里的文字 → 点「笔记」写一条笔记，或点一个色点高亮；也可以点标题栏的 ＋ 新建。都保存在这篇文献旁边（<论文>.notes.json / <论文>.highlights.json），换浏览器也不会丢。';
     list.appendChild(empty);
     return;
   }
-  // 按原文顺序列（没锚定的排最后）
-  const sorted = notes.list.slice().sort((a, b) => {
-    const pa = a.anchor && a.anchor.page ? a.anchor.page : 1e9;
-    const pb = b.anchor && b.anchor.page ? b.anchor.page : 1e9;
-    if (pa !== pb) return pa - pb;
-    return ((a.anchor && a.anchor.start) || 0) - ((b.anchor && b.anchor.start) || 0);
-  });
   const frag = document.createDocumentFragment();
   for (const n of sorted) {
+    const asHl = isHighlight(n);
     const item = document.createElement('div');
     item.className = 'note-item';
     item.dataset.id = n.id;
@@ -2241,18 +2387,31 @@ function renderNoteList() {
     btn.title = n.anchor && n.anchor.page ? `跳到第 ${n.anchor.page} 页` : '这条笔记没有可定位的原文位置';
     const meta = document.createElement('span');
     meta.className = 'ni-meta';
-    meta.textContent = n.anchor && n.anchor.page ? `第 ${n.anchor.page} 页` : '未定位';
+    if (asHl) {
+      // 色点 = 这条高亮的颜色（一眼分清高亮与笔记，也看得出用的是哪种颜色）
+      const dot = document.createElement('span');
+      dot.className = 'ni-hl';
+      dot.dataset.hl = n.color;
+      meta.appendChild(dot);
+    }
+    const anchored = !!(n.anchor && n.anchor.page);
+    meta.appendChild(document.createTextNode(anchored ? `第 ${n.anchor.page} 页` : '未定位'));
+    // 中文版 / 对照版上做的条目标一句：它的色带 / 虚线框只在那一版里显示，此刻看原文是看不到的
+    const where = anchored ? NOTE_DOC_NAME[n.anchor.doc || 'orig'] : '';
+    if (where) meta.appendChild(document.createTextNode(` · ${where}`));
+    if (asHl) meta.appendChild(document.createTextNode(` · ${HL_COLOR_NAME[n.color] || ''}高亮`));
     const time = document.createElement('span');
     time.className = 'ni-time';
     time.textContent = noteFmtTime(n.updated || n.created);
     meta.appendChild(time);
     const bodyEl = document.createElement('span');
     bodyEl.className = 'ni-body';
-    const body = String(n.body || '').trim();
+    // 高亮：有批注先显示批注，没有批注就把被高亮的原文当正文显示
+    const body = String((asHl && !String(n.body || '').trim()) ? n.quote || '' : n.body || '').trim();
     bodyEl.textContent = body.length > 220 ? body.slice(0, 220) + '…' : body;
     btn.appendChild(meta);
     btn.appendChild(bodyEl);
-    if (n.quote) {
+    if (n.quote && !(asHl && !String(n.body || '').trim())) {
       const q = document.createElement('span');
       q.className = 'ni-quote';
       q.textContent = '「' + String(n.quote).replace(/\s+/g, ' ') + '」';
@@ -2263,8 +2422,8 @@ function renderNoteList() {
     del.className = 'note-item-delete';
     del.dataset.noteDelete = n.id;
     del.textContent = '删除';
-    del.title = '删除这条笔记';
-    del.setAttribute('aria-label', `删除笔记：${body.slice(0, 40)}`);
+    del.title = asHl ? '删除这条高亮' : '删除这条笔记';
+    del.setAttribute('aria-label', `删除${asHl ? '高亮' : '笔记'}：${body.slice(0, 40)}`);
     item.appendChild(btn);
     item.appendChild(del);
     frag.appendChild(item);
@@ -2277,13 +2436,34 @@ function noteSetEditing(on) {
   if (del) { del.textContent = '删除'; del.classList.remove('primary'); }
   noteWinEl.classList.toggle('editing', !!on);
   if (!on) { notes.editing = null; notes.isNew = true; }
+  const colors = $('note-colors');
+  if (colors) colors.style.display = 'none';
+  const bodyEl = $('note-body');
+  if (bodyEl) bodyEl.placeholder = '写下你的理解、疑问、和别处的联系…（⌘/Ctrl+Enter 保存）';
+}
+/** 编辑态里的颜色行：只在编辑**高亮**时出现，当前颜色带选中圈。 */
+function noteSyncColorDots() {
+  const cur = notes.editing;
+  const colors = $('note-colors');
+  if (!colors) return;
+  const show = isHighlight(cur);
+  colors.style.display = show ? 'flex' : 'none';
+  for (const dot of colors.querySelectorAll('.note-color-dot')) {
+    const on = show && cur && dot.dataset.hl === cur.color;
+    dot.classList.toggle('selected', on);
+    dot.setAttribute('aria-checked', on ? 'true' : 'false');
+  }
 }
 function noteStartEdit(note) {
-  const isNew = !notes.list.some((n) => n.id === note.id);
+  const asHl = isHighlight(note);
+  const isNew = !(asHl ? hl.list : notes.list).some((n) => n.id === note.id);
   notes.editing = note;
   notes.isNew = isNew;
   $('note-quote').textContent = note.quote ? '「' + String(note.quote).replace(/\s+/g, ' ').slice(0, 300) + '」' : '（没有引用原文，只留正文）';
   $('note-body').value = note.body || '';
+  // 高亮的批注可空：占位符说清楚，别让人以为必须写字才能保存
+  $('note-body').placeholder = asHl ? '写一句批注（可选；直接点「保存」只保留高亮）…' : '写下你的理解、疑问、和别处的联系…（⌘/Ctrl+Enter 保存）';
+  noteSyncColorDots();
   $('note-delete').style.display = isNew ? 'none' : '';
   noteWinEl.classList.add('editing');
   noteWinShow(true);
@@ -2307,24 +2487,35 @@ function noteCreateBlank() {
 }
 async function noteSave() {
   const body = $('note-body').value.trim();
-  if (!body) { toast('笔记内容不能为空'); return; }
-  if (!current) return;
   const old = notes.editing || {};
-  const note = {
-    id: old.id,
-    quote: old.quote || '',
-    anchor: old.anchor || undefined,
-    body: body.slice(0, NOTE_BODY_MAX),
-    created: old.created,
-    updated: old.updated,
-  };
+  const asHl = isHighlight(old);
+  // 笔记必须有正文；高亮的批注可空（只要高亮本身也成立）
+  if (!body && !asHl) { toast('笔记内容不能为空'); return; }
+  if (!current) return;
   $('note-save').disabled = true;
   try {
-    await notesPost('save', note);
+    if (asHl) {
+      // 颜色以列表里的最新值为准（编辑期间点色点换过色）
+      const latest = hl.list.find((h) => h.id === old.id) || old;
+      await highlightsPost('save', {
+        id: latest.id, quote: latest.quote || '', anchor: latest.anchor, color: latest.color,
+        body: body.slice(0, HL_BODY_MAX), created: latest.created, updated: latest.updated,
+      });
+      toast('高亮已保存');
+    } else {
+      await notesPost('save', {
+        id: old.id,
+        quote: old.quote || '',
+        anchor: old.anchor || undefined,
+        body: body.slice(0, NOTE_BODY_MAX),
+        created: old.created,
+        updated: old.updated,
+      });
+      toast('笔记已保存');
+    }
     noteSetEditing(false);
     renderNoteList();
     notesReapply();
-    toast('笔记已保存');
   } catch (e) { toast('保存失败：' + e.message, 6000); }
   $('note-save').disabled = false;
 }
@@ -2380,29 +2571,51 @@ function noteArmDelete() {
 }
 async function noteDoDelete(note) {
   if (!note || !note.id) return;
+  const asHl = isHighlight(note);
   try {
-    await notesPost('delete', note);
+    if (asHl) await highlightsPost('delete', note);
+    else await notesPost('delete', note);
     noteSetEditing(false);
     renderNoteList();
     notesReapply();
-    toast('笔记已删除');
+    toast(asHl ? '高亮已删除' : '笔记已删除');
   } catch (e) { toast('删除失败：' + e.message, 6000); }
   finally { noteResetListDelete(); }
+}
+/** 这条笔记 / 高亮所在的那份文档此刻铺在屏上吗：主面板（原文 / 中文版 / 对照版）或分屏的中文列。 */
+function noteDocShown(doc) {
+  return doc === (zhVariant || 'orig') || (viewMode === 'split' && doc === 'zh');
+}
+
+/** 把锚点所在的那份文档切到屏上；切不了（那一版译文已经没有了）如实说，返回 false。 */
+async function noteShowDoc(doc) {
+  const name = NOTE_DOC_NAME[doc] || '原文';
+  if (doc !== 'orig' && !(doc === 'dual' ? zhState.dual : zhState.zh)) {
+    toast(`这条是在${name}上做的，当前没有${name}，定位不了`, 5000);
+    return false;
+  }
+  try { await setViewMode(doc); return true; }
+  catch { toast('视图切换失败，请手动切换后再点一次', 5000); return false; }
 }
 async function noteGoto(note) {
   if (!note) return;
   const a = note.anchor;
   if (!a || !a.page) { toast('这条笔记没有可定位的原文位置'); return; }
+  // 锚点只对它自己那份文档成立：此刻屏上不是那一份（比如在看原文、条目做在中文版上）就先切过去
+  const want = a.doc || 'orig';
+  if (!noteDocShown(want) && !(await noteShowDoc(want))) return;
   await findReadyPage(a.page);
   notesReapply();
   // 不把 id 拼进 CSS 选择器：服务端只截长度、不限字符集，id 含引号/括号会抛 DOMException。
-  let box = null;
-  for (const b of document.querySelectorAll('.note-under')) {
-    if (b.dataset.note === note.id) { box = b; break; }
+  // 高亮：一条高亮有多条色带，全部闪一下；笔记：一个虚线框。
+  const asHl = isHighlight(note);
+  const boxes = [];
+  for (const b of document.querySelectorAll(asHl ? '.hl-band' : '.note-under')) {
+    if ((asHl ? b.dataset.hl : b.dataset.note) === note.id) boxes.push(b);
   }
-  const target = box || origPageNode(a.page);
+  const target = boxes[0] || origPageNode(a.page);
   if (target) target.scrollIntoView({ behavior: 'smooth', block: 'center' });
-  if (box) {
+  for (const box of boxes) {
     box.classList.add('flash');
     setTimeout(() => box.classList.remove('flash'), 900);
   }
@@ -2455,6 +2668,11 @@ $('note-body').addEventListener('keydown', (e) => {
   if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') { e.preventDefault(); void noteSave(); }
   else if (e.key === 'Escape') { e.preventDefault(); noteSetEditing(false); }
 });
+// 编辑高亮时的颜色行：点色点立即换色（不用再点保存）
+$('note-colors').addEventListener('click', (e) => {
+  const dot = e.target && e.target.closest ? e.target.closest('[data-hl]') : null;
+  if (dot) void hlSetColor(dot.dataset.hl);
+});
 // 全局 Esc：标题栏写着「关闭（Esc）」就必须真的能关。编辑态里先退出编辑（上面的 textarea
 // 处理器已 preventDefault，这里靠 defaultPrevented 避免同一次按键把窗口也一起关掉）。
 document.addEventListener('keydown', (e) => {
@@ -2478,8 +2696,202 @@ window.dprNotesDebug = () => ({
   anchored: notes.list.filter((n) => n.anchor).length,
   boxes: document.querySelectorAll('.note-under').length,
   layers: document.querySelectorAll('.noteLayer').length,
+  highlights: hl.list.length,
+  bands: document.querySelectorAll('.hl-band').length,
+  bandLayers: document.querySelectorAll('.hlLayer').length,
   editing: notes.editing ? notes.editing.id || '(new)' : null,
+  viewMode,
+  mainDoc: zhVariant || 'orig',
+  anchorDocs: [...new Set(notes.list.concat(hl.list).map((x) => (x.anchor && x.anchor.doc) || 'orig'))],
+  pageVariants: [...new Set(Array.from(document.querySelectorAll('#pdf-pages .page, #pdf-pages-zh .page')).map((d) => d.dataset.variant || d.dataset.doc || '?'))],
   windowOpen: !!(noteWinEl && noteWinEl.classList.contains('on')),
+});
+
+/* ================= 高亮（划词铺色 + 可选批注）=================
+   存储：服务端 `<论文>.highlights.json`（与笔记分文件，理由见 src/highlights.ts）。
+   锚点与笔记同一套（页号 + 该页文本层拼接串里的字符区间）⇒ 复用 noteTextHay / noteAnchorFromSelection；
+   重渲染后按偏移重建 Range，逐行铺半透明色带（.hlLayer 里的 .hl-band，见 hlPaintPageDiv）。
+   铺层时机跟着笔记走：notePaintPageDiv 开头调 hlPaintPageDiv，缩放/切模式/换文档的 notesReapply 一并重画。
+   交互：
+     · 选中文字 → 气泡里出现四个色点，点哪个就用哪种颜色高亮（一次点击即落盘）；
+     · 没有选区时点在色带上 → 笔记窗口进入这条高亮的编辑态（换色 / 写批注 / 删除）；
+     · 笔记窗口把笔记与高亮合成一份列表，点击条目跳回原文。
+   扫描件没有文本层 ⇒ 锚点算不出来 ⇒ 不给高亮入口（气泡里不显示色点）。 */
+const HL_BODY_MAX = 4000;   // 与服务端 MAX_HIGHLIGHT_BODY 对齐
+
+async function loadHighlights() {
+  hl.list = [];
+  if (!current) return;
+  const want = current.topic + '/' + current.name;
+  try {
+    const r = await api('/highlights' + notesQs());
+    if (!current || current.topic + '/' + current.name !== want) return;   // 期间换了文献：丢弃
+    hl.list = Array.isArray(r.highlights) ? r.highlights : [];
+  } catch { /* 高亮读不出来不影响读论文（只是没有色带） */ }
+  // 笔记可能已经先到并画过一轮：这里补一次列表与色带（DOM 还没建时是空操作）
+  renderNoteList();
+  notesReapply();
+}
+
+/** 写一条（save）或删一条（delete）；服务端返回整份高亮列表，客户端整体替换 */
+async function highlightsPost(action, item) {
+  const body = { topic: current.topic, name: current.name, action };
+  if (action === 'delete') body.id = item.id;
+  else body.highlight = item;
+  const r = await api('/highlights', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+  });
+  hl.list = Array.isArray(r.highlights) ? r.highlights : hl.list;
+}
+
+/** 把选区的若干矩形按行合并（换成相对页面的坐标）：同行且水平相接的矩形并成一条色带。
+ *  pdf.js 文本层一个词一个 span，逐矩形铺色会在词与词之间留下发丝缝。
+ *  纯函数（只做几何），两步：
+ *    1) 归行——与「同一行」的判定按**竖直方向大面积重叠**算，不按上沿相等。同一行的字未必同顶：
+ *       上标整体抬高，按 (top,left) 排序会排到整行前面。早先只拿「前一条」比相邻，于是左边的
+ *       整段正文被并进右边上标所在的行、却没把左边界撑开——真机上作者行只剩 2 2 2 和最后一个词有色带。
+ *    2) 行内按左沿排序，水平相接（间隙 ≤ 两个字高）的并成一条；跨行 / 跨栏的间隙不并。 */
+function hlLineRects(rects, base) {
+  const items = [];
+  for (const r of rects || []) {
+    if (!r || r.width < 0.6 || r.height < 0.6) continue;   // 换行点产生的退化矩形
+    items.push({ left: r.left - base.left, top: r.top - base.top, right: r.right - base.left, bottom: r.bottom - base.top });
+  }
+  items.sort((a, b) => a.top - b.top || a.left - b.left);
+  const lines = [];
+  for (const it of items) {
+    // 与哪一行同线：与该行最宽的成员（anchor）竖直重叠 ≥ 较矮者的一半；取重叠最多的那一行
+    let best = null;
+    let bestOv = 0;
+    for (const ln of lines) {
+      const ov = Math.min(it.bottom, ln.anchor.bottom) - Math.max(it.top, ln.anchor.top);
+      const need = 0.5 * Math.min(it.bottom - it.top, ln.anchor.bottom - ln.anchor.top);
+      if (ov >= need && ov > bestOv) { best = ln; bestOv = ov; }
+    }
+    if (best) {
+      best.items.push(it);
+      if (it.right - it.left > best.anchor.right - best.anchor.left) best.anchor = it;
+    } else {
+      lines.push({ anchor: it, items: [it] });
+    }
+  }
+  const out = [];
+  for (const ln of lines) {
+    let run = null;
+    for (const it of ln.items.sort((a, b) => a.left - b.left)) {
+      const h = Math.max(1, it.bottom - it.top);
+      if (run && it.left - run.right <= Math.max(24, h * 2)) {
+        run.left = Math.min(run.left, it.left); run.right = Math.max(run.right, it.right);
+        run.top = Math.min(run.top, it.top); run.bottom = Math.max(run.bottom, it.bottom);
+        continue;
+      }
+      run = { left: it.left, top: it.top, right: it.right, bottom: it.bottom };
+      out.push(run);
+    }
+  }
+  // 上下各留 1px：色带比字身略高，看着像荧光笔而不是下划线
+  return out.map((l) => ({ left: l.left, top: l.top - 1, width: l.right - l.left, height: l.bottom - l.top + 2 }));
+}
+
+/** 给一页铺高亮色带（锚点 → Range → 按行合并的矩形 → 百分比定位的 .hl-band）。 */
+function hlPaintPageDiv(div) {
+  const tl = div && div.querySelector ? div.querySelector('.textLayer') : null;
+  const page = +(div && div.dataset && div.dataset.page) || 0;
+  if (!tl || !page || !hl.list.length) return;
+  // 只铺「锚点落在这份文档上」的高亮：中文版里划的画回中文版，对照版里划的画回对照版，原文同理
+  const doc = pageAnchorDoc(div);
+  const list = hl.list.filter((h) => h.anchor && h.anchor.page === page
+    && h.anchor.end > h.anchor.start && (h.anchor.doc || 'orig') === doc);
+  // 同一页可能被重画多次：先清掉这一页旧的色带层，避免叠出两层
+  const stale = div.querySelector(':scope > .hlLayer');
+  if (stale) stale.remove();
+  if (!list.length) return;
+  const hay = noteTextHay(div);
+  const rect = tl.getBoundingClientRect();
+  if (!hay || !rect.width || !rect.height) return;
+  const pct = (v, base) => (v / base * 100).toFixed(3) + '%';
+  const layer = document.createElement('div');
+  layer.className = 'hlLayer';
+  // 与 findLayer / noteLayer 同理：必须插在 textLayer **之前**，否则 paintPage 的 firstChild/lastChild 会取错元素
+  div.insertBefore(layer, tl);
+  for (const h of list) {
+    // 校验：偏移上的字要与被高亮的文字对得上——重译 / 切换译文版本后同一偏移已是别的字，
+    // 那就不铺（对得上的唯一一处会跟着挪过去）；色带绝不压到别的字上
+    const span = dprAnchorRange(hay.hay, h.anchor.start, h.anchor.end, h.quote);
+    if (!span) continue;
+    const a = Math.max(0, Math.min(span.start, hay.length - 1));
+    const b = Math.max(a + 1, Math.min(span.end, hay.length));
+    try {
+      const [na, oa] = hay.at(a);
+      const [nb, ob] = hay.at(b);
+      const rng = document.createRange();
+      rng.setStart(na, oa);
+      rng.setEnd(nb, ob);
+      for (const r of hlLineRects(rng.getClientRects(), rect)) {
+        const band = document.createElement('span');
+        band.className = 'hl-band';
+        band.dataset.hl = h.id;
+        band.dataset.color = HL_COLORS.includes(h.color) ? h.color : 'yellow';
+        band.style.left = pct(r.left, rect.width);
+        band.style.top = pct(r.top, rect.height);
+        band.style.width = pct(r.width, rect.width);
+        band.style.height = pct(r.height, rect.height);
+        layer.appendChild(band);
+      }
+    } catch { /* 单条锚点算不出几何：跳过这条，列表里仍能看到 */ }
+  }
+  if (!layer.childElementCount) layer.remove();
+}
+
+/** 坐标命中高亮：色带 pointer-events:none，命中只能按几何算。返回高亮 id 或 null。 */
+function hlFindAt(x, y) {
+  for (const band of document.querySelectorAll('.hl-band')) {
+    const r = band.getBoundingClientRect();
+    if (r.width > 0 && x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) return band.dataset.hl || null;
+  }
+  return null;
+}
+
+/** 划词「高亮」：点色点即按该颜色落盘并铺色；锚点算不出来时如实说，不存一条画不出来的高亮。 */
+async function hlCreateFromSelection(color) {
+  const sel = askSelection;
+  if (!sel || !current) { toast('先在正文里选中一段文字'); return; }
+  const anchor = noteAnchorFromSelection();
+  if (!anchor) { toast('这段选区没能精确锚定，无法高亮（扫描件没有文本层）', 5000); return; }
+  const use = HL_COLORS.includes(color) ? color : hl.color;
+  hl.color = use;
+  try { localStorage.setItem(HL_COLOR_KEY, use); } catch { /* 隐私模式：下次仍用默认色 */ }
+  try {
+    await highlightsPost('save', { quote: sel.text, anchor, color: use, body: '' });
+    notesReapply();
+    renderNoteList();
+    toast(`已高亮（${HL_COLOR_NAME[use] || ''}）`);
+  } catch (e) { toast('高亮失败：' + e.message, 6000); }
+}
+
+/** 编辑态里换色：立即落盘并重画；之后的「保存」只管批注。 */
+async function hlSetColor(color) {
+  const cur = notes.editing;
+  if (!isHighlight(cur) || !HL_COLORS.includes(color) || cur.color === color) return;
+  try {
+    await highlightsPost('save', {
+      id: cur.id, quote: cur.quote || '', anchor: cur.anchor, color, body: cur.body || '',
+      created: cur.created, updated: cur.updated,
+    });
+    notes.editing = hl.list.find((h) => h.id === cur.id) || { ...cur, color };
+    noteSyncColorDots();
+    notesReapply();
+    toast(`已换成${HL_COLOR_NAME[color] || ''}`);
+  } catch (e) { toast('换色失败：' + e.message, 6000); }
+}
+
+// 气泡里的色点：点哪个色点就用哪种颜色高亮当前选区
+document.querySelectorAll('#ask-hl-row .hl-dot').forEach((b) => {
+  b.onclick = () => {
+    const color = b.dataset.hl;
+    askPop.style.display = 'none';
+    void hlCreateFromSelection(color);
+  };
 });
 
 /* ================= 中英切换 ================= */
@@ -3480,6 +3892,8 @@ function restoreEqGeom(m) {
   EQ_BY_PAGE.clear()
   if (m) for (const [k, v] of m) EQ_BY_PAGE.set(k, v)
 }
+/** 视图身份 → 页节点的 data-doc：只有「原文 / 非原文」两档（公式几何、选区归属只问这个）。
+ *  渲染入口收到的 docKey 是精确身份（'orig' | 'zh' | 'dual'），页节点另记在 data-variant 上。 */
 function docKeyOf(key) { return key === 'orig' ? 'orig' : 'zh' }
 
 /** 把当前活动页节点/状态存入缓存并清空容器；split 模式由 renderSplit 管理，不缓存。 */
@@ -3539,8 +3953,11 @@ function loadViewDoc(key) {
   if (viewLoads.has(key)) return viewLoads.get(key)
   const seq = ++viewLoadSeq
   const variant = key === 'orig' ? null : key
-  const task = pdfjsLib.getDocument({ url: pdfUrl(variant), ...PDFJS_IMAGE_OPTS })
+  // 刷新后若上次停在中文版/对照版，openPaper 会直接从这里恢复视图；此时动态 import 可能还没完成。
+  // 与 loadPdf/openSplit 同一条就绪通道：不能裸触 pdfjsLib，否则会间歇性「打开译文失败，退回原文」。
+  const taskP = ensurePdfjs().then(() => pdfjsLib.getDocument({ url: pdfUrl(variant), ...PDFJS_IMAGE_OPTS }))
   const p = (async () => {
+    const task = await taskP
     const doc = await task.promise
     if (seq !== viewLoadSeq) { try { await task.destroy(); } catch { /* stale */ } return null }
     viewDocs.set(key, doc)
@@ -3614,6 +4031,9 @@ async function activateView(key) {
   saveActiveView()
   if (attachView(key, oldPage)) {
     if (lazyView) await ensureLazyPage(curPage) // 预加载缓存里目标页可能还是占位
+    // 缓存里的页节点带着「上次在屏上时」画的标注层：之后新加的笔记 / 高亮（比如在分屏的中文列里
+    // 划的）不在上面。挂回来就重画一遍，别让色带时有时无。
+    try { notesReapply(); } catch { /* 标注层画不出来不影响看论文 */ }
     updateDlBtn()
     renderEqPanel()
     return true
@@ -3630,11 +4050,11 @@ async function activateView(key) {
   const target = Math.min(Math.max(1, oldPage), doc.numPages)
   curPage = target
   if (pageMode === 'paged') {
-    await renderPaged({ doc, page: target, scale, docKey: docKeyOf(key) })
+    await renderPaged({ doc, page: target, scale, docKey: key })
   } else if (doc.numPages >= LAZY_MIN_PAGES) {
-    await renderLazy({ doc, scale, docKey: docKeyOf(key), startPage: target })
+    await renderLazy({ doc, scale, docKey: key, startPage: target })
   } else {
-    await renderAllPages({ doc, scale, docKey: docKeyOf(key) })
+    await renderAllPages({ doc, scale, docKey: key })
     scrollActiveToPage(target)
   }
   findReset()
@@ -3663,11 +4083,11 @@ async function preloadView(key) {
   wrap.classList.add('preloading')
   try {
     if (pageMode === 'paged') {
-      await renderPaged({ doc, pane, container: box, scale, page: prePage, docKey: docKeyOf(key), noUi: true })
+      await renderPaged({ doc, pane, container: box, scale, page: prePage, docKey: key, noUi: true })
     } else if (doc.numPages >= LAZY_MIN_PAGES) {
-      await renderLazy({ doc, pane, container: box, scale, docKey: docKeyOf(key), clearEq: false, noUi: true, observe: false, startPage: prePage })
+      await renderLazy({ doc, pane, container: box, scale, docKey: key, clearEq: false, noUi: true, observe: false, startPage: prePage })
     } else {
-      await renderAllPages({ doc, pane, container: box, scale, docKey: docKeyOf(key), clearEq: false, noUi: true, observe: false })
+      await renderAllPages({ doc, pane, container: box, scale, docKey: key, clearEq: false, noUi: true, observe: false })
     }
     if (seq !== preloadSeq || key === activeKey) return
     const nodes = Array.from(box.children)
@@ -3742,7 +4162,9 @@ async function invalidateAltViews() {
 
 /** 构建单页 DOM 骨架（.page + canvas + textLayer），位图与文本由 paintPage 异步填充。
  *  `doc` = 'orig' | 'zh'：**无条件**写在每个页节点上（分屏时两个文档的页号相同，热区几何
- *  与选区归属都靠它判别；只有分屏才写的话普通模式的选择器会取到 null）。 */
+ *  与选区归属都靠它判别；只有分屏才写的话普通模式的选择器会取到 null）。
+ *  `variant` = 这一份的精确身份 'orig' | 'zh' | 'dual'（data-variant）：笔记 / 高亮的锚点按它归属
+ *  （见 pageAnchorDoc）。`doc` 为了公式几何只分「原文 / 非原文」，对照版也叫 'zh'，锚点必须分清。 */
 function appendPageVisuals(div, viewport) {
   const canvas = document.createElement('canvas');
   canvas.width = Math.ceil(viewport.width * dpr);
@@ -3759,22 +4181,24 @@ function appendPageVisuals(div, viewport) {
   div.appendChild(tl);
 }
 
-function makePageNode(i, viewport, doc = 'orig') {
+function makePageNode(i, viewport, doc = 'orig', variant = doc) {
   const div = document.createElement('div');
   div.className = 'page';
   div.dataset.page = i;
   div.dataset.doc = doc;
+  div.dataset.variant = variant || doc;
   div.style.width = viewport.width + 'px';
   appendPageVisuals(div, viewport);
   return div;
 }
 
 /** 懒渲染占位节点：只有尺寸/文档归属，滚到附近才 appendPageVisuals + paintPage。 */
-function makeLazyPageNode(i, viewport, doc = 'orig') {
+function makeLazyPageNode(i, viewport, doc = 'orig', variant = doc) {
   const div = document.createElement('div');
   div.className = 'page lazy';
   div.dataset.page = i;
   div.dataset.doc = doc;
+  div.dataset.variant = variant || doc;
   div.dataset.lazy = '1';
   div.dataset.rendered = '0';
   div.style.width = viewport.width + 'px';
@@ -3870,7 +4294,7 @@ async function renderAllPages(opts = {}) {
   const pane = opts.pane || $('pdf-pane');
   const container = opts.container || $('pdf-pages');
   const scale = opts.scale ?? zoomScale;
-  const docKey = opts.docKey || (zhVariant ? 'zh' : 'orig');
+  const docKey = opts.docKey || zhVariant || 'orig';
   if (!doc || pane.clientHeight === 0) {
     if (pane.clientHeight === 0) pendingRerender = true; // 悬浮层隐藏期间不重渲（否则锚点恢复会把滚动清零）
     return;
@@ -3889,7 +4313,7 @@ async function renderAllPages(opts = {}) {
     const page = await getPageForRender(doc, i, token);
     if (!page || token !== renderToken) return;
     const viewport = page.getViewport({ scale });
-    const div = makePageNode(i, viewport, docKey);
+    const div = makePageNode(i, viewport, docKeyOf(docKey), docKey);
     container.appendChild(div);
     // 位图 + 文本层 + 公式热区层都在 paintPage 里（滚动/翻页两条路径共用同一个铺层点）
     await paintPage(page, div, viewport, token);
@@ -3993,7 +4417,7 @@ async function renderLazy(opts = {}) {
   const pane = opts.pane || $('pdf-pane')
   const container = opts.container || $('pdf-pages')
   const scale = opts.scale ?? zoomScale
-  const docKey = opts.docKey || (zhVariant ? 'zh' : 'orig')
+  const docKey = opts.docKey || zhVariant || 'orig'
   if (!doc) return
   if (pane.clientHeight === 0) {
     if (!opts.pane) pendingRerender = true
@@ -4016,7 +4440,7 @@ async function renderLazy(opts = {}) {
     const page = await getPageForRender(doc, i, token)
     if (!page || token !== renderToken) return
     const viewport = page.getViewport({ scale })
-    const div = makeLazyPageNode(i, viewport, docKey)
+    const div = makeLazyPageNode(i, viewport, docKeyOf(docKey), docKey)
     container.appendChild(div)
     pages.set(i, { div, page, vp: viewport, rendered: false, painting: null })
   }
@@ -4050,7 +4474,7 @@ async function renderPaged(opts = {}) {
   const doc = opts.doc || pdfDoc;
   const container = opts.container || $('pdf-pages');
   const scale = opts.scale ?? zoomScale;
-  const docKey = opts.docKey || (zhVariant ? 'zh' : 'orig');
+  const docKey = opts.docKey || zhVariant || 'orig';
   if (!doc) return;
   const pageNo = Math.min(Math.max(1, opts.page ?? curPage), doc.numPages);
   const token = ++renderToken;
@@ -4068,7 +4492,7 @@ async function renderPaged(opts = {}) {
   const page = await getPageForRender(doc, pageNo, token);
   if (!page || token !== renderToken) return;
   const viewport = page.getViewport({ scale });
-  const div = makePageNode(pageNo, viewport, docKey);
+  const div = makePageNode(pageNo, viewport, docKeyOf(docKey), docKey);
   container.appendChild(div);
   await paintPage(page, div, viewport, token);
 }
@@ -4773,6 +5197,9 @@ function showAskPop(o) {
   const textSel = !!(askSelection && askSelection.kind === 'text');
   $('ask-note').style.display = textSel ? 'inline-block' : 'none';
   $('ask-find').style.display = textSel ? 'inline-block' : 'none';
+  // 高亮色点：只对文字选区出现；扫描件没有文本层（锚点算不出来），不给入口
+  const hlRow = $('ask-hl-row');
+  if (hlRow) hlRow.style.display = textSel && !scannedPdfMode ? 'flex' : 'none';
   hideTrPop(); // 新选区/新引用出现即收起上一个译文气泡（同一锚点必然重叠）
   invalidateTranslate(); // R-01：新选区/新引用必须让在飞请求失效，否则旧译文会盖到新锚点上
   askPop.style.display = 'block';
@@ -4891,7 +5318,7 @@ document.addEventListener('mousedown', (e) => {
   const first = pick.first;                      // 段首 = 首行最左
   const last = pick.last;                        // 段尾 = 末行最右
   // 端点必须落在**文本节点**上（setStart(spanEl, 0) 会得到元素端点）：笔记锚定的
-  // noteAnchorFromSelection → offsetOf 只认文本节点，元素端点会让笔记画不出虚线框
+  // noteAnchorFromSelection 现在两种端点都认（posOf）；这里仍把端点钉到文本节点上，选区范围才确定
   // （实测教训：选区正常、气泡正常，唯独笔记锚定失败）。
   const firstText = (sp) => { for (let n = sp.firstChild; n; n = n.nextSibling) if (n.nodeType === 3 && n.nodeValue) return n; return null; };
   const lastText = (sp) => { for (let n = sp.lastChild; n; n = n.previousSibling) if (n.nodeType === 3 && n.nodeValue) return n; return null; };
@@ -4923,6 +5350,12 @@ document.addEventListener('mouseup', (e) => {
         if (nid) {
           const n = noteById(nid);
           if (n) { askPop.style.display = 'none'; noteStartEdit(n); return; }
+        }
+        // 点在高亮色带上 → 编辑这条高亮（换色 / 批注 / 删除）。有选区时轮不到这里（划词提问优先）。
+        const hid = hlFindAt(e.clientX, e.clientY);
+        if (hid) {
+          const h = hl.list.find((x) => x.id === hid) || null;
+          if (h) { askPop.style.display = 'none'; noteStartEdit(h); return; }
         }
         const hit = hitTestFormula(e);
         if (hit) { citeFormula(hit.eq, e.clientX, e.clientY + 6); return; }
@@ -5644,7 +6077,7 @@ async function renderColumn(doc, docKey, container, pages, token, scale) {
     const page = await getPageForRender(doc, i, token);
     if (!page || token !== renderToken) return;
     const viewport = page.getViewport({ scale });
-    const div = makePageNode(i, viewport, docKey);
+    const div = makePageNode(i, viewport, docKeyOf(docKey), docKey);
     container.appendChild(div);
     await paintPage(page, div, viewport, token);
     if (token !== renderToken) return;

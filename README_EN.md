@@ -33,6 +33,8 @@ A [DeepSeek Harness (dsh)](https://github.com/deepseek-ai/deepseek-harness) plug
 - 🗂️ **Translation version control**: the current translation stays readable while you retranslate with another model, with persistent toolbar progress; successful versions switch automatically and are all kept for preview, rollback, or manual deletion
 - 🤖 **Optional tutor mode**: the AI makes a step-by-step plan; you read the original and answer, and it advances you only after you demonstrate understanding — progress accumulates across sessions
 - 🌙 **PDF dark mode**: follows the dsh theme with four strength presets (whole-page inversion, so photos desaturate and shift — a known cost, one click to turn off)
+- 🖍️ **Selection highlights**: select text and click a color dot to highlight it (yellow / green / blue / pink, optional comment), in the original, Chinese and bilingual views alike; listed together with notes in one window, as plain files next to the paper that travel with it
+- 💾 **Configurable storage directory**: the library defaults to the system drive; move it to another disk under Settings → Paper Reader → Storage directory — effective on save, existing papers can come along (the old directory is not deleted automatically)
 
 > Prerequisites, costs, and known limits of every feature live in [docs/features_EN.md](docs/features_EN.md); read the relevant section before configuring MinerU, embeddings, or translation endpoints.
 
@@ -73,14 +75,14 @@ dsh plugin --profile web add @ggboy123/dsh-paper-reader@latest   # same command 
 
 1. **Enter**: click "📚 Paper Reading" at the bottom of the sidebar (click again to restore)
 2. **Add papers**: ＋ create a topic → ⬆ upload PDFs
-3. **Read + ask**: just ask (answers cite pages), or select text for a pop-up question; click "page N" to jump back; each paper remembers where you stopped reading
+3. **Read + ask**: just ask (answers cite pages), or select text for a pop-up question; select text and click a color dot to highlight; click "page N" to jump back; each paper remembers where you stopped reading
 4. **Chinese version**: the "中" button generates a translation; configure a dedicated translation model under **Settings → Paper Reader → Translation model** only when needed
-5. **Manage**: hover a row and open **⋯** to rename inline (Enter saves, Esc cancels), move a paper to another topic, or delete (deleted papers go to the trash — the trash button at the top of the sidebar restores them or deletes them forever); 🕐 in the chat header shows history, ＋ starts a new chat
+5. **Manage**: hover a row and open **⋯** to rename inline (Enter saves, Esc cancels), **drag a paper onto another topic** (or use ⋯ → Move to...), or delete (deleted papers go to the trash — the trash button at the top of the sidebar restores them or deletes them forever); 🕐 in the chat header shows history, ＋ starts a new chat
 
 ## Data & safety
 
-- Everything is a local file: the library defaults to `~/.dsh-paper-reader/data` (configurable in the profile); the plugin's own endpoint credentials live in `$DSH_HOME/.dsh-paper-reader/` (mode 0600, masked in the UI)
-- Deletion = **moved to trash** `data/.trash/` (with a manifest; the trash button at the top of the sidebar restores entries or deletes them forever); it handles every artifact of the paper: `<paper>.pdf`, `.txt`, `.pages.json`, `.transcript.json`, `.mineru.md`, `.mineru.json`, `.embeddings.json`, `.study.json`, `.notes.json`, plus translation variants `<paper>-en.pdf` / `-zh.pdf` / `-dual.pdf` (including leftover `.tmp-*`); chat history is not deleted
+- Everything is a local file: the library defaults to `~/.dsh-paper-reader/data` (if the system drive is tight on space, change it under **Settings → Paper Reader → Storage directory** — takes effect on save and can move existing papers; also configurable in the profile); the plugin's own endpoint credentials live in `$DSH_HOME/.dsh-paper-reader/` (mode 0600, masked in the UI)
+- Deletion = **moved to trash** `data/.trash/` (with a manifest; the trash button at the top of the sidebar restores entries or deletes them forever); it handles every artifact of the paper: `<paper>.pdf`, `.txt`, `.pages.json`, `.transcript.json`, `.mineru.md`, `.mineru.json`, `.embeddings.json`, `.study.json`, `.notes.json`, `.highlights.json`, plus translation variants `<paper>-en.pdf` / `-zh.pdf` / `-dual.pdf` (including leftover `.tmp-*`); chat history is not deleted
 - Papers with a running session or an in-flight translation are refused up front; path traversal is rejected and mid-way failures roll back
 
 ## Contributing

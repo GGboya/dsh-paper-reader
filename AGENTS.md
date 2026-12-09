@@ -43,6 +43,8 @@ src/
   host.ts       webServer 路由（/paper-reader/*），connection.requestRejection 鉴权；
                 sessionController.create/prompt + follow SSE 桥（论文入口不默认套用 preset）
   library.ts    纯函数：文献库目录约定与解析（.txt/.pages.json/.transcript.json/.mineru.* 产物路径）
+  storage-config.ts 纯函数：存储目录（设置页 > profile dataDir > 环境变量 > 默认，同步解析带 mtime 缓存）、目标校验（根/系统目录/用户目录或其上级一律拒）、
+                整库搬迁（复制到临时目录 → 逐文件核对 → 改名 → 才切配置；**原目录绝不自动删**）、伴读会话 id 按位置区分（老位置 `dpr-<b64>`，设置页指到别处 `dps-<位置12位>-<b64>`）
   library-manage.ts 纯函数：删除/重命名/跨专题移动（回收站、精确 stem、路径穿越防护、批量清空）；嵌套专题边界（boundaryOnly 不查长度上限）、碰撞预检（论文目录祖先/平铺产物/大小写变体）；
                 文末「回收站」一节 = 列表/恢复/彻底删除/清空（条目只认 id 并重新读盘；恢复 = 整个论文目录 rename 回原专题，不覆盖、不跟随符号链接）
   migrate.ts    纯函数：旧平铺布局 → 按论文分文件夹迁移（干跑报告/先复制后删/幂等可复跑/按日志回滚；CLI 默认 dry-run、退出码契约、坏日志逐行显式报错）
@@ -63,12 +65,16 @@ src/
   translate-selection.ts 纯函数：划词翻译（公式保留——行内公式与 MinerU 块文本对齐还原、提示词契约、逐公式保全校验、内存 LRU）
   rerank.ts     纯函数：search_paper 语义重排（TypeSafe/Jev，无凭据时退回关键词排序）
   notes.ts      纯函数：文献级笔记（`<论文>.notes.json` 读写、anchor 只当不透明区间校验）
+  highlights.ts 纯函数：文献级高亮（`<论文>.highlights.json` 读写；与笔记分文件存——旧版读 notes.json 会把无正文条目当坏数据丢掉；四色 yellow/green/blue/pink，批注可空）
   origin.ts     纯函数：从插件路由的 Host 头捕获 dsh web 服务外部地址（工具输出链接基址）
   opencode.ts   纯函数：OpenCode Go 端点识别 + x-opencode-session 稳定会话 ID（0600 secret 派生，scope 明文不落盘；非 opencode.ai 端点零行为变化）
 cordis.patch.yml      bundle 声明插件本体 + 可选「论文伴读」agent preset（dsh-agent-preset；persona 完整提示词 + compaction）
 reader/index.html      阅读器页面（pdf.js，独立于 React 宿主，iframe 承载）；按篇记住阅读位置 `dpr.page.<专题>/<论文名>`
+                      划词高亮：气泡 `#ask-hl-row` 四个色点 → `/api/highlights` 落 `<论文>.highlights.json`；色带 `.hlLayer/.hl-band` 跟着笔记的时机铺（notePaintPageDiv 开头调 hlPaintPageDiv）；
+                      笔记窗口把笔记与高亮合成一份列表；锚点带 `doc`（orig/zh/dual，归页节点的 `data-variant` 管），只画回自己那份文档——中文版里划的必须能画回中文版；铺之前 `dprAnchorRange` 核对引文，对不上不画；点列表条目时文档不在屏上先切视图（noteShowDoc）
                       （{p 恢复用顶端页, r 页内比例, d 展示用当前页（滚到底为末页）, n 总页数, u 最后阅读时间}；换文献时存、首帧画完后恢复；带页码的打开 = 引文跳转，以跳转为准）
-lib/client.js          浏览器半边：文献库树(sidebar.workspaces 接管) + PDF 页签 + 主面板 + 回收站面板（入口 = 侧栏头部按钮）；
+lib/client.js          浏览器半边：文献库树(sidebar.workspaces 接管) + PDF 页签 + 主面板 + 回收站面板（入口 = 侧栏头部按钮）+ 设置面板 StorageCard（存储目录）；
+                      论文行可拖到别的专题（HTML5 拖拽，只带 `application/x-dpr-paper`；dragover 读不到数据 ⇒ 只认类型，drop 时 dprCanDropPaper 校验；专题不拖拽）
                       每篇论文的阅读进度复用 dpr.page（当前页/总页数，24px 紧凑行、行尾百分比，**无悬停弹窗**）；
                       专题→论文用 VSCode 式浅灰层级竖线 + 论文图标/名字右移（当前论文只用背景选中）；侧栏树的可用高度是量出来的（顶层纯函数 dprTreeAvailableHeight：从插件根往上找裁切边界 → 给套在树外的容器限高 → 树自己滚、头部固定）
 ```
@@ -86,6 +92,9 @@ lib/client.js          浏览器半边：文献库树(sidebar.workspaces 接管)
 - **阅读进度**（`test/reading-progress.test.mjs` + `reader-resume-position.test.mjs` P10/P11）：复用 `dpr.page.` 的 `{p,d,n,u}`，**不另建进度键**；百分比 = 展示页 d/总页数（回看会下降），高视口滚到最底部时 d=末页（恢复用 p 不变），旧 `{p,r}` 存档不伪造百分比、单独显示「续读」而非误报未读。24px 紧凑行、只留行尾百分比（**不画标题下方的进度条、不做重复信息弹窗**）、末页绿色。专题→论文用 VSCode 式浅灰层级竖线 + 名字右移，**不画短横线或短蓝色当前指示条**，由同一测试守住。
 - **译文版本**（`test/translation-versions*.test.mjs`）：`restartTranslation` 绝不先删 `-zh/-dual`；候选完整发布后更新 `.translations/index.json` 的 `activeId` 并自动切换，失败/取消不动当前版本。全部成功版本保留、当前版本不可直接删除；预览不改指针。版本目录随论文改名/移动/删除/恢复（旧平铺 `.<论文>.translations` 收进新布局 `.translations`）；版本元数据不得包含 API Key/baseUrl。准备阶段 `progress:null` 顶栏也必须可见。
 - **侧栏树滚动**（`test/sidebar-tree-scroll.test.mjs` + `reader-scanned-fallback.test.mjs` S5）：宿主不给侧栏槽确定高度，树的高度靠 `LibraryTree` 自己量（`treeMax`，量之前先撤掉限高做「探针」）。树元素本身保持 `style: S.treeScroll`；**不要再给树的滚动容器写 `overscroll-behavior: contain`**——树一旦不自己滚，它会把滚轮事件吞掉（2026-11-25「论文一多看不到下面的论文」的根因）。
+- **存储目录**（`test/storage-config.test.mjs`）：`libDir()` / `resolveLibraryDir()` **每次现算**（不许再 `const dataDir = …` 一次性解析）；优先级 设置页 > profile > 环境变量 > 默认；搬迁 = 复制到临时目录 → 逐文件核对 → 改名 → 才切配置，**原目录绝不自动删**；目录不可用要如实报（侧栏提示 + `list_papers.storageError`），不能显示成「文献库为空」。设置页把库指到别处后，伴读会话 id 用 `dps-<位置12位>-<b64>`（tools / host / 客户端三处的解析共用 `storage-config.ts` 的规则）。
+- **高亮**（`test/highlights.test.mjs`）：与笔记**分文件**存（`<论文>.highlights.json`，已登记 `PAPER_STEM_SUFFIXES`）；锚点按**文档归属**（`anchor.doc` = orig/zh/dual，由页节点的 `data-variant` 决定），只画回同一份文档：原文锚点不在译文视图画，**中文版里划的必须能画回中文版**（2026-12-07 真机：一刀切「译文视图不画」让在中文版里阅读的用户看到的就是「高亮没生效」——用户主要就在中文版里读）；铺色带前 `dprAnchorRange` 核对引文，对不上（重译 / 换译文版本）不画（宁可不画也不画错）；扫描件不给高亮入口；伴读模型**不读**高亮（文档不得暗示会读）。
+- **拖拽**（`test/drag-drop.test.mjs`）：只有**论文行**可拖（HTML5 拖拽，载荷只有 `application/x-dpr-paper`）；dragover 阶段读不到数据 ⇒ 只认类型，drop 时 `dprCanDropPaper` 校验并复用 `doMovePaper`；**专题不拖拽**（避开官方侧栏的拖拽手柄，仍用「移动到…」）。
 - 文档漂移是这个仓库历史上唯一的反复缺陷源——改代码行为时，同步检查 README / docs/features.md / 本文件。
 
 ## 设计原则（评审时按这个把关）
@@ -97,9 +106,9 @@ lib/client.js          浏览器半边：文献库树(sidebar.workspaces 接管)
 
 ## 数据与目录约定
 
-- 文献库默认 `~/.dsh-paper-reader/data`，可在 profile 的 `cordis.patch.yml` 改（可直指 pdfqa 的 `data/` 复用缓存）。
+- 文献库默认 `~/.dsh-paper-reader/data`，可在 profile 的 `cordis.patch.yml` 改（可直指 pdfqa 的 `data/` 复用缓存）；用户也可在「设置 → 论文伴读 → 存储目录」改（`$DSH_HOME/.dsh-paper-reader/storage.json`，**优先于 profile**，立即生效不用重启；可把已有论文一起搬走，原目录保留不删）。host/tools 里的库目录一律用 `libDir()` / `resolveLibraryDir()` **每次现算**，不要再 `const dataDir = …` 一次性解析。存储目录不可用时（磁盘没接上）侧栏与 `list_papers` 都要如实报「不可用」，不能显示成「文献库为空」。
 - 布局：专题可嵌套（`<专题>/<子专题>/…`，上限 16 层）；每篇论文的全部产物收进 `<专题>/<论文>/` 一个文件夹。旧平铺库**兼容读**（`listPapers` 带 `legacy: true`，同名时文件夹优先），新写入一律落论文文件夹；旧库由迁移工具收纳（`npm run migrate`，默认 dry-run）。
-- 文献产物命名：`<文献>.pdf/.txt/.pages.json/.transcript.json/.mineru.md/.mineru.json/.embeddings.json/.study.json/.notes.json`，译文变体 `<文献>-en.pdf/-zh.pdf/-dual.pdf`（中断残留 `.tmp-*`）。译文版本目录：新布局 `<论文>/.translations/`（旧平铺为 `.<文献>.translations/`），旧 `-zh/-dual` 作为 v1，新版本为 `vN/zh.pdf|dual.pdf` + `index.json`，全部成功版本不自动清理。
+- 文献产物命名：`<文献>.pdf/.txt/.pages.json/.transcript.json/.mineru.md/.mineru.json/.embeddings.json/.study.json/.notes.json/.highlights.json`，译文变体 `<文献>-en.pdf/-zh.pdf/-dual.pdf`（中断残留 `.tmp-*`）。译文版本目录：新布局 `<论文>/.translations/`（旧平铺为 `.<文献>.translations/`），旧 `-zh/-dual` 作为 v1，新版本为 `vN/zh.pdf|dual.pdf` + `index.json`，全部成功版本不自动清理。
 - 删除 = 移入 `data/.trash/<时间戳>/`（带 manifest，可手工恢复）；路径穿越（`..`/绝对路径/符号链接逃逸）一律拒绝；中途失败自动回滚。
 - 回收站有界面入口：侧栏头部按钮 → 列表 / 恢复 / 彻底删除 / 清空（`/paper-reader/api/library/trash*`，实现全在 `library-manage.ts`）。恢复只认条目 id、服务端重新读盘；回收站不自动清理。
 

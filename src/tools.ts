@@ -2,7 +2,8 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import { defineTool } from '@deepseek-ai/dsh-tools'
-import { listPapers, listTopics, resolveDataDir, resolvePaper, type PaperRef } from './library.ts'
+import { listPapers, listTopics, resolvePaper, type PaperRef } from './library.ts'
+import { ensureLibraryDir, parsePaperSessionId, resolveLibraryDir } from './storage-config.ts'
 import { transcribePaper, readTranscript, type SourceArg } from './transcribe.ts'
 import { chunkText, queryVariantsFor, searchChunksMulti, formatHits } from './search.ts'
 import { readTranscriptMeta } from './transcribe.ts'
@@ -14,7 +15,8 @@ import { readerOrigin } from './origin.ts'
 import { resolveMineruConfig, type MineruConfig } from './mineru-config.ts'
 
 export interface PluginConfig {
-  /** 文献库数据目录；默认 ~/.dsh-paper-reader/data */
+  /** 文献库数据目录（profile / 部署方默认）；默认 ~/.dsh-paper-reader/data。
+   *  用户在「设置 → 论文伴读 → 存储目录」里改过的以设置页为准（优先级见 src/storage-config.ts）。 */
   dataDir?: string
   /** 中文翻译（babeldoc）用的 OpenAI 兼容端点；不配则「生成中文版」不可用 */
   translate?: {
@@ -49,38 +51,32 @@ const locateParams = {
   name: { type: 'string', description: '文献名（不带 .pdf 后缀）。省略时自动使用当前会话绑定的论文（伴读会话），只有查询别的论文才需要显式指定。' },
 } as const
 
-function locate(dataDir: string, args: LocateArgs, exec?: { agent?: { id?: string } }): PaperRef {
+/** 生效的文献库根目录：每次现算（设置页改了存储目录立刻生效，不用重启）。 */
+function libraryDir(): string {
+  return resolveLibraryDir().dir
+}
+
+function locate(args: LocateArgs, exec?: { agent?: { id?: string } }): PaperRef {
   const refArgs: { path?: string; topic?: string; name?: string } = {}
   if (args.path) refArgs.path = args.path
   if (args.topic) refArgs.topic = args.topic
   if (args.name) refArgs.name = args.name
-  // 未指定论文时回退到「当前会话绑定的论文」：伴读会话 id 形如 dpr-<base64url(topic/name)>-N，
-  // 工具执行上下文里的 agent.id 就是会话 id。直接在输入框提问（不经选中即问）时靠它定位。
+  // 未指定论文时回退到「当前会话绑定的论文」：伴读会话 id 形如 dpr-<base64url(topic/name)>-N
+  // （设置页指定过存储目录时是 dps-<位置>-<…>-N），工具执行上下文里的 agent.id 就是会话 id。
+  // 直接在输入框提问（不经选中即问）时靠它定位。
   if (!refArgs.path && !refArgs.name) {
     const paper = paperFromSessionId(exec?.agent?.id)
-    if (paper) return resolvePaper(dataDir, { topic: paper.topic, name: paper.name })
+    if (paper) return resolvePaper(libraryDir(), { topic: paper.topic, name: paper.name })
   }
-  return resolvePaper(dataDir, refArgs)
+  return resolvePaper(libraryDir(), refArgs)
 }
 
 /**
- * 从伴读会话 id 反解论文（dpr-<base64url(topic/name)>[-N]）；非伴读会话返回 null。
- *
- * **必须 lastIndexOf('/')**：topic 是**路径**（嵌套子专题 `A/B`），只有论文名保证不含 `/`。
- * 用第一个 `/` 切会把 `A/B/P` 解成 topic=`A` / name=`B/P`（PR #8 评审必修 A：深度 ≥2 的论文
- * 「不带 name 提问」时全都报「找不到 B/P」）。扁平 `T/P` 与非法 id（无 `/`、空 name、末尾 `/`）语义不变。
+ * 从伴读会话 id 反解论文（`dpr-<base64url(topic/name)>[-N]`，或设置页指定过存储目录时的
+ * `dps-<位置>-<base64url(topic/name)>[-N]`）；非伴读会话返回 null。实现与 host / 客户端共用同一份规则。
  */
 export function paperFromSessionId(sessionId: string | undefined): { topic: string; name: string } | null {
-  if (!sessionId?.startsWith('dpr-')) return null
-  try {
-    const body = sessionId.slice(4).replace(/-\d+$/, '')
-    const decoded = Buffer.from(body, 'base64url').toString('utf8')
-    const sep = decoded.lastIndexOf('/')
-    if (sep <= 0 || sep === decoded.length - 1) return null
-    return { topic: decoded.slice(0, sep), name: decoded.slice(sep + 1) }
-  } catch {
-    return null
-  }
+  return parsePaperSessionId(sessionId)
 }
 
 /** 某篇论文的阅读器链接基址（拼 &page=N 即跳转链接）；origin 未捕获到时为 null。 */
@@ -122,8 +118,9 @@ function producerLabel(producer: string): string {
 }
 
 export function registerTools(ctx: Context, config: PluginConfig) {
-  const dataDir = resolveDataDir(config.dataDir)
   const shortlistSize = resolveShortlistSize(config.typesafe)
+  // 基准目录（profile / 环境变量 / 默认）不存在就建——与改造前「注册时 mkdir」一致（headless profile 没有路由，只靠这里）
+  ensureLibraryDir(resolveLibraryDir(config.dataDir))
 
   ctx.tools.register(defineTool({
     name: 'list_papers',
@@ -137,6 +134,11 @@ export function registerTools(ctx: Context, config: PluginConfig) {
         type: 'object',
         properties: {
           dataDir: { type: 'string', required: true, description: '文献库根目录。' },
+          storageError: {
+            oneOf: [{ type: 'string' }, { type: 'null' }],
+            required: true,
+            description: '存储目录不可用的原因（磁盘没连接 / 没有权限）；可用时为 null。此时列表为空不代表文献库真的为空。',
+          },
           topics: {
             type: 'array',
             required: true,
@@ -155,15 +157,24 @@ export function registerTools(ctx: Context, config: PluginConfig) {
       render: (_args, value) => [
         {
           type: 'text',
-          text: value.papers.length === 0
-            ? `文献库为空（${value.dataDir}）。把 PDF 放进 <专题>/ 目录即可。`
-            : `文献库（${value.dataDir}）：\n${value.papers.map((p) => `- ${p}`).join('\n')}`,
+          text: value.storageError !== null
+            ? `文献库的存储目录不可用（${value.dataDir}）：${value.storageError}。此时查不到论文不代表库里没有论文，先别下结论——请到 设置 → 论文伴读 → 存储目录 检查后再试。`
+            : value.papers.length === 0
+              ? `文献库为空（${value.dataDir}）。把 PDF 放进 <专题>/ 目录即可。`
+              : `文献库（${value.dataDir}）：\n${value.papers.map((p) => `- ${p}`).join('\n')}`,
         },
       ],
     },
     execute: async (args, exec) => {
-      const papers = listPapers(dataDir, args.topic).map((p) => `${p.topic}/${p.name}`)
-      return { dataDir, topics: listTopics(dataDir), papers }
+      const loc = resolveLibraryDir(config.dataDir)
+      const avail = ensureLibraryDir(loc)
+      if (!avail.ok) return { dataDir: loc.dir, storageError: avail.error, topics: [], papers: [] }
+      return {
+        dataDir: loc.dir,
+        storageError: null,
+        topics: listTopics(loc.dir),
+        papers: listPapers(loc.dir, args.topic).map((p) => `${p.topic}/${p.name}`),
+      }
     },
   }))
 
@@ -224,7 +235,7 @@ export function registerTools(ctx: Context, config: PluginConfig) {
       ],
     },
     execute: async (args, exec) => {
-      const ref = locate(dataDir, args, exec)
+      const ref = locate(args, exec)
       const mineru = await resolveMineruConfig(config.mineru)
       const t = await transcribePaper(ref, { force: args.force === true, source: sourceArg(args.source), mineru })
       return {
@@ -335,7 +346,7 @@ export function registerTools(ctx: Context, config: PluginConfig) {
       },
     },
     execute: async (args, exec) => {
-      const ref = locate(dataDir, args, exec)
+      const ref = locate(args, exec)
       let cached = await readTranscript(ref)
       if (!cached) {
         const mineru = await resolveMineruConfig(config.mineru)
@@ -474,7 +485,7 @@ export function registerTools(ctx: Context, config: PluginConfig) {
       ],
     },
     execute: async (args, exec) => {
-      const ref = locate(dataDir, args, exec)
+      const ref = locate(args, exec)
       const record = await readStudy(ref)
       return {
         paper: `${ref.topic}/${ref.name}`,
@@ -515,7 +526,7 @@ export function registerTools(ctx: Context, config: PluginConfig) {
       render: (_args, value) => [{ type: 'text', text: `《${value.paper}》档案已更新：\n${value.summary}` }],
     },
     execute: async (args, exec) => {
-      const ref = locate(dataDir, args, exec)
+      const ref = locate(args, exec)
       let record
       if (args.action === 'set_plan') {
         if (!args.steps?.length) throw new Error('set_plan 需要 steps')
