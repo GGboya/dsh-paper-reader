@@ -35,7 +35,7 @@ A [DeepSeek Harness (dsh)](https://github.com/deepseek-ai/deepseek-harness) plug
 - 🌙 **PDF dark mode**: follows the dsh theme with four strength presets (whole-page inversion, so photos desaturate and shift — a known cost, one click to turn off)
 - 🖍️ **Selection highlights**: select text and click a color dot to highlight it (yellow / green / blue / pink, optional comment), in the original, Chinese and bilingual views alike; listed together with notes in one window, as plain files next to the paper that travel with it
 - 💾 **Configurable storage directory**: the library defaults to the system drive; move it to another disk under Settings → Paper Reader → Storage directory — effective on save, existing papers can come along (the old directory is not deleted automatically)
-- 📥 **Import from Zotero**: collections map to topics, items map to papers, PDFs are copied in and renamed by title (read-only for Zotero; requires Zotero running with its local API enabled)
+- 📥 **Import from Zotero**: collections map to topics, items map to papers and are named by title; import mode is selectable — **Reference only (default, no PDF copy) / Copy on first use / Copy on import** — read-only for Zotero (requires Zotero running with its local API enabled)
 
 > Prerequisites, costs, and known limits of every feature live in [docs/features_EN.md](docs/features_EN.md); read the relevant section before configuring MinerU, embeddings, or translation endpoints.
 
