@@ -140,7 +140,7 @@ export function paperDir(dataDir: string, topic: string, name: string): string {
  */
 export function isPaperDir(dir: string): boolean {
   try {
-    const st = statSync(join(dir, basename(dir) + '.pdf'))
+    const st = lstatSync(join(dir, basename(dir) + '.pdf'))
     return st.isFile()
   } catch {
     return false
@@ -225,49 +225,45 @@ export function existingEntryName(dir: string, name: string): string {
  * 消除二义的方式是**确定性优先级**：同名论文文件夹存在时，平铺文件**不再**单独列出
  * （文件夹赢），迁移计划也据此报告；新写入（上传/新建）一律落到论文文件夹。
  */
-export function listPapers(dataDir: string, topic?: string): Array<{ topic: string; name: string; legacy?: boolean }> {
-  const roots = topic ? [topic] : listTopics(dataDir)
-  const out: Array<{ topic: string; name: string; legacy?: boolean }> = []
-  const walk = (rel: string, isRoot: boolean) => {
-    const dir = join(dataDir, rel)
-    let entries
-    try {
-      entries = readdirSync(dir, { withFileTypes: true })
-    } catch {
-      return
-    }
-    // 一级专题目录永远按「专题」解释（避免 `<T>/<T>.pdf` 这种同名文件把整个专题误判成论文）
-    if (!isRoot && isPaperDir(dir)) {
-      // ⚠️ 论文目录本身的**父级**才是它的 topic（论文名 = 目录名）。
-      // 写成 `topic: rel` 会把 `T/P` 报成 topic `T/P`，与 resolvePaper / 路由协议（?topic=T&name=P）不一致。
-      const parent = rel.includes('/') ? rel.slice(0, rel.lastIndexOf('/')) : ''
-      out.push({ topic: parent, name: basename(dir) })
-      return
-    }
-    // 旧布局的平铺文献（仅专题目录内；dataDir 根不算）
-    if (rel) {
-      for (const e of entries) {
-        if (!e.isFile() || !isPaperPDF(e.name)) continue
-        const stem = e.name.slice(0, -4)
-        if (existsSync(join(dir, stem))) continue   // 论文文件夹赢（确定性优先级）
-        out.push({ topic: rel, name: stem, legacy: true })
-      }
-    }
-    for (const e of entries) {
-      if (!e.isDirectory()) continue
-      const child = join(dir, e.name)
-      // 论文目录**先判后跳隐藏名**：`.hidden/` 这类前导点的论文目录必须仍被列出
-      // （upload 能创建的名字必须能被列表/删除 —— 与「能创建的必然能删除」对称）
+type LibraryPaper = { topic: string; name: string; legacy?: boolean }
+
+function comparePapers(a: LibraryPaper, b: LibraryPaper) {
+  return a.name.localeCompare(b.name) || a.topic.localeCompare(b.topic)
+}
+
+/** 同一次目录枚举同时供扁平表和树使用；只要列表时不创建树、不排序子目录。 */
+function scanTopic(dataDir: string, rel: string, visit: (paper: LibraryPaper, pdf: string) => void, tree?: TopicTreeNode[]) {
+  const dir = join(dataDir, rel)
+  const node: TopicTreeNode | undefined = tree && { name: basename(rel), path: rel, papers: [], children: [] }
+  const names = new Set<string>()
+  for (const e of dirEntries(dir)) {
+    const child = join(dir, e.name)
+    if (e.isDirectory()) {
+      // 先判论文目录再跳过隐藏目录：允许历史 .hidden/.hidden.pdf，但不递归回收站。
       if (isPaperDir(child)) {
-        out.push({ topic: rel, name: e.name })
-        continue
+        names.add(e.name)
+        visit({ topic: rel, name: e.name }, join(child, e.name + '.pdf'))
+      } else if (!e.name.startsWith('.')) {
+        scanTopic(dataDir, `${rel}/${e.name}`, visit, node?.children)
       }
-      if (e.name.startsWith('.')) continue     // `.trash` 等隐藏的**非论文**目录：不递归（回收站不算在库文献里）
-      walk(`${rel}/${e.name}`, false)
+    } else if (e.isFile() && isPaperPDF(e.name)) {
+      const name = e.name.slice(0, -4)
+      if (names.has(name) || existsSync(join(dir, name))) continue
+      names.add(name)
+      visit({ topic: rel, name, legacy: true }, child)
     }
   }
-  for (const t of roots) walk(t, true)
-  return out.sort((a, b) => a.name.localeCompare(b.name) || a.topic.localeCompare(b.topic))
+  if (node && tree) {
+    node.papers = [...names].sort()
+    node.children.sort((a, b) => a.name.localeCompare(b.name))
+    tree.push(node)
+  }
+}
+
+export function listPapers(dataDir: string, topic?: string): LibraryPaper[] {
+  const out: LibraryPaper[] = []
+  for (const root of topic ? [topic] : listTopics(dataDir)) scanTopic(dataDir, root, p => out.push(p))
+  return out.sort(comparePapers)
 }
 
 /** 某篇论文的 PDF 绝对路径：论文文件夹优先，否则回落到旧布局的平铺文件。 */
@@ -287,39 +283,19 @@ export interface TopicTreeNode {
   children: TopicTreeNode[]
 }
 
-/** 专题树（供 /api/library 的 tree 字段与树形 UI）：递归，论文目录作为叶子。 */
 export function listTopicTree(dataDir: string, root?: string): TopicTreeNode[] {
-  const build = (rel: string): TopicTreeNode => {
-    const dir = join(dataDir, rel)
-    const node: TopicTreeNode = { name: basename(rel), path: rel, papers: [], children: [] }
-    let entries
-    try {
-      entries = readdirSync(dir, { withFileTypes: true })
-    } catch {
-      return node
-    }
-    for (const e of entries.sort((a, b) => a.name.localeCompare(b.name))) {
-      if (e.isDirectory()) {
-        // 论文目录**先判后跳隐藏名**（与 listPapers 同口径）：`.hidden/` 这类前导点的论文目录必须能显示；
-        // `.trash` 等隐藏**非论文**目录依旧跳过。
-        const child = join(dir, e.name)
-        if (isPaperDir(child)) { if (!node.papers.includes(e.name)) node.papers.push(e.name); continue }
-        if (e.name.startsWith('.')) continue
-        node.children.push(build(`${rel}/${e.name}`))
-        continue
-      }
-      // 旧布局的平铺 PDF 也算「本节点有一篇论文」（同名文件夹存在时文件夹赢）——含前导点的隐藏论文
-      // （裁定 2：迁移保留原名，隐藏论文也在库/树里可见）
-      if (rel && isPaperPDF(e.name)) {
-        const stem = e.name.slice(0, -4)
-        if (!existsSync(join(dir, stem)) && !node.papers.includes(stem)) node.papers.push(stem)
-      }
-    }
-    node.papers.sort()
-    return node
-  }
-  if (root) return [build(root)]
-  return listTopics(dataDir).map((t) => build(t))
+  const tree: TopicTreeNode[] = []
+  for (const topic of root ? [root] : listTopics(dataDir)) scanTopic(dataDir, topic, () => {}, tree)
+  return tree
+}
+
+/** 一次扫描的侧栏快照。保留枚举时的实际文件名，不为每篇论文再探测两种布局。 */
+export function librarySnapshot(dataDir: string) {
+  const topics = listTopics(dataDir)
+  const tree: TopicTreeNode[] = []
+  const papers: Array<LibraryPaper & { pdfPath: string }> = []
+  for (const topic of topics) scanTopic(dataDir, topic, (p, pdfPath) => papers.push({ ...p, pdfPath }), tree)
+  return { topics, papers: papers.sort(comparePapers), tree }
 }
 
 function refFor(topic: string, name: string, pdfPath: string): PaperRef {
@@ -376,12 +352,12 @@ export function resolvePaper(
     const hint = listPapers(dataDir).map((p) => `${p.topic}/${p.name}`).join(', ')
     throw new Error(`文献库中找不到 "${name}"。现有文献: ${hint || '(空)'}`)
   }
-  if (candidates.length > 1) {
+  // 从文献树打开时 topic 是精确路径。保留历史「只命中一篇子专题论文」的兼容行为。
+  const exact = candidates.find(p => p.topic === args.topic)
+  if (!exact && candidates.length > 1) {
     throw new Error(`"${name}" 命中多篇: ${candidates.map((c) => c.topic).join(', ')}，请用 topic 参数限定`)
   }
-  const hit = candidates[0]!
-  const args2: { topic?: string; name?: string } = { topic: hit.topic, name: hit.name }
-  void args2
+  const hit = exact ?? candidates[0]!
   return refFor(hit.topic, hit.name, paperPdfPath(dataDir, hit.topic, hit.name))
 }
 

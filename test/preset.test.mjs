@@ -43,7 +43,8 @@ test('preset：bundle 声明可选 agent-preset，并保留伴读门槛与压缩
   // 预设只注册给 dsh 供用户选择；论文入口不得替用户默认套用。
   assert.doesNotMatch(host, /agentPreset/)
 
-  assert.equal(pkg.peerDependencies['@deepseek-ai/dsh-tools'], '>=0.2.0-rc.2 <0.3.0-0')
+  assert.equal(pkg.engines.dsh, '>=0.2.0-rc.2 <0.3.0-0 || ^0.3.0-rc.1')
+  assert.equal(pkg.peerDependencies['@deepseek-ai/dsh-tools'], pkg.engines.dsh)
   assert.equal(pkg.devDependencies['@deepseek-ai/dsh-tools'], '0.2.0-rc.2')
   assert.ok(pkg.files.includes('cordis.patch.yml'))
   assert.ok(!pkg.files.includes('presets'))
@@ -59,16 +60,16 @@ function library() {
   return data
 }
 
-async function boot({ data, create, workspaceCreate }) {
+async function boot({ data, create, workspaceCreate, list = async () => ({ items: [] }), prompt, archived = [] }) {
   let spec = null
   registerRoutes({
     webServer: { register: (s) => { spec = s; return () => {} } },
     connection: { requestRejection: () => undefined },
-    sessionController: { list: async () => ({ items: [] }), create },
+    sessionController: { list, create, prompt },
     workspaceController: {
       create: workspaceCreate ?? (async () => ({ workspace: { workspaceId: 'ws-test' } })),
     },
-    workspaceRegistry: { archivedSessionIds: [], archiveSession: async () => {} },
+    workspaceRegistry: { archivedSessionIds: archived, archiveSession: async () => {} },
     effect: (fn) => fn(),
   }, { dataDir: data })
   const srv = createServer((req, res) => spec.handler(req, res))
@@ -76,6 +77,10 @@ async function boot({ data, create, workspaceCreate }) {
   const base = `http://127.0.0.1:${srv.address().port}/paper-reader`
   return {
     srv,
+    ask: (options = {}) => fetch(base + '/api/ask', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ topic: 'T', name: 'P', question: 'Explain', ...options }),
+    }),
     newSession: async () => {
       const response = await fetch(base + '/api/sessions/new', {
         method: 'POST',
@@ -87,6 +92,43 @@ async function boot({ data, create, workspaceCreate }) {
     },
   }
 }
+
+test('DSH 0.3：续问只扫描一次，不用 create 重开非空会话，不向归档会话投递', async (t) => {
+  const prefix = `dpr-${Buffer.from('T/P').toString('base64url')}`
+  const items = [1, 4].map(n => ({ sessionId: `${prefix}-${n}`, blank: false, running: false, updatedAt: n }))
+  const created = [], sent = []
+  let scans = 0
+  const { srv, ask, newSession } = await boot({
+    data: library(), archived: [items[1].sessionId],
+    list: async () => { scans++; return { items } },
+    create: async ({ sessionId }) => { created.push(sessionId); return { sessionId } },
+    prompt: async ({ sessionId }) => { sent.push(sessionId); return { accepted: true } },
+  })
+  t.after(() => srv.close())
+  const reply = await ask()
+  assert.equal(reply.status, 200)
+  assert.equal((await reply.json()).sessionId, items[0].sessionId)
+  assert.deepEqual(created, [])
+  assert.equal(scans, 1)
+  const conflict = await ask({ n: 4 })
+  assert.equal(conflict.status, 409)
+  assert.equal((await conflict.json()).code, 'session-conflict')
+  assert.deepEqual(sent, [items[0].sessionId])
+  const next = await newSession()
+  assert.equal(JSON.parse(next.text).n, 5)
+  assert.deepEqual(created, [`${prefix}-5`])
+  assert.equal(scans, 3)
+})
+
+test('DSH 0.3：宿主实际创建的会话 ID 不一致时不得向其他对话发送引文', async (t) => {
+  const sent = []
+  const { srv, ask } = await boot({ data: library(), create: async () => ({ sessionId: 'other' }), prompt: r => sent.push(r) })
+  t.after(() => srv.close())
+  const response = await ask()
+  assert.equal(response.status, 409)
+  assert.equal((await response.json()).code, 'session-conflict')
+  assert.deepEqual(sent, [])
+})
 
 test('preset：论文入口新建会话保持默认 agent（工作区路径）', async () => {
   const data = library()
