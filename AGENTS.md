@@ -5,7 +5,7 @@
 [DeepSeek Harness (dsh)](https://github.com/deepseek-ai/deepseek-harness) 插件：论文伴读工作台（文献库 + PDF 阅读器 + AI 伴读）。npm 包 `@ggboy123/dsh-paper-reader`（裸名被别的插件占用，必须带 scope）。
 
 - `dist/` 是构建产物，**不入库**；发布只走 npm。**不要建议用户用 `github:` 安装**——profile 会起不来。
-- peer 兼容：`@deepseek-ai/dsh-tools >=0.2.0-rc.2 <0.3.0-0`；声明式 `paper-reader` preset 依赖 dsh 0.2.x，0.1.5 不再支持。
+- peer 兼容：`engines.dsh >=0.2.0-rc.2 <0.4.0-0`（存在时由它单独判定，DSH 忽略 peer 范围；`peerDependencies['@deepseek-ai/dsh-tools']` 与它同步，别只改一头）；声明式 `paper-reader` preset 依赖 dsh 0.2.x+，0.1.5 不再支持。dsh 0.3.0-rc.1 实测可加载（`defineTool` 仍在导出、客户端插件无 React 19 已移除 API）。
 - Node 要求 `^22.19.0 || >=24`。
 
 ## 常用命令

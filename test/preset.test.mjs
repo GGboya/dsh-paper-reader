@@ -43,7 +43,10 @@ test('preset：bundle 声明可选 agent-preset，并保留伴读门槛与压缩
   // 预设只注册给 dsh 供用户选择；论文入口不得替用户默认套用。
   assert.doesNotMatch(host, /agentPreset/)
 
-  assert.equal(pkg.peerDependencies['@deepseek-ai/dsh-tools'], '>=0.2.0-rc.2 <0.3.0-0')
+  // dsh 兼容声明：engines.dsh 存在时由它单独决定（DSH 会忽略 peer 范围），
+  // 两者必须同步放宽到 0.3.x，否则 dsh 0.3 下会以 incompatible-version 拒绝加载。
+  assert.equal(pkg.engines.dsh, '>=0.2.0-rc.2 <0.4.0-0')
+  assert.equal(pkg.peerDependencies['@deepseek-ai/dsh-tools'], '>=0.2.0-rc.2 <0.4.0-0')
   assert.equal(pkg.devDependencies['@deepseek-ai/dsh-tools'], '0.2.0-rc.2')
   assert.ok(pkg.files.includes('cordis.patch.yml'))
   assert.ok(!pkg.files.includes('presets'))
