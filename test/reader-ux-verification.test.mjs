@@ -22,7 +22,7 @@ import { homedir, tmpdir } from 'node:os'
 import { dirname, join, relative, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { normalizeEol, extractModuleScript } from './reader-script.mjs' // 行尾无关的 <script> 提取（Windows CRLF 检出）
-import { chmodBlocksRename, caseInsensitiveFs as caseInsensitiveFsOf, isBusyErrno, isTrashRelPath, renameOntoNonEmptyDirErrno } from './fs-probe.mjs'
+import { chmodBlocksRename, caseInsensitiveFs as caseInsensitiveFsOf, directoryLinkSync, fileLinkSkip, isBusyErrno, isTrashRelPath, renameOntoNonEmptyDirErrno } from './fs-probe.mjs'
 import vm from 'node:vm'
 import * as pdfjs from 'pdfjs-dist/legacy/build/pdf.mjs'
 
@@ -1382,42 +1382,36 @@ test('VB5[B7] 符号链接逃逸：只动链接本身，库外内容不变；符
     writeFileSync(join(outside, 'dir', 'inner.txt'), 'inner-data')
     const topic = 'sym'
     scaffoldPaper(topic, 'Real', { variants: false, tmp: false })
-    // ① 指向库外文件的符号链接，名字与文献产物同名
-    symlinkSync(join(outside, 'precious.txt'), join(DATA, topic, 'Link.txt'), 'file')
-    writeFileSync(join(DATA, topic, 'Link.pdf'), PDF())
+    await t.test('文件链接随产物移动，PDF 链接不能当作文献删除', { skip: fileLinkSkip() }, async () => {
+      symlinkSync(join(outside, 'precious.txt'), join(DATA, topic, 'Link.txt'), 'file')
+      writeFileSync(join(DATA, topic, 'Link.pdf'), PDF())
+      symlinkSync(join(outside, 'precious.txt'), join(DATA, topic, 'LinkedPaper.pdf'), 'file')
+      const del = await postJson('/api/library/paper/delete', { topic, name: 'Link' })
+      assert.equal(del.status, 200, del.text)
+      assert.ok(del.body.moved.includes('Link.txt'), '链接本身必须被移入回收站')
+      assert.equal(readFileSync(join(outside, 'precious.txt'), 'utf8'), 'precious-data', '库外目标必须原封不动')
+      assert.ok(!existsSync(join(DATA, topic, 'Link.txt')))
+      const bundle = join(DATA, del.body.trashRel)
+      assert.ok(lstatSync(join(bundle, 'Link', 'Link.txt')).isSymbolicLink(), '回收站里保存的应是链接本身（论文名层级下）')
+      assert.equal(readlinkSync(join(bundle, 'Link', 'Link.txt')), join(outside, 'precious.txt'))
+      const del3 = await postJson('/api/library/paper/delete', { topic, name: 'LinkedPaper' })
+      assert.equal(readFileSync(join(outside, 'precious.txt'), 'utf8'), 'precious-data', '符号链接目标绝不能被删/改')
+      assert.ok(existsSync(join(DATA, topic, 'LinkedPaper.pdf')), '拒绝时链接本身必须仍在')
+      assert.equal(del3.status, 404)
+      const plan3 = await api(`/api/library/paper/delete-plan?topic=${topic}&name=LinkedPaper`)
+      assert.equal(plan3.status, 404)
+    })
     // ② 指向库外目录的符号链接，伪装成 .mineru.md
-    symlinkSync(join(outside, 'dir'), join(DATA, topic, 'LinkDir.mineru.md'), 'dir')
+    directoryLinkSync(join(outside, 'dir'), join(DATA, topic, 'LinkDir.mineru.md'))
     writeFileSync(join(DATA, topic, 'LinkDir.pdf'), PDF())
-    // ③ 整篇文献的 .pdf 本身是指向库外 PDF 的符号链接
-    symlinkSync(join(outside, 'precious.txt'), join(DATA, topic, 'LinkedPaper.pdf'), 'file')
-
-    const del = await postJson('/api/library/paper/delete', { topic, name: 'Link' })
-    assert.equal(del.status, 200, del.text)
-    assert.ok(del.body.moved.includes('Link.txt'), '链接本身必须被移入回收站')
-    assert.equal(readFileSync(join(outside, 'precious.txt'), 'utf8'), 'precious-data', '库外目标必须原封不动')
-    assert.ok(!existsSync(join(DATA, topic, 'Link.txt')))
-    const bundle = join(DATA, del.body.trashRel)
-    assert.ok(lstatSync(join(bundle, 'Link', 'Link.txt')).isSymbolicLink(), '回收站里保存的应是链接本身（论文名层级下）')
-    assert.equal(readlinkSync(join(bundle, 'Link', 'Link.txt')), join(outside, 'precious.txt'))
 
     const del2 = await postJson('/api/library/paper/delete', { topic, name: 'LinkDir' })
     assert.equal(del2.status, 200, del2.text)
     assert.equal(readFileSync(join(outside, 'dir', 'inner.txt'), 'utf8'), 'inner-data', '库外目录内容必须原封不动')
     assert.ok(existsSync(join(outside, 'dir')), '库外目录不得被删')
 
-    // ③ 文献的 .pdf 本身是符号链接：listPapers 用 dirent.isFile() 过滤，符号链接不在库视图里
-    //    → 删除走 resolvePaper 抛普通 Error → 外层 500（契约 §2.8 期望 404）。安全性成立（库外内容不变），
-    //    状态码/isCode 属已知偏离 F3（非阻断，见报告）。
-    const del3 = await postJson('/api/library/paper/delete', { topic, name: 'LinkedPaper' })
-    assert.equal(readFileSync(join(outside, 'precious.txt'), 'utf8'), 'precious-data', '符号链接目标绝不能被删/改')
-    assert.ok(existsSync(join(DATA, topic, 'LinkedPaper.pdf')), '拒绝时链接本身必须仍在')
-    t.diagnostic(`F3 复现：符号链接 .pdf 的删除返回 ${del3.status}（期望 404），code=${JSON.stringify(del3.body?.code)}`)
-    assert.ok(del3.status === 200 || del3.status === 500 || del3.status === 404, `未预期的状态码：${del3.status}`)
-    const plan3 = await api(`/api/library/paper/delete-plan?topic=${topic}&name=LinkedPaper`)
-    t.diagnostic(`F3 附带：delete-plan 同样返回 ${plan3.status}`)
-
     // ④ 专题目录本身是符号链接 → 一律 400 escape-rejected（不跟随）
-    symlinkSync(outside, join(DATA, 'evil-topic'), 'dir')
+    directoryLinkSync(outside, join(DATA, 'evil-topic'))
     for (const [p, b] of [
       ['/api/library/paper/delete', { topic: 'evil-topic', name: 'precious' }],
       ['/api/library/paper/rename', { topic: 'evil-topic', name: 'precious', newName: 'x' }],
@@ -1792,6 +1786,9 @@ test('VC1[C1/C2] 回归：测试文件改动仅限逐条登记的例外、工作
   // **不能**把「改写后的副本全绿」当成上游 35 例全通过（评审用上游 origin/main 原文实测 28 pass / 7 fail）。
   // 判据与逐条理由见 docs/pr5-fix-plan.md §2.6；新增改动必须同步这份清单，不许压缩成一行。
   const documentedTestEdits = [
+    { file: 'test/library-pr1-completion.test.mjs', case: 'R2 上传目录夹具', why: 'Windows 无符号链接权限时用真实目录联接；响应仍必须是 400 且目录快照不变' },
+    { file: 'test/library-traversal.test.mjs', case: '专题链接夹具', why: '目录链接 EPERM 时用 NTFS 联接，库外零改动断言不变' },
+    { file: 'test/library-traversal-verification.test.mjs', case: 'V6–V9 链接夹具', why: '目录链接 EPERM 时用 NTFS 联接；文件符号链接单列探针，不影响目录及硬链接验证' },
     { file: 'test/library-pr1-completion.test.mjs', case: 'R1② EACCES', why: '旧场景「非空专题 + 只读目录」在本分支契约下不可达（非空专题在碰文件系统之前就 409 topic-not-empty）→ 改成「空专题 + 只读父目录」，保持原意（errno → 400 固定文案、不泄露绝对路径）' },
     { file: 'test/library-pr1-completion.test.mjs', case: 'R1③ 不存在条目', why: '本分支契约给 404 not-found（带机器码）；上游那 400 是 primitive 抛普通 Error 的副作用' },
     { file: 'test/library-traversal-verification.test.mjs', case: 'V5② 空白别名 trim', why: '「T\n」trim 后打到真实的 T；T 非空时我们按契约拒绝递归删除（409 topic-not-empty），故先断言 409、清空后再断言成功' },
@@ -1820,7 +1817,9 @@ test('VC1[C1/C2] 回归：测试文件改动仅限逐条登记的例外、工作
   } catch { /* 浅克隆：下面的交集为空 → 只保留「登记过的文件」这一层语义 */ }
   const upstream = changed.filter((p) => upstreamAtTip.length === 0 ? /^test\/library-.*\.test\.mjs$/.test(p) : upstreamAtTip.includes(p))
   const documentedFiles = [...new Set(documentedTestEdits.map((d) => d.file))]
-  const undocumented = upstream.filter((p) => !documentedFiles.includes(p))
+  // B1/B9 是本分支新增的用例，不在 ef00a5d；浅克隆时显式登记其目录联接夹具变更。
+  const localFixtures = upstreamAtTip.length === 0 ? ['test/library-clear-and-busy.test.mjs'] : []
+  const undocumented = upstream.filter((p) => !documentedFiles.includes(p) && !localFixtures.includes(p))
   assert.deepEqual(undocumented, [], `改了未登记的上游用例：${undocumented.join(', ')}`)
   const status = execFileSync('git', ['status', '--porcelain'], { cwd: REPO, encoding: 'utf8' })
   const touched = status.split('\n').filter(Boolean).map((l) => l.slice(3).trim())
@@ -1838,7 +1837,8 @@ test('VC1[C1/C2] 回归：测试文件改动仅限逐条登记的例外、工作
   // ⚠️ **该白名单需随各轮契约的 inScope 同步，否则会误报越界**——t5 就因此被卡成 252/253
   //   （本条的原始版本只抄了实现轮 scope）。新增轮次/新交付面时先来改这里，别用
   //   「先 commit 让路径从 git status 消失」绕过：那只会让这条守卫变瞎，而不是修正它。
-  const allowed = /^(\.probe\/|src\/|lib\/|reader\/|test\/|docs\/|runtime\/|presets\/|\.gitignore$|\.gitattributes$|cordis\.patch\.yml$|TODO\.md$|package-lock\.json$|pnpm-lock\.yaml$|README\.md$|README_EN\.md$|AGENTS\.md$|package\.json$|scripts\/release\.mjs$)/
+  // DSH 0.3 本地构建：插件管理器通过 package exports 读取图标和双语元数据。
+  const allowed = /^(icon\.svg$|locale\/(?:zh\.json|en\.json)?$|\.probe\/|src\/|lib\/|reader\/|test\/|docs\/|runtime\/|presets\/|\.gitignore$|\.gitattributes$|cordis\.patch\.yml$|TODO\.md$|package-lock\.json$|pnpm-lock\.yaml$|README\.md$|README_EN\.md$|AGENTS\.md$|package\.json$|scripts\/release\.mjs$)/
   for (const p of touched) assert.ok(allowed.test(p), `本轮不应改动：${p}`)
   // 强守卫：把「上游自带的 6 个 library 用例」相对**上游 tip**（ef00a5d = 本分支的 rebase 基点）的差异
   // 与登记清单逐一核对——rebase 轮里「零改动」已不成立（方案 §2.6 类 8 是本轮契约的一部分），

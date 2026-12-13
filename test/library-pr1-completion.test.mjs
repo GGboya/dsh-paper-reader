@@ -8,9 +8,10 @@
 // 只 import dist/*.js（跑前 `npm run build`）；破坏性实验一律 mkdtemp 临时库，不碰真实文献库。
 
 import { test } from 'node:test'
+import { directoryLinkSync } from './fs-probe.mjs'
 import assert from 'node:assert/strict'
 import {
-  chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, symlinkSync, writeFileSync,
+  chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, writeFileSync,
 } from 'node:fs'
 import { createServer } from 'node:http'
 import { dirname, join, relative, sep } from 'node:path'
@@ -106,7 +107,7 @@ test('R2：upload 的 x-dpr-topic 越界/符号链接全部 4xx，库外递归�
     assert.match(rNul.body.error, /名字不能包含控制字符/)
     assert.ok(!rNul.txt.includes(w.data), 'upload NUL 不得泄露 dataDir')
     // realpath 层：data/evil → 库外 outside
-    symlinkSync(w.outside, join(w.data, 'evil'), 'dir')
+    directoryLinkSync(w.outside, join(w.data, 'evil'))
     const rLink = await postRaw('/api/library/upload', pdf, { 'x-dpr-topic': 'evil', 'x-dpr-name': 'Injected.pdf' })
     assert.equal(rLink.status, 400, `符号链接 topic 应 400：${rLink.status} ${rLink.txt}`)
     assert.match(rLink.body.error, /路径越界/, '必须来自 realpath 层')

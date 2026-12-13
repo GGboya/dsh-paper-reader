@@ -19,6 +19,7 @@
 // 判读：本文件绿 = 修复在本评审自造场景下成立；红 = 消息里带实际状态码/库快照差异，便于定位。
 
 import { test } from 'node:test'
+import { directoryLinkSync } from './fs-probe.mjs'
 import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createServer, request as httpRequest } from 'node:http'
@@ -461,14 +462,13 @@ test('R1-S1 上传目标的符号链接专题 / 符号链接论文目录 / `..` 
   try {
     mkdirSync(join(data, 'Alpha'), { recursive: true })
     // ① 专题本身是符号链接 → 库外
-    const { symlinkSync } = await import('node:fs')
-    symlinkSync(outside, join(data, 'LinkedTopic'), 'dir')
+    directoryLinkSync(outside, join(data, 'LinkedTopic'))
     const viaTopic = await s.upload('LinkedTopic', 'Escaped.pdf')
     assert.ok(viaTopic.status >= 400, `符号链接专题必须被拒（不得写出库外）：${viaTopic.txt}`)
     assert.equal(existsSync(join(outside, 'Escaped', 'Escaped.pdf')), false, '库外绝不许出现上传文件')
 
     // ② 目标论文目录已存在且是符号链接 → 库外
-    symlinkSync(outside, join(data, 'Alpha', 'SymLink'), 'dir')
+    directoryLinkSync(outside, join(data, 'Alpha', 'SymLink'))
     const viaPaper = await s.upload('Alpha', 'SymLink.pdf')
     assert.ok(viaPaper.status >= 400, `目标论文路径是符号链接时必须拒绝：${viaPaper.txt}`)
     assert.equal(existsSync(join(outside, 'SymLink.pdf')), false, '库外绝不许出现上传文件（不得写穿符号链接）')

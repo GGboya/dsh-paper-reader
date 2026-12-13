@@ -20,7 +20,7 @@ import {
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { canStoreControlName, chmodBlocksRename } from './fs-probe.mjs'
+import { canStoreControlName, chmodBlocksRename, directoryLinkSync, fileLinkSkip } from './fs-probe.mjs'
 
 const ROOT = dirname(fileURLToPath(import.meta.url))
 const dist = (m) => join(ROOT, '..', 'dist', m)
@@ -211,13 +211,12 @@ test('V1b 可疑字面名（URL 编码残留 / 裸控制字符）：不产生孤
 })
 
 /* ── 入口 2：符号链接逃逸 ─────────────────────────────────────────────────── */
-test('V2 符号链接：专题→库外目录、文献 .pdf→库外文件，五入口一律 4xx 且链接目标无损', async () => {
+test('V2 符号链接：专题→库外目录、文献 .pdf→库外文件，五入口一律 4xx 且链接目标无损', async (t) => {
   const DATA = mkdtempSync(join(tmpdir(), 'dpr-mv3-data2-'))
   const OUTSIDE = mkdtempSync(join(tmpdir(), 'dpr-mv3-out2-'))
   writeFileSync(join(OUTSIDE, 'sentinel.txt'), 'must stay')
   scaffold(DATA, 'vic', 'P')
-  symlinkSync(OUTSIDE, join(DATA, 'evil'), 'dir')
-  symlinkSync(join(OUTSIDE, 'sentinel.txt'), join(DATA, 'vic', 'link.pdf'), 'file')
+  directoryLinkSync(OUTSIDE, join(DATA, 'evil'))
   const base = await boot(DATA)
   const post = async (p, obj) => {
     const r = await fetch(base + p, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(obj) })
@@ -229,9 +228,13 @@ test('V2 符号链接：专题→库外目录、文献 .pdf→库外文件，五
   const cases = [
     [CANON.deleteTopic, { topic: 'evil', confirmName: 'evil' }], [ALIAS.deleteTopic, { name: 'evil', confirmName: 'evil' }],
     [CANON.renameTopic, { topic: 'evil', to: 'x' }], [ALIAS.renameTopic, { name: 'evil', newName: 'x' }],
-    [CANON.deletePaper, { topic: 'evil', name: 'sentinel' }], [CANON.deletePaper, { topic: 'vic', name: 'link' }],
-    [CANON.renamePaper, { topic: 'vic', name: 'link', to: 'z' }],
+    [CANON.deletePaper, { topic: 'evil', name: 'sentinel' }],
   ]
+  await t.test('拒绝删除或重命名文件符号链接', { skip: fileLinkSkip() }, async () => {
+    symlinkSync(join(OUTSIDE, 'sentinel.txt'), join(DATA, 'vic', 'link.pdf'), 'file')
+    assert.ok((await post(CANON.deletePaper, { topic: 'vic', name: 'link' })).status >= 400)
+    assert.ok((await post(CANON.renamePaper, { topic: 'vic', name: 'link', to: 'z' })).status >= 400)
+  })
   for (const [p, body] of cases) assert.ok((await post(p, body)).status >= 400, `${p} ${JSON.stringify(body)} 必须被拒`)
   const up = await fetch(base + CANON.upload, {
     method: 'POST',

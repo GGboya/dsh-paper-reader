@@ -17,6 +17,7 @@
 // 破坏性用例一律在**临时库**里做（绝不动 ~/.dsh-paper-reader/data）。
 
 import { test } from 'node:test'
+import { directoryLinkSync, fileLinkSkip } from './fs-probe.mjs'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import {
@@ -238,9 +239,8 @@ test('S1 五条入口 × 越界输入一律 4xx 带 code；库外哨兵目录字
   assert.deepEqual(diffSnap(dataSnap, snap(DATA)), [], '被拒的请求不得改动文献库本身')
 })
 
-test('S2 符号链接逃逸：专题 → 库外目录、文件名 → 库外文件，全部拒绝且链接目标无损', async () => {
-  try { symlinkSync(OUTSIDE, join(DATA, 'evil-topic'), 'dir') } catch { /* 已存在 */ }
-  try { symlinkSync(join(OUTSIDE, 'sentinel.txt'), join(DATA, 's1', 'linked.pdf'), 'file') } catch { /* 已存在 */ }
+test('S2 符号链接逃逸：专题 → 库外目录、文件名 → 库外文件，全部拒绝且链接目标无损', async (t) => {
+  directoryLinkSync(OUTSIDE, join(DATA, 'evil-topic'))
   const outsideSnap = snap(OUTSIDE)
   const cases = [
     ['delete-topic', { topic: 'evil-topic', confirmName: 'evil-topic' }],
@@ -250,9 +250,15 @@ test('S2 符号链接逃逸：专题 → 库外目录、文件名 → 库外文�
     ['delete-paper', { topic: 'evil-topic', name: 'sentinel' }],
     ['paper/delete', { topic: 'evil-topic', name: 'sentinel' }],
     ['rename-paper', { topic: 'evil-topic', name: 'sentinel', to: 'x' }],
-    ['delete-paper', { topic: 's1', name: 'linked' }],   // 文献 .pdf 是符号链接 → 不是文献（404）
-    ['paper/delete', { topic: 's1', name: 'linked' }],
   ]
+  await t.test('拒绝删除文件符号链接', { skip: fileLinkSkip() }, async () => {
+    symlinkSync(join(OUTSIDE, 'sentinel.txt'), join(DATA, 's1', 'linked.pdf'), 'file')
+    for (const path of ['delete-paper', 'paper/delete']) {
+      const r = await postJson('/api/library/' + path, { topic: 's1', name: 'linked' })
+      assert.equal(r.status, 404, r.text)
+      assert.equal(r.body?.code, 'not-found')
+    }
+  })
   for (const [path, body] of cases) {
     const r = await postJson('/api/library/' + path, body)
     assert.ok(r.status >= 400 && r.status < 500, `${path} ${JSON.stringify(body)} 必须 4xx：${r.status} ${r.text}`)

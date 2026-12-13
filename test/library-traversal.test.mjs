@@ -10,14 +10,14 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { pathToFileURL } from 'node:url'
-import { caseInsensitiveFs as caseInsensitiveFsOf } from './fs-probe.mjs'
+import { caseInsensitiveFs as caseInsensitiveFsOf, directoryLinkSync } from './fs-probe.mjs'
 
 const ROOT = dirname(fileURLToPath(import.meta.url))
 const dist = (m) => join(ROOT, '..', 'dist', m)
@@ -90,7 +90,7 @@ test('符号链接逃逸被 realpath 层拒绝，库外零变化', () => {
   const { parent, data, sentinel } = workspace()
   writeFileSync(join(sentinel, 'Victim.pdf'), 'V1')
   writeFileSync(join(sentinel, 'Victim.txt'), 'V2')
-  symlinkSync(sentinel, join(data, 'evil'), 'dir') // data/evil → 库外 sentinel
+  directoryLinkSync(sentinel, join(data, 'evil')) // data/evil → 库外 sentinel
   const before = snap(parent)
   assert.throws(() => L.deleteTopic(data, 'evil'), /路径越界/, 'deleteTopic 对库外符号链接专题应拒')
   assert.throws(() => L.deletePaper(data, 'evil', 'Victim'), /路径越界/, 'deletePaper 对库外符号链接专题应拒')

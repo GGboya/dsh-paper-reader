@@ -12,6 +12,7 @@
 // 所有写操作一律在**临时库**里做（绝不动 ~/.dsh-paper-reader/data）。
 
 import { test } from 'node:test'
+import { directoryLinkSync, fileLinkSkip } from './fs-probe.mjs'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import {
@@ -88,8 +89,6 @@ const bundleWith = (root, ...papers) => readdirSync(trashDir(root))
   .find((b) => papers.every((p) => existsSync(join(trashDir(root), b, p))))
 
 const withCode = (c) => (e) => e.code === c
-const skipSymlink = (t) => { if (isWin) t.skip('Windows 上建符号链接需要特权') }
-const posixNonRoot = (t) => { if (isWin || process.getuid?.() === 0) t.skip('需要 POSIX 且非 root') }
 
 /** 负载 JSON 里绝不能出现库目录（字面路径与真实路径两种形态都不行）。 */
 function assertNoAbsPath(payload, root) {
@@ -288,11 +287,10 @@ test('R9 id 校验：非法 400、不存在 404；符号链接的包与符号链
   assert.throws(() => restoreTrashItem(root, 'nope'), (e) => e.code === 'not-found' && e.status === 404)
   assert.throws(() => restoreTrashItem(root, `${bundle}/nope`), (e) => e.code === 'not-found' && e.status === 404)
   assert.equal(listTrash(root).count, 1, '被拒的请求不动回收站')
-  skipSymlink(t)
   // 包是指向库外目录的符号链接
   const outside = newOutside()
   rmSync(trashDir(root), { recursive: true, force: true })
-  symlinkSync(outside, join(trashDir(root)), 'dir')
+  directoryLinkSync(outside, trashDir(root))
   assert.throws(() => listTrash(root), withCode('escape-rejected'))
   assert.throws(() => restoreTrashItem(root, `${bundle}/P`), withCode('escape-rejected'))
   assert.throws(() => purgeTrashItem(root, `${bundle}/P`), withCode('escape-rejected'))
@@ -301,7 +299,7 @@ test('R9 id 校验：非法 400、不存在 404；符号链接的包与符号链
   // 回收站根是真的、里面有一个指向库外的包（符号链接）
   rmSync(trashDir(root), { recursive: true, force: true })
   mkdirSync(trashDir(root))
-  symlinkSync(outside, join(trashDir(root), bundle), 'dir')
+  directoryLinkSync(outside, join(trashDir(root), bundle))
   assert.deepEqual(listTrash(root).items, [], '符号链接的包不列')
   assert.throws(() => restoreTrashItem(root, `${bundle}/P`), withCode('escape-rejected'))
   emptyTrash(root)
@@ -338,7 +336,7 @@ test('R11 清空回收站：全部删除并收掉 .trash 根；没有回收站�
   mkdirSync(stray, { recursive: true })
   writeFileSync(join(trashDir(root), 'stray.txt'), '散落文件')
   const outside = newOutside()
-  if (!isWin) symlinkSync(outside, join(stray, 'link'), 'dir')
+  directoryLinkSync(outside, join(stray, 'link'))
   const r = emptyTrash(root)
   assert.deepEqual(r, { ok: true, purged: 4, failed: [] }) // 两个论文包 + 散落目录 + 散落文件
   assert.ok(!existsSync(trashDir(root)))
@@ -347,7 +345,7 @@ test('R11 清空回收站：全部删除并收掉 .trash 根；没有回收站�
 })
 
 test('R12 清空时有包删不掉：其余照删，failed 如实列出（只有包名与 errno，无绝对路径）', (t) => {
-  posixNonRoot(t)
+  if (isWin || process.getuid?.() === 0) return t.skip('需要 POSIX 且非 root')
   const root = newLibrary()
   deletePaper(root, 'A', 'P')
   const locked = bundleOf(root)
@@ -462,8 +460,7 @@ test('R17 旧版平铺条目逐个搬：中途被占用 ⇒ 已搬的放回回�
   assert.ok(existsSync(join(trashDir(root), '20250101T000000Z-old004', stranded === 'L.pdf' ? 'L.txt' : 'L.pdf')), '另一个文件已放回回收站')
 })
 
-test('R18 回收站里的符号链接：体量只按链接自身计、绝不跟随；恢复与彻底删除都不动链接指向的库外文件', (t) => {
-  skipSymlink(t)
+test('R18 回收站里的符号链接：体量只按链接自身计、绝不跟随；恢复与彻底删除都不动链接指向的库外文件', { skip: fileLinkSkip() }, () => {
   const root = newLibrary()
   const outside = newOutside()
   writeFileSync(join(outside, 'big.bin'), Buffer.alloc(300000))
@@ -484,12 +481,11 @@ test('R18 回收站里的符号链接：体量只按链接自身计、绝不跟�
 })
 
 test('R19 原专题目录被换成指向库外的符号链接 ⇒ blocked（bad-topic），恢复被拒且库外一字未动', (t) => {
-  skipSymlink(t)
   const root = newLibrary()
   deletePaper(root, 'A', 'P')
   renameSync(join(root, 'A'), join(root, 'A.real'))
   const outside = newOutside()
-  symlinkSync(outside, join(root, 'A'), 'dir')
+  directoryLinkSync(outside, join(root, 'A'))
   const it = listTrash(root).items[0]
   assert.equal(it.blocked, 'bad-topic')
   assert.throws(() => restoreTrashItem(root, it.id), withCode('restore-blocked'))

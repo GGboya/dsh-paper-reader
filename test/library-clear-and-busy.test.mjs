@@ -14,13 +14,13 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import {
-  chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync,
+  chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, relative, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import vm from 'node:vm'
-import { caseInsensitiveFs as caseInsensitiveFsIn, isTrashRelPath, isBusyErrno, renameOntoNonEmptyDirErrno } from './fs-probe.mjs'
+import { caseInsensitiveFs as caseInsensitiveFsIn, directoryLinkSync, isTrashRelPath, isBusyErrno, renameOntoNonEmptyDirErrno } from './fs-probe.mjs'
 
 const ROOT = dirname(fileURLToPath(import.meta.url))
 const REPO = join(ROOT, '..')
@@ -307,7 +307,7 @@ test('B1 clear-plan：形状与 delete-plan 对齐（逐篇 files/totalBytes + s
     const missing = await get('/api/library/topic/clear-plan?topic=nope')
     assert.equal(missing.status, 404)
     assert.equal(missing.body.code, 'not-found')
-    symlinkSync(w.root, join(w.data, 'evil'), 'dir')
+    directoryLinkSync(w.root, join(w.data, 'evil'))
     const link = await get('/api/library/topic/clear-plan?topic=evil')
     assert.equal(link.status, 400)
     assert.equal(link.body.code, 'escape-rejected')
@@ -513,7 +513,7 @@ test('B9 clear 的写路径加固不回退：符号链接专题拒删、别名�
   const w = clearWorkspace()
   const { srv, post } = await boot(w.data)
   try {
-    symlinkSync(w.root, join(w.data, 'evil-topic'), 'dir')
+    directoryLinkSync(w.root, join(w.data, 'evil-topic'))
     const r = await post('/api/library/topic/clear', { topic: 'evil-topic', confirmName: 'evil-topic' })
     assert.equal(r.status, 400)
     assert.equal(r.body.code, 'escape-rejected')
