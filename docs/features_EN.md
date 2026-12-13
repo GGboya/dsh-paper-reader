@@ -53,7 +53,7 @@ Once configured: newly uploaded scanned PDFs go through MinerU automatically; an
 
 ## Importing papers from Zotero
 
-If you already keep a Zotero library, you do not have to upload PDFs by hand: the plugin reads **local Zotero**, maps its collection tree to topics, items to papers, and copies PDFs into the library renamed by paper title. Use **Settings → Paper Reader → "Zotero library"**: click **Check Zotero** → tick collections (multi-select, nested collections supported; "Unfiled items" is optional) → **Import**; progress and per-item results are shown.
+If you already keep a Zotero library, you do not have to upload PDFs by hand: the plugin reads **local Zotero**, maps its collection tree to topics, items to papers, and copies PDFs into the library renamed by paper title. There are two entry points: the **"Import from Zotero" icon in the library header toolbar** (recommended — it opens the import window directly) or **Settings → Paper Reader → "Zotero library"**. The window checks Zotero → tick collections (multi-select, nested collections supported; "Unfiled items" is optional) → **Import**, showing progress and per-item results; **when it cannot connect it lists the two fixes right there** (start Zotero, enable the local API) and offers **Check again**.
 
 **Prerequisites (both required)**:
 

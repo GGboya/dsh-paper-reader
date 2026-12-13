@@ -432,3 +432,35 @@ test('Z11 空集合列表 ≠ 未传：只勾「未分类」时不得把整个�
     rmSync(root, { recursive: true, force: true })
   }
 })
+
+test('Z12 客户端接线守卫：文献库头部图标 → 弹窗，检测/集合/导入/进度都在，且中英文案齐全', async () => {
+  const { readFileSync } = await import('node:fs')
+  const { dirname: d, join: j } = await import('node:path')
+  const { fileURLToPath: f } = await import('node:url')
+  const root = d(f(import.meta.url))
+  const client = readFileSync(j(root, '..', 'lib', 'client.js'), 'utf8')
+
+  // 入口：文献库头部按钮（显式点击才打开弹窗）
+  assert.match(client, /'data-dpr-zotero-btn'/, '文献库头部必须有 Zotero 导入图标')
+  assert.match(client, /onClick: \(\) => setZoteroOpen\(true\)/, '图标点击必须打开弹窗')
+  assert.match(client, /zoteroOpen && createPortal\(\s*h\(ZoteroDialog/, '弹窗必须是 portal 挂 body（避免被侧栏裁剪）')
+
+  // 弹窗能力：检测 → 集合 → 导入 → 进度
+  assert.match(client, /function ZoteroDialog\(/, '必须有导入弹窗组件')
+  assert.match(client, /api\('\/zotero\/status'\)/, '弹窗打开时必须检测 Zotero 状态')
+  assert.match(client, /api\('\/zotero\/collections'\)/, '可用时必须列出集合供勾选')
+  assert.match(client, /api\('\/zotero\/import'\)/, '必须能查询导入进度')
+  assert.match(client, /method: 'POST'/, '必须能发起导入')
+  assert.match(client, /running\) return\s*\n\s*e\.preventDefault\(\)/, '导入进行中 Esc 不应关闭弹窗（用户会误以为中断）')
+
+  // 不能导入时的可操作指引（两步：运行 Zotero + 开本地 API）
+  assert.match(client, /zoteroStepRun/, '必须提示先启动 Zotero')
+  assert.match(client, /zoteroStepEnable/, '必须提示开启「允许其他应用程序通信」')
+  assert.match(client, /zoteroRetry/, '必须能重新检测')
+
+  // i18n：中英两份都要有入口/弹窗文案，避免英文界面出现硬编码中文或空串
+  for (const key of ['zoteroEntry', 'zoteroDlgTitle', 'zoteroCannot', 'zoteroReady', 'zoteroImportDoneCounts']) {
+    const hits = client.match(new RegExp(`${key}:`, 'g')) || []
+    assert.ok(hits.length >= 2, `i18n 键 ${key} 必须中英各一份`)
+  }
+})
