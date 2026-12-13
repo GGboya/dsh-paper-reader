@@ -51,7 +51,7 @@
 
 ![官方桌面端安装并使用论文伴读插件](https://raw.githubusercontent.com/GGboya/dsh-paper-reader/main/docs/desktop-official-use.gif)
 
-> 需要官方桌面端 V0.2.0-rc.2 或更新版本（内置 dsh ≥0.2.0-rc.2）；dsh 0.1.5 不再支持。
+> 支持 dsh 0.2.0-rc.2 起的 0.2.x，以及 0.3.0-rc.1 起的 0.3.x；dsh 0.1.5 不再支持。
 
 <details>
 <summary><b>安装排坑（都实测踩过）</b></summary>

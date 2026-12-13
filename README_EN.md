@@ -51,7 +51,7 @@ Done. Click "📚 Paper Reading" at the bottom of the sidebar, upload a PDF, and
 
 ![Install and use the paper-reading plugin on the official desktop app](https://raw.githubusercontent.com/GGboya/dsh-paper-reader/main/docs/desktop-official-use.gif)
 
-> Requires official desktop V0.2.0-rc.2 or newer (bundled dsh ≥0.2.0-rc.2); dsh 0.1.5 is no longer supported.
+> Supports dsh 0.2.x from 0.2.0-rc.2 onward, and dsh 0.3.x from 0.3.0-rc.1 onward; dsh 0.1.5 is no longer supported.
 
 <details>
 <summary><b>Installation pitfalls (all hit in real testing)</b></summary>

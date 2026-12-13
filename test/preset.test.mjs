@@ -43,7 +43,9 @@ test('preset：bundle 声明可选 agent-preset，并保留伴读门槛与压缩
   // 预设只注册给 dsh 供用户选择；论文入口不得替用户默认套用。
   assert.doesNotMatch(host, /agentPreset/)
 
-  assert.equal(pkg.peerDependencies['@deepseek-ai/dsh-tools'], '>=0.2.0-rc.2 <0.3.0-0')
+  // dsh 0.3.0-rc.1 已做真实安装 + 浏览器冒烟；显式写出 prerelease 区间，
+  // 不能只把上限改成 <0.4.0-0（标准 semver 默认仍不接受 0.3.0-rc.1）。
+  assert.equal(pkg.peerDependencies['@deepseek-ai/dsh-tools'], '>=0.2.0-rc.2 <0.3.0-0 || >=0.3.0-rc.1 <0.4.0-0')
   assert.equal(pkg.devDependencies['@deepseek-ai/dsh-tools'], '0.2.0-rc.2')
   assert.ok(pkg.files.includes('cordis.patch.yml'))
   assert.ok(!pkg.files.includes('presets'))
