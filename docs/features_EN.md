@@ -53,7 +53,7 @@ Once configured: newly uploaded scanned PDFs go through MinerU automatically; an
 
 ## Importing papers from Zotero
 
-If you already keep a Zotero library, you do not have to upload PDFs by hand: the plugin reads **local Zotero**, maps its collection tree to topics, items to papers, and copies PDFs into the library renamed by paper title. There are two entry points: the **"Import from Zotero" icon in the library header toolbar** (recommended — it opens the import window directly) or **Settings → Paper Reader → "Zotero library"**. The window checks Zotero → tick collections (multi-select, nested collections supported; "Unfiled items" is optional) → **Import**, showing progress and per-item results; **when it cannot connect it lists the two fixes right there** (start Zotero, enable the local API) and offers **Check again**.
+The plugin reads collections and items from **local Zotero**, turns collections into topics, and names papers by title. It references PDFs by default and can also copy them. The **Import from Zotero** icon in the library header and **Settings → Paper Reader → Zotero library → Import from Zotero** open the same window. It shows the current import mode and lets you pick multiple collections, select all, refresh the list, or import only unfiled items. You can see the current stage and progress and expand the full lists of skipped and failed items. If the connection fails, the window offers troubleshooting steps and **Check again**.
 
 **Prerequisites (both required)**:
 
@@ -67,12 +67,13 @@ If you already keep a Zotero library, you do not have to upload PDFs by hand: th
   - **Copy on first use**: import creates only a reference; the PDF is copied into the library the first time you open the paper (or transcribe/translate it), then it is fully local.
   - **Copy on import**: the PDF is copied at import time and Zotero is not needed afterwards — most offline-safe, at the cost of double disk usage.
 - **Zotero is never written**: files there are not modified or deleted. The library's security boundary (rejecting symlink escapes) also rules out a symlink, so Reference mode records the path and resolves it on demand instead.
+- **Manage them like other papers**: you can rename, move, trash, and restore references and papers awaiting their first copy. These actions only affect records and files in the paper library.
 - **Renamed by title**: the paper folder = the Zotero item title (illegal characters cleaned, overlong titles truncated), and the PDF is renamed to match; if the title cleans to empty it falls back to "first author - year".
-- **Primary PDF only**: Zotero's designated main attachment is preferred; `-zh / -en / -dual` translation variants are skipped so a bilingual copy never becomes the "original"; items without a PDF are skipped and named in the result.
+- **Original PDFs only**: standalone PDFs are supported. For regular items, Zotero's designated primary attachment is preferred. The plugin skips `-zh / -en / -dual` translation variants. Items without an original PDF are skipped; attachment lookup errors are listed as failures.
 - **Deduplication**: an existing same-named paper under the topic is skipped (never overwritten); an item in several ticked collections is imported once into the first matching topic, with the rest recorded in the provenance file.
 - **Provenance**: every imported paper gets `<paper>.zotero.json` (item key, version, DOI, title, creators, collections, attachment key) so its origin can be checked later.
 - **One-way, no write-back**: retitling or moving items in Zotero does not sync automatically; re-importing skips folders that already exist in the library.
-- **Personal library only**: group libraries are not supported yet; nothing is watched in the background — Zotero is read only when you click Import.
+- **Personal library only**: group libraries are not supported. The plugin calls Zotero when you open or refresh the import window, start an import, or need to locate a referenced PDF again after its cached path stops working.
 
 ## Embedding semantic search
 

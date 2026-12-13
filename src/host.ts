@@ -1727,6 +1727,7 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
         // 原文走引用解析（Zotero 里的真实文件 / 惰性落地）；译文变体永远在文献库里
         pdfPath = variant ? pdfVariantPath(ref, variant, requestedVersion) : await ensurePaperPdf(ref)
       } catch (err) {
+        if (!variant) throw err
         json(res, 404, { error: err instanceof Error ? err.message : String(err), code: 'version-not-found' })
         return
       }
@@ -1806,14 +1807,18 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
       return
     }
     if (sub === '/api/zotero/import' && req.method === 'POST') {
+      const body = (await readBody(req)) as { collections?: unknown; includeUnfiled?: unknown } | null
+      // 读取请求体会让出执行权，必须在它之后检查并立即占用任务槽。
       if (zoteroImport.running) {
         json(res, 409, { error: '已有 Zotero 导入任务在进行中', code: 'busy' })
         return
       }
-      const body = (await readBody(req)) as { collections?: unknown; includeUnfiled?: unknown }
-      const collections = Array.isArray(body.collections)
-        ? body.collections.filter((k): k is string => typeof k === 'string')
-        : undefined
+      if (!body || !Array.isArray(body.collections) || body.collections.some((k) => typeof k !== 'string' || !k.trim()) ||
+          (!body.collections.length && body.includeUnfiled !== true)) {
+        json(res, 400, { error: '请至少选择一个 Zotero 集合或勾选未分类条目', code: 'bad-request' })
+        return
+      }
+      const collections = body.collections as string[]
       const includeUnfiled = body.includeUnfiled === true
       const root = libDir()
       // 判重与 upload 同口径：同名论文目录 / 同层旧平铺 PDF 都算「已存在」。
@@ -1821,7 +1826,8 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
         const topicDir = join(root, ...topicPath.split('/').filter(Boolean))
         return existsSync(join(topicDir, paperName)) || existsSync(join(topicDir, `${paperName}.pdf`))
       }
-      zoteroImport = { running: true, phase: 'collect', total: 0, done: 0, startedAt: Date.now() }
+      const initial: ZoteroImportState = { running: true, phase: 'collect', total: 0, done: 0, startedAt: Date.now() }
+      zoteroImport = initial
       void (async () => {
         try {
           const cfg = await readZoteroConfig()
@@ -1829,9 +1835,7 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
             rootDir: root,
             // 导入方式来自设置（默认 reference：只引用 Zotero 文件，不复制）
             mode: cfg.importMode,
-            // 注意：空数组 = 「一个集合都不选，只导未分类」；undefined = 没传（导全部集合）。
-            // 两者不能混——否则用户只勾「未分类」时会把整个库导进来。
-            ...(Array.isArray(collections) ? { collections } : {}),
+            collections,
             includeUnfiled,
             existsPaper,
             onProgress: (p) => {
@@ -1847,8 +1851,8 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
           zoteroImport = {
             running: false,
             phase: 'done',
-            total: result.imported.length + result.skipped.length,
-            done: result.imported.length + result.skipped.length,
+            total: result.imported.length + result.skipped.length + result.errors.length,
+            done: result.imported.length + result.skipped.length + result.errors.length,
             imported: result.imported.length,
             skipped: result.skipped,
             errors: result.errors,
@@ -1867,7 +1871,7 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
           }
         }
       })()
-      json(res, 200, { started: true })
+      json(res, 200, { started: true, job: initial })
       return
     }
 
@@ -2589,6 +2593,12 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
         const url = new URL(req.url ?? '/', 'http://x')
         dispatch(req, res, url).catch((err) => {
           if (res.headersSent) { res.end(); return }
+          if (err instanceof ZoteroError) {
+            const status = err.code === 'file-missing' ? 404
+              : err.code === 'local-api-disabled' ? 403 : err.code === 'not-running' ? 503 : 502
+            json(res, status, { error: stripAbsPaths(err.message), code: err.code })
+            return
+          }
           // ① 域内可识别错误（ManageError）：用它的状态码/机器码/结构化字段
           if (isManageError(err)) {
             json(res, err.status, { error: err.message, code: err.code, ...err.extra })

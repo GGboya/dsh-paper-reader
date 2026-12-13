@@ -12,11 +12,13 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { createServer } from 'node:http'
+import { createServer, request } from 'node:http'
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { registerRoutes } from '../dist/host.js'
+import { clearTopic, deletePaper, listTrash, movePaper, renamePaper, restoreTrashItem } from '../dist/library-manage.js'
 import {
   DEFAULT_ZOTERO_BASE,
   ZOTERO_DISABLED_HINT,
@@ -97,7 +99,7 @@ function attachment(key, filename, opts = {}) {
       key,
       version: 357,
       itemType: 'attachment',
-      title: filename.replace(/\.pdf$/i, ''),
+      title: opts.title ?? filename.replace(/\.pdf$/i, ''),
       parentItem: opts.parentItem ?? '4Y54EMHP',
       linkMode: opts.linkMode ?? 'imported_file',
       contentType: 'application/pdf',
@@ -224,12 +226,14 @@ test('Z4 集合树 → 专题路径：嵌套、同名兄弟去重、深度上限
     { key: 'A1', name: '每周阅读', parentKey: null },
     { key: 'A2', name: '2026', parentKey: 'A1' },
     { key: 'B1', name: '每周阅读', parentKey: null }, // 同名顶级集合
+    { key: 'B2', name: '2026', parentKey: 'B1' },
     { key: 'C1', name: '深层', parentKey: 'A2' },
   ].map((c) => ({ ...c, numItems: 0, numCollections: 0 }))
   const map = collectionTopicPaths(cols)
   assert.equal(map.get('A1'), '每周阅读')
   assert.equal(map.get('A2'), '每周阅读/2026')
   assert.notEqual(map.get('B1'), map.get('A1'), '同名集合必须落成不同专题目录，否则导入会互相覆盖')
+  assert.equal(map.get('B2'), `${map.get('B1')}/2026`, '子集合跟随消歧后的父路径')
   assert.equal(map.get('C1'), '每周阅读/2026/深层')
 
   // 深度上限：超过 maxDepth 只保留尾部
@@ -447,6 +451,176 @@ test('Z11 空集合列表 ≠ 未传：只勾「未分类」时不得把整个�
   }
 })
 
+test('导入区分独立 PDF、仅有译文的条目和附件接口失败', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'dpr-zotero-pick-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const source = join(root, 'original.pdf')
+  writeFileSync(source, PDF_BYTES)
+  const routes = {
+    '/api/users/0/collections': (_req, res) => okJson(res, []),
+    '/api/users/0/items/top': (_req, res) => okJson(res, [
+      attachment('STANDPDF', 'Standalone.pdf', { title: 'Standalone.pdf' }),
+      item('ONLYTRAN', 'Only translation', { attachmentKey: 'TRANSPDF' }),
+      item('FAILITEM', 'Failed lookup', { attachmentKey: 'STANDPDF' }),
+    ]),
+    '/api/users/0/items/ONLYTRAN/children': (_req, res) => okJson(res, [attachment('TRANSPDF', 'Original-dual.pdf')]),
+    '/api/users/0/items/FAILITEM/children': (_req, res) => { res.writeHead(500); res.end() },
+    '/api/users/0/items/STANDPDF/file': (_req, res) => { res.writeHead(302, { location: pathToFileURL(source).href }); res.end() },
+  }
+  await withZotero(routes, async () => {
+    const progress = []
+    const result = await importFromZotero({
+      rootDir: join(root, 'library'), collections: [], includeUnfiled: true,
+      existsPaper: () => false, onProgress: (p) => progress.push(p),
+    })
+    assert.deepEqual(result.imported.map((x) => x.name), ['Standalone'])
+    assert.deepEqual(result.skipped.map((x) => [x.title, x.code]), [['Only translation', 'no-pdf']])
+    assert.equal(result.errors.length, 1)
+    assert.equal(result.errors[0].title, 'Failed lookup')
+    assert.match(result.errors[0].message, /HTTP 500/)
+    assert.deepEqual(progress.filter((p) => p.phase === 'collect').map(({ done, total }) => [done, total]), [[0, 3], [1, 3], [2, 3]])
+  })
+})
+
+test('导入拒绝论文祖先与专题符号链接，并保留已有平铺产物', async (t) => {
+  const { symlinkSync } = await import('node:fs')
+  const root = mkdtempSync(join(tmpdir(), 'dpr-zotero-layout-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const library = join(root, 'library')
+  const external = join(root, 'external')
+  const paper = join(library, 'Topic', 'Existing')
+  mkdirSync(paper, { recursive: true })
+  mkdirSync(external)
+  const source = join(paper, 'Existing.pdf')
+  writeFileSync(source, PDF_BYTES)
+  writeFileSync(join(library, 'Topic', 'Flat.notes.json'), '[]')
+  symlinkSync(external, join(library, 'Linked'), process.platform === 'win32' ? 'junction' : 'dir')
+  const routes = {
+    '/api/users/0/collections': (_req, res) => okJson(res, [
+      collection('A', 'Topic'), collection('B', 'Existing', 'A'), collection('C', 'Linked'),
+    ]),
+    '/api/users/0/collections/A/items/top': (_req, res) => okJson(res, [attachment('PDFONE01', 'Flat.pdf')]),
+    '/api/users/0/collections/B/items/top': (_req, res) => okJson(res, [attachment('PDFTWO02', 'New.pdf')]),
+    '/api/users/0/collections/C/items/top': (_req, res) => okJson(res, [attachment('PDFTHR03', 'New.pdf')]),
+  }
+  for (const key of ['PDFONE01', 'PDFTWO02', 'PDFTHR03']) {
+    routes[`/api/users/0/items/${key}/file`] = (_req, res) => { res.writeHead(302, { location: pathToFileURL(source).href }); res.end() }
+  }
+  await withZotero(routes, async () => {
+    const result = await importFromZotero({ rootDir: library, existsPaper: () => false })
+    assert.deepEqual(result.imported, [])
+    assert.deepEqual(result.skipped.map((x) => x.code), ['exists'])
+    assert.equal(result.errors.length, 2)
+    assert.match(result.errors[0].message, /现有论文冲突/)
+    assert.match(result.errors[1].message, /不是普通目录/)
+    assert.equal(readFileSync(join(library, 'Topic', 'Flat.notes.json'), 'utf8'), '[]')
+    assert.equal(existsSync(join(library, 'Topic', 'Flat')), false)
+    assert.equal(existsSync(join(paper, 'New')), false)
+    assert.equal(existsSync(join(external, 'New')), false)
+  })
+})
+
+test('并发导入请求只占用一个任务槽，遗漏选择不会导入整个库', { timeout: 10_000 }, async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'dpr-zotero-route-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  let route
+  registerRoutes({
+    webServer: { register: (r) => { route = r; return () => {} } },
+    connection: { requestRejection: () => undefined },
+    sessionController: {}, workspaceController: {}, workspaceRegistry: {},
+    effect: (fn) => fn(),
+  }, { dataDir: root })
+
+  let entered
+  let remaining = 0
+  const server = createServer((req, res) => {
+    route.handler(req, res)
+    if (remaining && --remaining === 0) entered()
+  })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => new Promise((resolve) => server.close(resolve)))
+  const endpoint = `http://127.0.0.1:${server.address().port}/paper-reader/api/zotero/import`
+  const missing = await fetch(endpoint, { method: 'POST', body: '{}' })
+  assert.equal(missing.status, 400)
+  await missing.text()
+  const release = Promise.withResolvers()
+  const requested = Promise.withResolvers()
+  await withZotero({
+    '/api/users/0/collections': (_req, res) => {
+      requested.resolve()
+      void release.promise.then(() => okJson(res, []))
+    },
+    '/api/users/0/items/top': (_req, res) => okJson(res, []),
+  }, async () => {
+    const arrived = new Promise((resolve) => { entered = resolve; remaining = 2 })
+    const open = () => {
+      let req
+      const response = new Promise((resolve, reject) => {
+        req = request(endpoint, { method: 'POST' }, async (res) => {
+          let raw = ''
+          for await (const chunk of res) raw += chunk
+          resolve({ status: res.statusCode, body: JSON.parse(raw) })
+        })
+        req.on('error', reject)
+        req.write('{')
+      })
+      return { finish: () => req.end('"collections":[],"includeUnfiled":true}'), response }
+    }
+    const first = open()
+    const second = open()
+    await arrived
+    first.finish()
+    second.finish()
+    try {
+      const results = await Promise.all([first.response, second.response])
+      const accepted = results.find((r) => r.status === 200)
+      assert.equal(results.find((r) => r.status === 409)?.body.code, 'busy')
+      assert.equal(accepted?.body.job.running, true)
+      await requested.promise
+    } finally { release.resolve() }
+    for (let i = 0; i < 100; i++) {
+      const state = await (await fetch(endpoint)).json()
+      if (!state.running) {
+        assert.equal(state.phase, 'done')
+        return
+      }
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    }
+    assert.fail('导入任务未结束')
+  })
+})
+
+test('引用和尚未复制的文献可离线改名、移动、删除、清空和恢复', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'dpr-zotero-management-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  mkdirSync(join(root, 'Target'))
+  for (const mode of ['reference', 'lazy']) {
+    const dir = join(root, 'Source', mode)
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, `${mode}.zotero.json`), JSON.stringify({ source: 'zotero', mode, itemKey: mode, attachmentKey: 'ABSENT' }))
+    writeFileSync(join(dir, `${mode}.notes.json`), '[]')
+    const name = `renamed-${mode}`
+    renamePaper(root, 'Source', mode, name)
+    movePaper(root, 'Source', name, 'Target')
+    deletePaper(root, 'Target', name)
+    const deleted = listTrash(root).items.find((entry) => entry.name === name)
+    assert.ok(deleted && deleted.blocked === null, '未落地 PDF 的论文应当能恢复')
+    restoreTrashItem(root, deleted.id)
+    assert.equal(readZoteroSidecarAt(join(root, 'Target', name), name)?.mode, mode)
+    assert.equal(readFileSync(join(root, 'Target', name, `${name}.notes.json`), 'utf8'), '[]')
+  }
+  clearTopic(root, 'Target')
+  assert.equal(existsSync(join(root, 'Target')), false)
+  const deleted = listTrash(root).items.filter((entry) => entry.kind === 'paper')
+  assert.equal(deleted.length, 2)
+  for (const entry of deleted) {
+    assert.equal(entry.blocked, null)
+    restoreTrashItem(root, entry.id)
+    assert.equal(existsSync(join(root, 'Target', entry.name, `${entry.name}.pdf`)), false)
+  }
+  assert.equal(listPapers(root, 'Target').length, 2)
+})
+
 test('Z12 客户端接线守卫：文献库头部图标 → 弹窗，检测/集合/导入/进度都在，且中英文案齐全', async () => {
   const { readFileSync } = await import('node:fs')
   const { dirname: d, join: j } = await import('node:path')
@@ -465,7 +639,8 @@ test('Z12 客户端接线守卫：文献库头部图标 → 弹窗，检测/集�
   assert.match(client, /api\('\/zotero\/collections'\)/, '可用时必须列出集合供勾选')
   assert.match(client, /api\('\/zotero\/import'\)/, '必须能查询导入进度')
   assert.match(client, /method: 'POST'/, '必须能发起导入')
-  assert.match(client, /running\) return\s*\n\s*e\.preventDefault\(\)/, '导入进行中 Esc 不应关闭弹窗（用户会误以为中断）')
+  assert.match(client, /onCancel: \(e\) => \{ e\.preventDefault\(\); close\(\) \}/, 'Esc 必须经过与关闭按钮相同的判断')
+  assert.match(client, /const locked = running \|\| busy === 'import'[\s\S]*const close = \(\) => \{ if \(!locked\) onClose\(\) \}/)
 
   // 不能导入时的可操作指引（两步：运行 Zotero + 开本地 API）
   assert.match(client, /zoteroStepRun/, '必须提示先启动 Zotero')

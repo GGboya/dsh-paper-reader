@@ -5,7 +5,7 @@
 //   <dataDir>/<专题路径>/<论文名>/<论文名>.txt          转录缓存（清洗后的全文文本）
 //   <dataDir>/<专题路径>/<论文名>/<论文名>.pages.json   页码偏移表（转录时生成，检索映射页码用）
 // 其中 <专题路径> = `A` / `A/B` / `A/B/C`（**目录即层级**，不引入元数据文件）。
-// 结构不变量（唯一权威）：目录内存在名为 `<basename(dir)>.pdf` 的**常规文件** ⇒ 该目录是**论文目录**，
+// 结构不变量：存在同名常规 PDF 或有效的 Zotero 引用侧车 ⇒ 该目录是**论文目录**，
 // 遍历到此为止（绝不递归进论文目录 —— 否则复跑迁移会产生 X/X/X.pdf 套娃）。
 // pdf2zh 的产物（-en / -zh / -dual）不算用户文献。
 // （问答不落盘存档——会话持久化交给 dsh 自己；pdfqa 时代的 -qa/ 目录不再读写。）
@@ -141,20 +141,14 @@ export function paperDir(dataDir: string, topic: string, name: string): string {
 }
 
 /**
- * 结构不变量（方案 §B1.1 规则 3）：目录内存在名为 `<basename(dir)>.pdf` 的**常规文件** ⇒ 论文目录。
- * 符号链接的 `.pdf` **不**算（与 listPapers 旧的「只看常规文件」口径一致）。
+ * 论文目录：常规 PDF 或有效的 Zotero 引用侧车；符号链接不算。
  */
 export function isPaperDir(dir: string): boolean {
   const stem = basename(dir)
   try {
-    const st = statSync(join(dir, stem + '.pdf'))
-    return st.isFile()
-  } catch {
-    // Zotero 引用/惰性模式：论文目录里没有 PDF 本体，靠 `<论文>.zotero.json` 认定。
-    // copy 模式缺 PDF 属于坏目录（不认），避免把半成品列成可读文献。
-    const info = readZoteroSidecarAt(dir, stem)
-    return info !== null && info.mode !== 'copy'
-  }
+    if (lstatSync(join(dir, stem + '.pdf')).isFile()) return true
+  } catch { /* 引用/惰性模式可以没有本地 PDF */ }
+  return hasZoteroReference(dir, stem)
 }
 
 // ── 写侧布局碰撞预检（评审 B/C：绝不让写操作把已有条目遮蔽成「不可见 / 不可删」） ─────────────
@@ -310,7 +304,9 @@ export function zoteroSidecarAt(dir: string, stem: string): string {
 /** 读论文目录里的 Zotero 侧车；不存在/损坏/不是 Zotero 来源 → null（绝不抛）。 */
 export function readZoteroSidecarAt(dir: string, stem: string): ZoteroSidecar | null {
   try {
-    const raw = JSON.parse(readFileSync(zoteroSidecarAt(dir, stem), 'utf8')) as Record<string, unknown>
+    const path = zoteroSidecarAt(dir, stem)
+    if (!lstatSync(path).isFile()) return null
+    const raw = JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>
     if (!raw || raw.source !== 'zotero' || typeof raw.itemKey !== 'string') return null
     const mode: ZoteroImportMode =
       raw.mode === 'reference' || raw.mode === 'lazy' || raw.mode === 'copy'
@@ -325,6 +321,12 @@ export function readZoteroSidecarAt(dir: string, stem: string): ZoteroSidecar | 
   } catch {
     return null
   }
+}
+
+/** 引用的生命周期跟随侧车；检查时不需要连接 Zotero 或打开附件。 */
+export function hasZoteroReference(dir: string, stem: string): boolean {
+  const info = readZoteroSidecarAt(dir, stem)
+  return info !== null && info.mode !== 'copy'
 }
 
 /** 读 PDF 的**物理路径**：复制/惰性落地后就是 pdfPath；引用模式是 Zotero 里的真实文件。 */
