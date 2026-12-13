@@ -1805,7 +1805,9 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
         try {
           const result = await importFromZotero({
             rootDir: root,
-            ...(collections && collections.length ? { collections } : {}),
+            // 注意：空数组 = 「一个集合都不选，只导未分类」；undefined = 没传（导全部集合）。
+            // 两者不能混——否则用户只勾「未分类」时会把整个库导进来。
+            ...(Array.isArray(collections) ? { collections } : {}),
             includeUnfiled,
             existsPaper,
             onProgress: (p) => {

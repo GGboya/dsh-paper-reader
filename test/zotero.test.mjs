@@ -397,3 +397,38 @@ test('Z10 导入遇 403：整批失败并抛 local-api-disabled（不能假装�
     )
   })
 })
+
+test('Z11 空集合列表 ≠ 未传：只勾「未分类」时不得把整个库导进来', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'dpr-zotero-unfiled-'))
+  const storage = join(root, 'zotero-storage')
+  mkdirSync(storage, { recursive: true })
+  const srcPdf = join(storage, 'U.pdf')
+  writeFileSync(srcPdf, PDF_BYTES)
+  const dataDir = join(root, 'library')
+  mkdirSync(dataDir, { recursive: true })
+
+  const unfiledItem = item('UNF00001', 'Unfiled Paper', { collections: [], attachmentKey: 'ATT00001' })
+  const filedItem = item('FIL00001', 'Filed Paper', { collections: ['C1'], attachmentKey: 'ATT00002' })
+  const routes = {
+    '/api/users/0/collections': (req, res) => okJson(res, [collection('C1', '每周阅读', false, 1, 0)]),
+    '/api/users/0/items/top': (req, res) => okJson(res, [unfiledItem, filedItem]),
+    '/api/users/0/items/UNF00001/children': (req, res) => okJson(res, [attachment('ATT00001', 'U.pdf', { parentItem: 'UNF00001' })]),
+    '/api/users/0/items/ATT00001/file': (req, res) => {
+      res.writeHead(302, { location: pathToFileURL(srcPdf).href })
+      res.end()
+    },
+  }
+  try {
+    await withZotero(routes, async () => {
+      const result = await importFromZotero({
+        rootDir: dataDir,
+        collections: [], // 显式「一个集合都不选」
+        includeUnfiled: true,
+        existsPaper: () => false,
+      })
+      assert.deepEqual(result.imported.map((x) => x.name), ['Unfiled Paper'], '空集合数组时只能导未分类，绝不能回落成「全部集合」')
+    })
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})

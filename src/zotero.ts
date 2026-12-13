@@ -474,7 +474,10 @@ export async function importFromZotero(opts: {
 }): Promise<ZoteroImportResult> {
   const colls = await listCollections()
   const topicPaths = collectionTopicPaths(colls)
-  const selected = opts.collections?.length ? colls.filter((c) => opts.collections!.includes(c.key)) : colls
+  // 空数组 ≠ 未传：[] 表示「一个集合都不选（可只导未分类）」，undefined 才表示导全部集合。
+  const selected = opts.collections !== undefined
+    ? colls.filter((c) => opts.collections!.includes(c.key))
+    : colls
 
   // 1) 收集条目 + 解析主附件（每篇最多一次 children 请求；links.attachment 命中时零额外请求）
   const groups: Array<{ collectionKey: string | null; items: ZoteroItem[] }> = []
