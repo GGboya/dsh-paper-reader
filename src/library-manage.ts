@@ -302,7 +302,7 @@ export function resolveExistingTopicDir(dataDir: string, topic: unknown): string
 // 改名后笔记留在旧名下（阅读器读不到）、删除不回收、残留的 `P.notes.json` 让删专题 409
 // 而界面里已无可删文献。放在这里与 `.study.json` 同组，改名/删除自然连带。
 // `.highlights.json` = 阅读器划词高亮（src/highlights.ts），同理。
-export const PAPER_STEM_SUFFIXES = ['.pdf', '.txt', '.pages.json', '.transcript.json', '.mineru.md', '.mineru.json', '.embeddings.json', '.study.json', '.notes.json', '.highlights.json'] as const
+export const PAPER_STEM_SUFFIXES = ['.pdf', '.txt', '.pages.json', '.transcript.json', '.mineru.md', '.mineru.json', '.embeddings.json', '.study.json', '.notes.json', '.highlights.json', '.zotero.json'] as const
 export const PDF2ZH_VARIANT_SUFFIXES = ['-en', '-zh', '-dual'] as const
 /** atomicTempPath(): `${path}.tmp-${pid}-${uuid.slice(0,8)}`（src/transcribe.ts）。 */
 const TMP_RE = /\.tmp-\d+-[0-9a-f]{8}$/

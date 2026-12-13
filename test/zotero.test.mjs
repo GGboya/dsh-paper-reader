@@ -1,0 +1,399 @@
+// test/zotero.test.mjs — Zotero 本地 API 读取 / 映射 / 导入的回归守卫。
+//
+// 守什么：
+//   · 本地 API 的三种状态必须翻成可操作的提示（未运行 / 开关没开 403 / 正常），
+//     403 不能静默成「空集合」——用户会以为 Zotero 没数据；
+//   · file:// → 本地路径（盘符、空格、中文、百分号编码）——路径错一步就复制失败；
+//   · 集合树 → 专题路径、条目 → 论文名的映射与去重（同名集合/已存在论文/多集合同一条目）；
+//   · 主附件选择：优先 Zotero 主附件，跳过 `-zh/-en/-dual` 变体（别把中文对照版当原文导入）。
+//
+// 怎么守：起一个本地 mock HTTP 服务复刻 Zotero 本地 API 的真实响应形状（2026-12-13 真机抓包：
+// Zotero 10.0.10 / schema 44），dist 里 import 真实现跑；不依赖真 Zotero、CI 三平台可跑。
+
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { createServer } from 'node:http'
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import {
+  DEFAULT_ZOTERO_BASE,
+  ZOTERO_DISABLED_HINT,
+  ZoteroError,
+  collectionTopicPaths,
+  fileUrlToPath,
+  importFromZotero,
+  listCollections,
+  normalizeItem,
+  paperNameFor,
+  pickPdfAttachment,
+  planImport,
+  probeZotero,
+  resolveAttachmentPath,
+  sanitizeSegment,
+} from '../dist/zotero.js'
+
+/* ---------------- 真实形状夹具（字段名取自真机响应） ---------------- */
+
+const PDF_BYTES = Buffer.from('%PDF-1.7 fake zotero pdf')
+
+function collection(key, name, parentCollection = false, numItems = 1, numCollections = 0) {
+  return {
+    key,
+    version: 11,
+    library: { type: 'user', id: 22869218, name: '我的文库' },
+    meta: { numCollections, numItems },
+    data: { key, version: 11, name, parentCollection, relations: {} },
+  }
+}
+
+function item(key, title, opts = {}) {
+  return {
+    key,
+    version: 280,
+    library: { type: 'user', id: 22869218, name: '我的文库' },
+    links: {
+      self: { href: `http://localhost:23119/api/users/22869218/items/${key}`, type: 'application/json' },
+      ...(opts.attachmentKey
+        ? { attachment: { href: `http://localhost:23119/api/users/22869218/items/${opts.attachmentKey}`, type: 'application/json', attachmentType: 'application/pdf', attachmentSize: 9867202 } }
+        : {}),
+    },
+    meta: { creatorSummary: 'Li 等', parsedDate: '2023-08', numChildren: 2 },
+    data: {
+      key,
+      version: 280,
+      itemType: 'journalArticle',
+      title,
+      date: opts.date ?? '2023-08',
+      DOI: opts.doi ?? '10.1109/TWC.2022.3231379',
+      creators: [
+        { firstName: 'Xiaonan', lastName: 'Li', creatorType: 'author' },
+        { firstName: 'Haijun', lastName: 'Zhang', creatorType: 'author' },
+      ],
+      tags: [{ tag: 'MADDPG', type: 1 }],
+      collections: opts.collections ?? [],
+      relations: {},
+    },
+  }
+}
+
+function attachment(key, filename, opts = {}) {
+  return {
+    key,
+    version: 357,
+    data: {
+      key,
+      version: 357,
+      itemType: 'attachment',
+      title: filename.replace(/\.pdf$/i, ''),
+      parentItem: opts.parentItem ?? '4Y54EMHP',
+      linkMode: opts.linkMode ?? 'imported_file',
+      contentType: 'application/pdf',
+      filename,
+      mtime: 1796959330642,
+      md5: '0e643f6ec8cddd297ccd6dd57',
+    },
+  }
+}
+
+/* ---------------- mock 本地 API ---------------- */
+
+/** 起一个 mock Zotero；routes 可整表替换，用于测 403 / 各类形状。 */
+async function withZotero(routes, fn) {
+  const server = createServer((req, res) => {
+    const url = new URL(req.url, 'http://127.0.0.1')
+    const handler = routes[url.pathname]
+    if (!handler) {
+      res.writeHead(404, { 'content-type': 'text/plain' })
+      res.end('not found')
+      return
+    }
+    handler(req, res, url)
+  })
+  await new Promise((r) => server.listen(0, '127.0.0.1', r))
+  const port = server.address().port
+  const old = process.env.DPR_ZOTERO_BASE
+  process.env.DPR_ZOTERO_BASE = `http://127.0.0.1:${port}/api`
+  try {
+    return await fn({ port })
+  } finally {
+    if (old === undefined) delete process.env.DPR_ZOTERO_BASE
+    else process.env.DPR_ZOTERO_BASE = old
+    await new Promise((r) => server.close(r))
+  }
+}
+
+const ZOTERO_HEADERS = {
+  'content-type': 'text/plain',
+  'x-zotero-version': '10.0.10',
+  'zotero-api-version': '3',
+  'zotero-schema-version': '44',
+  'zotero-server-id': 'Z9AtJIFRE88M',
+}
+
+function okJson(res, body) {
+  res.writeHead(200, { ...ZOTERO_HEADERS, 'content-type': 'application/json' })
+  res.end(JSON.stringify(body))
+}
+
+/* ---------------- 状态探测 ---------------- */
+
+test('Z1 状态探测：正常 / 403 未开启 / 未运行，三种情况都必须给可操作提示', async () => {
+  // 正常
+  await withZotero({ '/api/': (req, res) => { res.writeHead(200, ZOTERO_HEADERS); res.end('Nothing to see here.') } }, async () => {
+    const st = await probeZotero()
+    assert.equal(st.available, true)
+    assert.equal(st.version, '10.0.10')
+    assert.equal(st.schemaVersion, '44')
+    assert.equal(st.serverId, 'Z9AtJIFRE88M')
+  })
+
+  // 403：开关没开 —— 不能说成「Zotero 没数据」
+  await withZotero({ '/api/': (req, res) => { res.writeHead(403, ZOTERO_HEADERS); res.end('Local API is not enabled') } }, async () => {
+    const st = await probeZotero()
+    assert.equal(st.available, false)
+    assert.equal(st.code, 'local-api-disabled')
+    assert.match(st.error, /设置 → 高级/)
+    assert.equal(st.version, '10.0.10', '403 响应仍应带出版本，方便用户确认装的是哪个 Zotero')
+  })
+
+  // 未运行：指向已关闭端口
+  const old = process.env.DPR_ZOTERO_BASE
+  process.env.DPR_ZOTERO_BASE = 'http://127.0.0.1:1/api'
+  try {
+    const st = await probeZotero()
+    assert.equal(st.available, false)
+    assert.equal(st.code, 'not-running')
+    assert.match(st.error, /启动 Zotero/)
+  } finally {
+    if (old === undefined) delete process.env.DPR_ZOTERO_BASE
+    else process.env.DPR_ZOTERO_BASE = old
+  }
+})
+
+test('Z1b 403 时 listCollections 必须抛 local-api-disabled，而不是回空数组', async () => {
+  await withZotero({ '/api/users/0/collections': (req, res) => { res.writeHead(403, ZOTERO_HEADERS); res.end('Local API is not enabled') } }, async () => {
+    await assert.rejects(() => listCollections(), (err) => {
+      assert.ok(err instanceof ZoteroError)
+      assert.equal(err.code, 'local-api-disabled')
+      assert.match(err.message, new RegExp(ZOTERO_DISABLED_HINT.slice(0, 12)))
+      return true
+    })
+  })
+})
+
+/* ---------------- 路径与命名 ---------------- */
+
+test('Z2 file:// → 本地路径：盘符、空格、中文、百分号编码都要还原', () => {
+  const winPath = 'E:\\B_Task\\zotero_data\\storage\\PYHKVPCG\\Li 等 - 2023 - Multi-Agent DRL.pdf'
+  const url = pathToFileURL(winPath).href
+  assert.equal(fileUrlToPath(url), winPath)
+  // Zotero 返回的就是这种形态（真机抓包）
+  const zoteroLike =
+    'file:///E:/B_Task/zotero_data/storage/PYHKVPCG/Li%20%E7%AD%89%20-%202023%20-%20Multi-Agent%20DRL.pdf'
+  assert.equal(fileUrlToPath(zoteroLike), 'E:\\B_Task\\zotero_data\\storage\\PYHKVPCG\\Li 等 - 2023 - Multi-Agent DRL.pdf')
+  assert.throws(() => fileUrlToPath('https://example.com/a.pdf'), /不是本地文件 URL/)
+})
+
+test('Z3 文件名清洗：非法字符/尾点/保留名/超长/空串', () => {
+  assert.equal(sanitizeSegment('A/B:C*D?E"F<G>H|I', 'x'), 'A B C D E F G H I')
+  assert.equal(sanitizeSegment('  Title.  ', 'x'), 'Title')
+  assert.equal(sanitizeSegment('CON', 'x'), '_CON')
+  assert.equal(sanitizeSegment('...', 'fallback'), 'fallback')
+  assert.equal(sanitizeSegment('', 'fallback'), 'fallback')
+  const long = 'x'.repeat(300)
+  assert.equal(sanitizeSegment(long, 'f', 120).length, 120)
+  // 中文与空格原样保留
+  assert.equal(sanitizeSegment('多智能体 DRL 的资源分配', 'x'), '多智能体 DRL 的资源分配')
+})
+
+test('Z4 集合树 → 专题路径：嵌套、同名兄弟去重、深度上限', () => {
+  const cols = [
+    { key: 'A1', name: '每周阅读', parentKey: null },
+    { key: 'A2', name: '2026', parentKey: 'A1' },
+    { key: 'B1', name: '每周阅读', parentKey: null }, // 同名顶级集合
+    { key: 'C1', name: '深层', parentKey: 'A2' },
+  ].map((c) => ({ ...c, numItems: 0, numCollections: 0 }))
+  const map = collectionTopicPaths(cols)
+  assert.equal(map.get('A1'), '每周阅读')
+  assert.equal(map.get('A2'), '每周阅读/2026')
+  assert.notEqual(map.get('B1'), map.get('A1'), '同名集合必须落成不同专题目录，否则导入会互相覆盖')
+  assert.equal(map.get('C1'), '每周阅读/2026/深层')
+
+  // 深度上限：超过 maxDepth 只保留尾部
+  const deep = []
+  let parent = null
+  for (let i = 0; i < 5; i++) {
+    deep.push({ key: `K${i}`, name: `L${i}`, parentKey: parent, numItems: 0, numCollections: 0 })
+    parent = `K${i}`
+  }
+  const deepMap = collectionTopicPaths(deep, 2)
+  assert.equal(deepMap.get('K4'), 'L3/L4')
+})
+
+test('Z5 论文名：标题优先；标题清洗成空则回退「作者 - 年份」；再空回退 key', () => {
+  const it = normalizeItem(item('4Y54EMHP', 'Multi-Agent DRL for Resource Allocation'))
+  assert.ok(it)
+  assert.equal(paperNameFor(it), 'Multi-Agent DRL for Resource Allocation')
+
+  const weird = normalizeItem(item('AAAA1111', '///', { date: '2024-05' }))
+  assert.ok(weird)
+  assert.equal(paperNameFor(weird), 'Li - 2024', '标题清洗为空时回退第一作者姓氏 + 年份')
+
+  const noCreator = normalizeItem({
+    key: 'BBBB2222',
+    version: 1,
+    data: { title: '...', itemType: 'document', creators: [], date: '', collections: [] },
+  })
+  assert.ok(noCreator)
+  assert.equal(paperNameFor(noCreator), 'Zotero-BBBB2222')
+})
+
+/* ---------------- 附件选择 ---------------- */
+
+test('Z6 主附件：优先 links.attachment；跳过 -zh/-en/-dual 变体（别把译文当原文）', async () => {
+  const parent = normalizeItem(item('4Y54EMHP', 'Paper', { attachmentKey: 'ZXIPR9CL' }))
+  assert.ok(parent)
+  assert.equal(parent.attachment?.key, 'ZXIPR9CL')
+
+  const routes = {
+    '/api/users/0/items/4Y54EMHP/children': (req, res) =>
+      okJson(res, [
+        attachment('PYHKVPCG', 'Paper-zh.pdf', { linkMode: 'imported_file' }),
+        attachment('ZXIPR9CL', 'Paper.pdf', { linkMode: 'imported_url' }),
+      ]),
+  }
+  await withZotero(routes, async () => {
+    const picked = await pickPdfAttachment(parent)
+    assert.equal(picked?.key, 'ZXIPR9CL', '有 -zh 变体时必须选中原文 PDF')
+    assert.equal(picked?.filename, 'Paper.pdf')
+  })
+
+  // 只有变体 → 不导入（宁可不导，也别把中文对照版当原文塞进库）
+  await withZotero(
+    { '/api/users/0/items/4Y54EMHP/children': (req, res) => okJson(res, [attachment('PYHKVPCG', 'Paper-zh.pdf')]) },
+    async () => {
+      assert.equal(await pickPdfAttachment({ ...parent, attachment: null }), null)
+    },
+  )
+})
+
+test('Z7 /file 302 → Location → 磁盘路径；404 如实报 file-missing', async () => {
+  const target = 'E:\\B_Task\\zotero_data\\storage\\ZXIPR9CL\\Paper with space.pdf'
+  await withZotero(
+    {
+      '/api/users/0/items/ZXIPR9CL/file': (req, res) => {
+        res.writeHead(302, { location: pathToFileURL(target).href })
+        res.end()
+      },
+    },
+    async () => {
+      assert.equal(await resolveAttachmentPath('ZXIPR9CL'), target)
+    },
+  )
+
+  await withZotero(
+    { '/api/users/0/items/ZXIPR9CL/file': (req, res) => { res.writeHead(404, ZOTERO_HEADERS); res.end('not found') } },
+    async () => {
+      await assert.rejects(() => resolveAttachmentPath('ZXIPR9CL'), (e) => {
+        assert.equal(e.code, 'file-missing')
+        assert.match(e.message, /没有本地文件/)
+        return true
+      })
+    },
+  )
+})
+
+/* ---------------- 规划与端到端导入 ---------------- */
+
+test('Z8 planImport：无 PDF / 已存在 / 多集合重复条目都要如实跳过', () => {
+  const a = normalizeItem(item('ITEM0001', 'Paper A', { collections: ['C1'] }))
+  const b = normalizeItem(item('ITEM0002', 'Paper B', { collections: ['C1'] }))
+  const c = normalizeItem(item('ITEM0003', 'Paper C', { collections: ['C2'] }))
+  assert.ok(a && b && c)
+  const topicPaths = new Map([
+    ['C1', '专题一'],
+    ['C2', '专题二'],
+  ])
+  const attachments = new Map([
+    ['ITEM0001', { key: 'ATT00001', filename: 'a.pdf', linkMode: 'imported_file' }],
+    ['ITEM0003', { key: 'ATT00003', filename: 'c.pdf', linkMode: 'imported_file' }],
+  ])
+  const plan = planImport({
+    itemsByCollection: [
+      { collectionKey: 'C1', items: [a, b] },
+      { collectionKey: 'C2', items: [a, c] }, // a 同时在两个集合
+    ],
+    topicPaths,
+    existsPaper: (topic, name) => topic === '专题二' && name === 'Paper C',
+    unresolvedAttachments: attachments,
+  })
+  assert.deepEqual(plan.entries.map((e) => [e.topicPath, e.paperName]), [['专题一', 'Paper A']])
+  const codes = plan.skipped.map((s) => s.code).sort()
+  assert.deepEqual(codes, ['duplicate-item', 'exists', 'no-pdf'])
+})
+
+test('Z9 importFromZotero 端到端：复制并重命名 PDF、写溯源 sidecar、变体不导入', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'dpr-zotero-'))
+  const storage = join(root, 'zotero-storage')
+  mkdirSync(storage, { recursive: true })
+  const srcPdf = join(storage, 'Paper original.pdf')
+  writeFileSync(srcPdf, PDF_BYTES)
+  const dataDir = join(root, 'library')
+  mkdirSync(dataDir, { recursive: true })
+
+  const routes = {
+    '/api/': (req, res) => { res.writeHead(200, ZOTERO_HEADERS); res.end('Nothing to see here.') },
+    '/api/users/0/collections': (req, res) =>
+      okJson(res, [collection('C1', '每周阅读', false, 1, 0)]),
+    '/api/users/0/collections/C1/items/top': (req, res) =>
+      okJson(res, [item('ITEM0001', 'Multi-Agent DRL for Resource Allocation', { attachmentKey: 'ZXIPR9CL', collections: ['C1'] })]),
+    '/api/users/0/items/ITEM0001/children': (req, res) =>
+      okJson(res, [attachment('PYHKVPCG', 'Multi-Agent DRL-zh.pdf'), attachment('ZXIPR9CL', 'Multi-Agent DRL.pdf')]),
+    '/api/users/0/items/ZXIPR9CL/file': (req, res) => {
+      res.writeHead(302, { location: pathToFileURL(srcPdf).href })
+      res.end()
+    },
+  }
+  try {
+    await withZotero(routes, async () => {
+      const result = await importFromZotero({
+        rootDir: dataDir,
+        existsPaper: (topic, name) => existsSync(join(dataDir, ...topic.split('/'), name)),
+      })
+      assert.equal(result.errors.length, 0, JSON.stringify(result.errors))
+      assert.equal(result.imported.length, 1)
+      const paperDir = join(dataDir, '每周阅读', 'Multi-Agent DRL for Resource Allocation')
+      assert.ok(existsSync(join(paperDir, 'Multi-Agent DRL for Resource Allocation.pdf')), 'PDF 必须按论文标题重命名')
+      const sidecar = JSON.parse(
+        readFileSync(join(paperDir, 'Multi-Agent DRL for Resource Allocation.zotero.json'), 'utf8'),
+      )
+      assert.equal(sidecar.source, 'zotero')
+      assert.equal(sidecar.itemKey, 'ITEM0001')
+      assert.equal(sidecar.attachmentKey, 'ZXIPR9CL', 'sidecar 必须记主附件 key（不是 -zh 变体）')
+      assert.equal(sidecar.doi, '10.1109/TWC.2022.3231379')
+    })
+
+    // 再导一次：已存在 → 跳过，不覆盖
+    await withZotero(routes, async () => {
+      const again = await importFromZotero({
+        rootDir: dataDir,
+        existsPaper: (topic, name) => existsSync(join(dataDir, ...topic.split('/'), name)),
+      })
+      assert.equal(again.imported.length, 0)
+      assert.equal(again.skipped[0]?.code, 'exists')
+    })
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('Z10 导入遇 403：整批失败并抛 local-api-disabled（不能假装导入了 0 篇）', async () => {
+  await withZotero({ '/api/users/0/collections': (req, res) => { res.writeHead(403, ZOTERO_HEADERS); res.end('Local API is not enabled') } }, async () => {
+    await assert.rejects(
+      () => importFromZotero({ rootDir: mkdtempSync(join(tmpdir(), 'dpr-zotero-403-')), existsPaper: () => false }),
+      (e) => e instanceof ZoteroError && e.code === 'local-api-disabled',
+    )
+  })
+})

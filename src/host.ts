@@ -65,6 +65,14 @@ import {
 import { MineruError, sanitizeDetail } from './mineru.ts'
 import { readTranscript, transcribePaper, ScannedPdfError, ShortTextError, type SourceArg } from './transcribe.ts'
 import { cancelTranslation, pdfVariantPath, restartTranslation, startTranslation, zhStatus } from './translate.ts'
+import {
+  importFromZotero,
+  listCollections,
+  probeZotero,
+  ZoteroError,
+  type ZoteroImportPlanSkip,
+  type ZoteroImportResult,
+} from './zotero.ts'
 import { activateTranslationVersion, deleteTranslationVersion, listTranslationVersions } from './translation-versions.ts'
 import {
   clearTranslateConfig,
@@ -501,6 +509,27 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
 
   /** 正在转录的文献（`topic\u0000name`）：/migrate 的 busy 门用（评审 E3）。 */
   const activeTranscribes = new Set<string>()
+
+  /**
+   * Zotero 导入的单任务状态：同一时间只允许一次导入（复制 PDF + 写溯源文件不是原子的，
+   * 两个任务交错会互相看到半成品目录）。UI 用 GET /api/zotero/import 轮询。
+   * 只在用户显式点「导入」后才置 running —— 本插件不在后台探测 Zotero。
+   */
+  type ZoteroImportState = {
+    running: boolean
+    phase?: 'collect' | 'copy' | 'done' | 'error' | undefined
+    total?: number | undefined
+    done?: number | undefined
+    current?: string | undefined
+    imported?: number | undefined
+    skipped?: ZoteroImportPlanSkip[] | undefined
+    errors?: ZoteroImportResult['errors'] | undefined
+    error?: string | undefined
+    code?: string | undefined
+    startedAt?: number | undefined
+    finishedAt?: number | undefined
+  }
+  let zoteroImport: ZoteroImportState = { running: false }
 
   /** 换到 `to` 之后会有多少个伴读会话与新位置脱钩（会话 id 按存储位置区分，见 sessionPrefixFor）。
    *  只数当前库里论文名下的会话；会话服务不可用时返回 null（不假装是 0，前端据此不报数字）。 */
@@ -1724,6 +1753,95 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
       res.writeHead(200, headers)
       // pipeline：读流出错（stat 之后文件被删/不可读）时销毁响应，而不是抛出未捕获的 error 事件。
       pipeline(createReadStream(pdfPath), res, () => {})
+      return
+    }
+
+    // ── Zotero 文献目录（只读本地 API）─────────────────────────────────
+    // 只在用户显式操作时发请求（打开设置卡片不探测）：本插件默认不碰 Zotero。
+    if (sub === '/api/zotero/status' && req.method === 'GET') {
+      json(res, 200, await probeZotero())
+      return
+    }
+    if (sub === '/api/zotero/collections' && req.method === 'GET') {
+      try {
+        const status = await probeZotero()
+        if (!status.available) {
+          // 403 = 本地 API 开关没开（可操作提示在 error 里）；其余 = Zotero 没开/异常
+          json(res, status.code === 'local-api-disabled' ? 403 : 503, status)
+          return
+        }
+        json(res, 200, { version: status.version, collections: await listCollections() })
+      } catch (err) {
+        const code = err instanceof ZoteroError ? err.code : 'http-error'
+        json(res, err instanceof ZoteroError && err.status === 403 ? 403 : 502, {
+          error: err instanceof Error ? err.message : String(err),
+          code,
+        })
+      }
+      return
+    }
+    if (sub === '/api/zotero/import' && req.method === 'GET') {
+      json(res, 200, zoteroImport)
+      return
+    }
+    if (sub === '/api/zotero/import' && req.method === 'POST') {
+      if (zoteroImport.running) {
+        json(res, 409, { error: '已有 Zotero 导入任务在进行中', code: 'busy' })
+        return
+      }
+      const body = (await readBody(req)) as { collections?: unknown; includeUnfiled?: unknown }
+      const collections = Array.isArray(body.collections)
+        ? body.collections.filter((k): k is string => typeof k === 'string')
+        : undefined
+      const includeUnfiled = body.includeUnfiled === true
+      const root = libDir()
+      // 判重与 upload 同口径：同名论文目录 / 同层旧平铺 PDF 都算「已存在」。
+      const existsPaper = (topicPath: string, paperName: string): boolean => {
+        const topicDir = join(root, ...topicPath.split('/').filter(Boolean))
+        return existsSync(join(topicDir, paperName)) || existsSync(join(topicDir, `${paperName}.pdf`))
+      }
+      zoteroImport = { running: true, phase: 'collect', total: 0, done: 0, startedAt: Date.now() }
+      void (async () => {
+        try {
+          const result = await importFromZotero({
+            rootDir: root,
+            ...(collections && collections.length ? { collections } : {}),
+            includeUnfiled,
+            existsPaper,
+            onProgress: (p) => {
+              zoteroImport = {
+                ...zoteroImport,
+                phase: p.phase,
+                total: p.total,
+                done: p.done,
+                ...(p.current ? { current: p.current } : {}),
+              }
+            },
+          })
+          zoteroImport = {
+            running: false,
+            phase: 'done',
+            total: result.imported.length + result.skipped.length,
+            done: result.imported.length + result.skipped.length,
+            imported: result.imported.length,
+            skipped: result.skipped,
+            errors: result.errors,
+            finishedAt: Date.now(),
+          }
+        } catch (err) {
+          zoteroImport = {
+            running: false,
+            phase: 'error',
+            code: err instanceof ZoteroError ? err.code : 'http-error',
+            error: err instanceof Error ? err.message : String(err),
+            imported: 0,
+            skipped: [],
+            errors: [],
+            finishedAt: Date.now(),
+          }
+        }
+      })()
+      json(res, 200, { started: true })
       return
     }
 

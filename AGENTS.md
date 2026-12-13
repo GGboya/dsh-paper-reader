@@ -63,6 +63,7 @@ src/
   harness-translate.ts Harness 当前模型的只读适配：agentDefaultModel + llm；临时 127.0.0.1 OpenAI 端点供 BabelDOC，任务结束即关闭，不读写 Harness 凭据
   babeldoc-install.ts 纯函数：无 Python 环境时自动安装 babeldoc（uv → 托管 Python → venv）；版面检测选 dml/auto 时按需补装 onnxruntime-directml（uv 两段式 → pip 自举兜底，失败如实回落 CPU）
   translate-selection.ts 纯函数：划词翻译（公式保留——行内公式与 MinerU 块文本对齐还原、提示词契约、逐公式保全校验、内存 LRU）
+  zotero.ts     Zotero 本地 API（127.0.0.1:23119，只读）客户端 + 映射：集合树→专题、条目→论文、主 PDF 选择（跳过 -zh/-en/-dual 变体）、file:// 302 路径解析；复制式导入 + `<论文>.zotero.json` 溯源，绝不写回 Zotero
   rerank.ts     纯函数：search_paper 语义重排（TypeSafe/Jev，无凭据时退回关键词排序）
   notes.ts      纯函数：文献级笔记（`<论文>.notes.json` 读写、anchor 只当不透明区间校验）
   highlights.ts 纯函数：文献级高亮（`<论文>.highlights.json` 读写；与笔记分文件存——旧版读 notes.json 会把无正文条目当坏数据丢掉；四色 yellow/green/blue/pink，批注可空）
@@ -108,7 +109,7 @@ lib/client.js          浏览器半边：文献库树(sidebar.workspaces 接管)
 
 - 文献库默认 `~/.dsh-paper-reader/data`，可在 profile 的 `cordis.patch.yml` 改（可直指 pdfqa 的 `data/` 复用缓存）；用户也可在「设置 → 论文伴读 → 存储目录」改（`$DSH_HOME/.dsh-paper-reader/storage.json`，**优先于 profile**，立即生效不用重启；可把已有论文一起搬走，原目录保留不删）。host/tools 里的库目录一律用 `libDir()` / `resolveLibraryDir()` **每次现算**，不要再 `const dataDir = …` 一次性解析。存储目录不可用时（磁盘没接上）侧栏与 `list_papers` 都要如实报「不可用」，不能显示成「文献库为空」。
 - 布局：专题可嵌套（`<专题>/<子专题>/…`，上限 16 层）；每篇论文的全部产物收进 `<专题>/<论文>/` 一个文件夹。旧平铺库**兼容读**（`listPapers` 带 `legacy: true`，同名时文件夹优先），新写入一律落论文文件夹；旧库由迁移工具收纳（`npm run migrate`，默认 dry-run）。
-- 文献产物命名：`<文献>.pdf/.txt/.pages.json/.transcript.json/.mineru.md/.mineru.json/.embeddings.json/.study.json/.notes.json/.highlights.json`，译文变体 `<文献>-en.pdf/-zh.pdf/-dual.pdf`（中断残留 `.tmp-*`）。译文版本目录：新布局 `<论文>/.translations/`（旧平铺为 `.<文献>.translations/`），旧 `-zh/-dual` 作为 v1，新版本为 `vN/zh.pdf|dual.pdf` + `index.json`，全部成功版本不自动清理。
+- 文献产物命名：`<文献>.pdf/.txt/.pages.json/.transcript.json/.mineru.md/.mineru.json/.embeddings.json/.study.json/.notes.json/.highlights.json/.zotero.json`，译文变体 `<文献>-en.pdf/-zh.pdf/-dual.pdf`（中断残留 `.tmp-*`）。译文版本目录：新布局 `<论文>/.translations/`（旧平铺为 `.<文献>.translations/`），旧 `-zh/-dual` 作为 v1，新版本为 `vN/zh.pdf|dual.pdf` + `index.json`，全部成功版本不自动清理。`.zotero.json` 是 Zotero 导入溯源（itemKey/DOI/附件 key），只读 Zotero、不写回。
 - 删除 = 移入 `data/.trash/<时间戳>/`（带 manifest，可手工恢复）；路径穿越（`..`/绝对路径/符号链接逃逸）一律拒绝；中途失败自动回滚。
 - 回收站有界面入口：侧栏头部按钮 → 列表 / 恢复 / 彻底删除 / 清空（`/paper-reader/api/library/trash*`，实现全在 `library-manage.ts`）。恢复只认条目 id、服务端重新读盘；回收站不自动清理。
 

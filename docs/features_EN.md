@@ -6,6 +6,7 @@ The README lists only the core capabilities; prerequisites, costs, known limitat
 
 - [Guided reading & stage checks](#guided-reading--stage-checks)
 - [MinerU parsing: scanned PDFs & click-to-cite formulas](#mineru-parsing-scanned-pdfs--click-to-cite-formulas)
+- [Importing papers from Zotero](#importing-papers-from-zotero)
 - [Embedding semantic search](#embedding-semantic-search)
 - [Selection translation (formulas preserved)](#selection-translation-formulas-preserved)
 - [Notes](#notes)
@@ -49,6 +50,25 @@ By default text is extracted locally with pdf.js — **plain text-native PDFs ne
 Once configured: newly uploaded scanned PDFs go through MinerU automatically; an untranscribed paper has a dedicated **转录** (Transcribe) button in the toolbar using the active backend; for papers with an older cache, open the "∑" panel and click "Re-parse with MinerU" (**old caches are not re-parsed automatically** — re-parse a paper explicitly if you want its formulas searchable).
 
 > Notes: the cloud `pipeline` channel is verified end-to-end with a real token (19-page paper, 18/18 formulas identical to local output); `vlm`-series models are unverified. The token is stored 0600 and only ever shown masked. See [reader-ux-requirements.md](reader-ux-requirements.md) for troubleshooting.
+
+## Importing papers from Zotero
+
+If you already keep a Zotero library, you do not have to upload PDFs by hand: the plugin reads **local Zotero**, maps its collection tree to topics, items to papers, and copies PDFs into the library renamed by paper title. Use **Settings → Paper Reader → "Zotero library"**: click **Check Zotero** → tick collections (multi-select, nested collections supported; "Unfiled items" is optional) → **Import**; progress and per-item results are shown.
+
+**Prerequisites (both required)**:
+
+1. Zotero desktop is running — the plugin reads its [local API](https://www.zotero.org/support/dev/web_api/v3/local_api) (`http://127.0.0.1:23119/api/`, read-only, unauthenticated, never leaves the machine);
+2. Zotero → Settings → Advanced → enable "Allow other applications on this computer to communicate with Zotero". **When it is off the plugin names this step** instead of pretending the library is empty.
+
+**Behavior and costs (honest)**:
+
+- **Copies, not links**: each PDF is copied into the library (the paper occupies disk space twice); Zotero files are never modified or deleted. The library's security boundary (rejecting symlink escapes) also rules out linking.
+- **Renamed by title**: the paper folder = the Zotero item title (illegal characters cleaned, overlong titles truncated), and the PDF is renamed to match; if the title cleans to empty it falls back to "first author - year".
+- **Primary PDF only**: Zotero's designated main attachment is preferred; `-zh / -en / -dual` translation variants are skipped so a bilingual copy never becomes the "original"; items without a PDF are skipped and named in the result.
+- **Deduplication**: an existing same-named paper under the topic is skipped (never overwritten); an item in several ticked collections is imported once into the first matching topic, with the rest recorded in the provenance file.
+- **Provenance**: every imported paper gets `<paper>.zotero.json` (item key, version, DOI, title, creators, collections, attachment key) so its origin can be checked later.
+- **One-way, no write-back**: retitling or moving items in Zotero does not sync automatically; re-importing skips folders that already exist in the library.
+- **Personal library only**: group libraries are not supported yet; nothing is watched in the background — Zotero is read only when you click Import.
 
 ## Embedding semantic search
 

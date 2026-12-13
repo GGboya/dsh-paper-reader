@@ -35,6 +35,7 @@
 - 🌙 **PDF 深色模式**：跟随 dsh 主题，四档强度可调（整页反色实现，图片会褪色偏色——已知代价，可一键关）
 - 🖍️ **划词高亮**：选中文字点一个色点即可高亮（黄 / 绿 / 蓝 / 粉，可加一句批注），原文、中文版、对照版里都能划；和笔记列在同一个窗口里，存在文献旁边的普通文件，跟着论文走
 - 💾 **存储目录可改**：文献库默认在系统盘，可在「设置 → 论文伴读 → 存储目录」改到别的磁盘，保存即生效，已有论文可一起搬走（原目录不自动删除）
+- 📥 **从 Zotero 导入**：集合树映射成专题、条目映射成论文，PDF 复制进库并按标题重命名（只读 Zotero，不删不改；需 Zotero 运行并开启本地 API）
 
 > 各功能的前提、代价与已知限制统一放在 [docs/features.md](docs/features.md)；配置 MinerU、嵌入或翻译端点前，建议先读对应小节。
 
@@ -82,7 +83,7 @@ dsh plugin --profile web add @ggboy123/dsh-paper-reader@latest   # 升级也是�
 ## 数据与安全
 
 - 所有数据都是本地文件：文献库默认在 `~/.dsh-paper-reader/data`（系统盘紧张时可在 **设置 → 论文伴读 → 存储目录** 改到别的磁盘，保存即生效，可把已有论文一起搬走；也可在 profile 改）；插件自身的端点凭据落盘 `$DSH_HOME/.dsh-paper-reader/`（权限 0600，界面只回掩码）
-- 删除 = **移入回收站** `data/.trash/`（带 manifest；侧栏顶部的回收站按钮可查看、恢复或彻底删除），会一并处理该文献的全部产物：`<文献>.pdf`、`.txt`、`.pages.json`、`.transcript.json`、`.mineru.md`、`.mineru.json`、`.embeddings.json`、`.study.json`、`.notes.json`、`.highlights.json` 与译文变体 `<文献>-en.pdf` / `-zh.pdf` / `-dual.pdf`（含 `.tmp-*` 残留）；伴读会话历史不删
+- 删除 = **移入回收站** `data/.trash/`（带 manifest；侧栏顶部的回收站按钮可查看、恢复或彻底删除），会一并处理该文献的全部产物：`<文献>.pdf`、`.txt`、`.pages.json`、`.transcript.json`、`.mineru.md`、`.mineru.json`、`.embeddings.json`、`.study.json`、`.notes.json`、`.highlights.json`、`.zotero.json`（Zotero 导入溯源）与译文变体 `<文献>-en.pdf` / `-zh.pdf` / `-dual.pdf`（含 `.tmp-*` 残留）；伴读会话历史不删
 - 有运行中会话或翻译中的文献会被前置拒绝；路径穿越（`..`、绝对路径、符号链接逃逸）一律拒绝；操作中途失败自动回滚
 
 ## 参与开发
