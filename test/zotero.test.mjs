@@ -22,6 +22,7 @@ import {
   ZOTERO_DISABLED_HINT,
   ZoteroError,
   collectionTopicPaths,
+  ensurePaperPdf,
   fileUrlToPath,
   importFromZotero,
   listCollections,
@@ -30,9 +31,19 @@ import {
   pickPdfAttachment,
   planImport,
   probeZotero,
+  readZoteroConfig,
   resolveAttachmentPath,
   sanitizeSegment,
+  sanitizeZoteroConfig,
+  writeZoteroConfig,
 } from '../dist/zotero.js'
+import {
+  isPaperDir,
+  listPapers,
+  paperRefFor,
+  readZoteroSidecarAt,
+  resolvePaper,
+} from '../dist/library.js'
 
 /* ---------------- 真实形状夹具（字段名取自真机响应） ---------------- */
 
@@ -360,6 +371,7 @@ test('Z9 importFromZotero 端到端：复制并重命名 PDF、写溯源 sidecar
     await withZotero(routes, async () => {
       const result = await importFromZotero({
         rootDir: dataDir,
+        mode: 'copy',
         existsPaper: (topic, name) => existsSync(join(dataDir, ...topic.split('/'), name)),
       })
       assert.equal(result.errors.length, 0, JSON.stringify(result.errors))
@@ -379,6 +391,7 @@ test('Z9 importFromZotero 端到端：复制并重命名 PDF、写溯源 sidecar
     await withZotero(routes, async () => {
       const again = await importFromZotero({
         rootDir: dataDir,
+        mode: 'copy',
         existsPaper: (topic, name) => existsSync(join(dataDir, ...topic.split('/'), name)),
       })
       assert.equal(again.imported.length, 0)
@@ -422,6 +435,7 @@ test('Z11 空集合列表 ≠ 未传：只勾「未分类」时不得把整个�
     await withZotero(routes, async () => {
       const result = await importFromZotero({
         rootDir: dataDir,
+        mode: 'copy',
         collections: [], // 显式「一个集合都不选」
         includeUnfiled: true,
         existsPaper: () => false,
@@ -462,5 +476,150 @@ test('Z12 客户端接线守卫：文献库头部图标 → 弹窗，检测/集�
   for (const key of ['zoteroEntry', 'zoteroDlgTitle', 'zoteroCannot', 'zoteroReady', 'zoteroImportDoneCounts']) {
     const hits = client.match(new RegExp(`${key}:`, 'g')) || []
     assert.ok(hits.length >= 2, `i18n 键 ${key} 必须中英各一份`)
+  }
+
+  // 导入方式：设置里三选一（默认引用），弹窗里显示当前方式
+  assert.match(client, /'data-dpr-zotero-mode'/, '设置卡片必须有导入方式选择')
+  for (const v of ['reference', 'lazy', 'copy']) {
+    assert.match(client, new RegExp(`value: '${v}'`), `导入方式必须包含 ${v} 选项`)
+  }
+  assert.match(client, /zoteroModeLine/, '导入弹窗要显示当前导入方式')
+  for (const key of ['setZoteroModeRef', 'setZoteroModeLazy', 'setZoteroModeCopy']) {
+    const hits = client.match(new RegExp(`${key}:`, 'g')) || []
+    assert.ok(hits.length >= 2, `i18n 键 ${key} 必须中英各一份`)
+  }
+})
+
+/* ---------------- 导入方式：reference（默认）/ lazy / copy ---------------- */
+
+test('Z13 导入方式配置：默认 reference、取值校验、落盘往返', async () => {
+  assert.deepEqual(sanitizeZoteroConfig(undefined), { importMode: 'reference' }, '默认必须是「只引用」（用户指定 A 为默认）')
+  assert.deepEqual(sanitizeZoteroConfig({ importMode: 'lazy' }), { importMode: 'lazy' })
+  assert.deepEqual(sanitizeZoteroConfig({ importMode: 'bogus' }), { importMode: 'reference' }, '脏值回落默认，不阻断导入')
+
+  const home = mkdtempSync(join(tmpdir(), 'dpr-zotero-cfg-'))
+  try {
+    assert.deepEqual(await readZoteroConfig(home), { importMode: 'reference' }, '没有配置文件时默认引用')
+    assert.deepEqual(await writeZoteroConfig({ importMode: 'lazy' }, home), { importMode: 'lazy' })
+    assert.deepEqual(await readZoteroConfig(home), { importMode: 'lazy' })
+    await assert.rejects(() => writeZoteroConfig({ importMode: 'copyy' }, home), /导入方式/)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+/** 起一套「1 集合 / 1 条带 PDF 条目」的 mock，返回源 PDF 路径。 */
+async function withZoteroLibrary(fn, opts = {}) {
+  const root = mkdtempSync(join(tmpdir(), 'dpr-zotero-lib-'))
+  const storage = join(root, 'zotero-storage')
+  mkdirSync(storage, { recursive: true })
+  const srcPdf = join(storage, 'Paper original.pdf')
+  writeFileSync(srcPdf, PDF_BYTES)
+  const dataDir = join(root, 'library')
+  mkdirSync(dataDir, { recursive: true })
+  const attKey = opts.attKey ?? 'ZXIPR9CL'
+  const routes = {
+    '/api/users/0/collections': (req, res) => okJson(res, [collection('C1', '每周阅读', false, 1, 0)]),
+    '/api/users/0/collections/C1/items/top': (req, res) =>
+      okJson(res, [item('ITEM0001', 'Multi-Agent DRL for Resource Allocation', { attachmentKey: attKey, collections: ['C1'] })]),
+    '/api/users/0/items/ITEM0001/children': (req, res) => okJson(res, [attachment(attKey, 'Paper.pdf')]),
+    [`/api/users/0/items/${attKey}/file`]: (req, res) => {
+      res.writeHead(302, { location: pathToFileURL(opts.filePath ?? srcPdf).href })
+      res.end()
+    },
+  }
+  try {
+    return await withZotero(routes, () => fn({ root, dataDir, srcPdf, attKey }))
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+}
+
+test('Z14 引用模式导入：不复制 PDF，只落 sidecar；论文仍被列表/解析认到', async () => {
+  await withZoteroLibrary(async ({ dataDir, srcPdf }) => {
+    const result = await importFromZotero({
+      rootDir: dataDir,
+      mode: 'reference',
+      existsPaper: (topic, name) => existsSync(join(dataDir, ...topic.split('/'), name)),
+    })
+    assert.equal(result.errors.length, 0, JSON.stringify(result.errors))
+    assert.equal(result.imported.length, 1)
+    const paperDir = join(dataDir, '每周阅读', 'Multi-Agent DRL for Resource Allocation')
+    assert.equal(existsSync(join(paperDir, 'Multi-Agent DRL for Resource Allocation.pdf')), false, '引用模式不得复制 PDF')
+    const info = readZoteroSidecarAt(paperDir, 'Multi-Agent DRL for Resource Allocation')
+    assert.equal(info?.mode, 'reference')
+    assert.equal(info?.attachmentKey, 'ZXIPR9CL')
+    assert.equal(info?.lastPath, srcPdf, 'sidecar 必须记住本次解析到的真实路径（Zotero 关着也能读）')
+    assert.equal(isPaperDir(paperDir), true, '有 sidecar 的目录必须被认作论文目录')
+    assert.ok(listPapers(dataDir).some((p) => p.name === 'Multi-Agent DRL for Resource Allocation'))
+
+    // 解析出的 ref：虚拟 pdfPath 在库里，pdfSource 指向 Zotero 文件
+    const ref = resolvePaper(dataDir, { topic: '每周阅读', name: 'Multi-Agent DRL for Resource Allocation' })
+    assert.ok(ref.pdfPath.startsWith(dataDir), '产物路径必须仍在文献库内（绝不写进 Zotero）')
+    assert.equal(ref.pdfSource, srcPdf)
+    assert.equal(await ensurePaperPdf(ref), srcPdf)
+  })
+})
+
+test('Z15 惰性模式：导入不复制，首次 ensure 才复制进库；之后纯本地', async () => {
+  await withZoteroLibrary(async ({ dataDir, srcPdf }) => {
+    await importFromZotero({
+      rootDir: dataDir,
+      mode: 'lazy',
+      existsPaper: () => false,
+    })
+    const paperDir = join(dataDir, '每周阅读', 'Multi-Agent DRL for Resource Allocation')
+    const pdfName = 'Multi-Agent DRL for Resource Allocation.pdf'
+    assert.equal(existsSync(join(paperDir, pdfName)), false, '惰性模式导入时不得复制')
+    const ref = paperRefFor(dataDir, '每周阅读', 'Multi-Agent DRL for Resource Allocation')
+    assert.equal(await ensurePaperPdf(ref), join(paperDir, pdfName), '首次使用必须复制进文献库')
+    assert.equal(existsSync(join(paperDir, pdfName)), true)
+    assert.equal(readZoteroSidecarAt(paperDir, 'Multi-Agent DRL for Resource Allocation')?.mode, 'lazy')
+    // 复制后不再依赖 Zotero：即使把源文件删掉也能读
+    rmSync(srcPdf, { force: true })
+    assert.equal(await ensurePaperPdf(paperRefFor(dataDir, '每周阅读', 'Multi-Agent DRL for Resource Allocation')), join(paperDir, pdfName))
+  })
+})
+
+test('Z16 引用模式路径失效：lastPath 没了就按附件 key 现解析并回写；复制模式缺 PDF 如实报错', async () => {
+  const moved = mkdtempSync(join(tmpdir(), 'dpr-zotero-moved-'))
+  const movedPdf = join(moved, 'Paper moved.pdf')
+  writeFileSync(movedPdf, PDF_BYTES)
+  try {
+    await withZoteroLibrary(async ({ dataDir }) => {
+      await importFromZotero({ rootDir: dataDir, mode: 'reference', existsPaper: () => false })
+      const paperDir = join(dataDir, '每周阅读', 'Multi-Agent DRL for Resource Allocation')
+      const sidecarPath = join(paperDir, 'Multi-Agent DRL for Resource Allocation.zotero.json')
+      // 模拟 Zotero 换了文件：侧车里的 lastPath 已失效（指向不存在的路径）
+      const sidecar = JSON.parse(readFileSync(sidecarPath, 'utf8'))
+      sidecar.lastPath = join(paperDir, 'gone.pdf')
+      writeFileSync(sidecarPath, JSON.stringify(sidecar, null, 2))
+      const ref = paperRefFor(dataDir, '每周阅读', 'Multi-Agent DRL for Resource Allocation')
+      assert.equal(ref.pdfSource, undefined, '旧路径失效时 ref 不应带出坏路径')
+      // resolveAttachmentPath 仍走 mock（file 路由指向 movedPdf）
+      const resolved = await ensurePaperPdf(ref)
+      assert.equal(resolved, movedPdf)
+      assert.equal(readZoteroSidecarAt(paperDir, 'Multi-Agent DRL for Resource Allocation')?.lastPath, movedPdf, '解析成功后要回写 lastPath')
+    }, { filePath: movedPdf })
+  } finally {
+    rmSync(moved, { recursive: true, force: true })
+  }
+
+  // 复制模式目录缺 PDF：不能静默当成可读
+  const dataDir = mkdtempSync(join(tmpdir(), 'dpr-zotero-broken-'))
+  try {
+    const dir = join(dataDir, 'T', 'P')
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(
+      join(dir, 'P.zotero.json'),
+      JSON.stringify({ v: 1, source: 'zotero', mode: 'copy', itemKey: 'I', attachmentKey: 'A' }),
+    )
+    await assert.rejects(() => ensurePaperPdf(paperRefFor(dataDir, 'T', 'P')), (e) => {
+      assert.ok(e instanceof ZoteroError)
+      assert.match(e.message, /PDF/)
+      return true
+    })
+  } finally {
+    rmSync(dataDir, { recursive: true, force: true })
   }
 })

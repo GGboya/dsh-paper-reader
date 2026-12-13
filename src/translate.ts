@@ -24,6 +24,8 @@ export interface TranslatePaperRef {
     topic?: string;
     name?: string;
     pdfPath: string;
+    /** Zotero 引用模式：真实 PDF 的物理路径（产物仍按 pdfPath 落文献库）。 */
+    pdfSource?: string;
 }
 
 /** OpenAI 兼容翻译端点（baseUrl + key + 模型名）。 */
@@ -481,7 +483,7 @@ async function launch(ref: TranslatePaperRef, dataDir: string, endpoint: Transla
     if (workParent)
         await mkdir(workParent, { recursive: true });
     const babelArgs = [
-        '--files', ref.pdfPath,
+        '--files', ref.pdfSource ?? ref.pdfPath,
         '--lang-in', 'en', '--lang-out', 'zh-CN',
         '--openai', '--openai-model', ep.model,
         '--openai-base-url', ep.baseUrl, '--openai-api-key', ep.apiKey,

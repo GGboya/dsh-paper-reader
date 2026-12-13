@@ -66,9 +66,12 @@ import { MineruError, sanitizeDetail } from './mineru.ts'
 import { readTranscript, transcribePaper, ScannedPdfError, ShortTextError, type SourceArg } from './transcribe.ts'
 import { cancelTranslation, pdfVariantPath, restartTranslation, startTranslation, zhStatus } from './translate.ts'
 import {
+  ensurePaperPdf,
   importFromZotero,
   listCollections,
   probeZotero,
+  readZoteroConfig,
+  writeZoteroConfig,
   ZoteroError,
   type ZoteroImportPlanSkip,
   type ZoteroImportResult,
@@ -1699,7 +1702,9 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
     if (sub === '/api/paper' && req.method === 'GET') {
       const ref = locate(url)
       const t = await readTranscript(ref)
-      const st = await stat(ref.pdfPath)
+      // 引用模式：PDF 在 Zotero 里，按需解析（惰性模式第一次会顺手复制进库）
+      const physical = await ensurePaperPdf(ref)
+      const st = await stat(physical)
       json(res, 200, {
         topic: ref.topic,
         name: ref.name,
@@ -1719,7 +1724,8 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
       const requestedVersion = url.searchParams.get('version')
       let pdfPath: string
       try {
-        pdfPath = pdfVariantPath(ref, variant, requestedVersion)
+        // 原文走引用解析（Zotero 里的真实文件 / 惰性落地）；译文变体永远在文献库里
+        pdfPath = variant ? pdfVariantPath(ref, variant, requestedVersion) : await ensurePaperPdf(ref)
       } catch (err) {
         json(res, 404, { error: err instanceof Error ? err.message : String(err), code: 'version-not-found' })
         return
@@ -1758,6 +1764,21 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
 
     // ── Zotero 文献目录（只读本地 API）─────────────────────────────────
     // 只在用户显式操作时发请求（打开设置卡片不探测）：本插件默认不碰 Zotero。
+    // 导入方式配置：reference（默认，只引用不复制）/ lazy（首次打开复制）/ copy（导入即复制）
+    if (sub === '/api/zotero/config' && req.method === 'GET') {
+      json(res, 200, await readZoteroConfig())
+      return
+    }
+    if (sub === '/api/zotero/config' && req.method === 'POST') {
+      try {
+        const body = (await readBody(req)) as { importMode?: unknown }
+        const cfg = await writeZoteroConfig(body)
+        json(res, 200, { ok: true, config: cfg })
+      } catch (err) {
+        json(res, 400, { error: err instanceof Error ? err.message : String(err) })
+      }
+      return
+    }
     if (sub === '/api/zotero/status' && req.method === 'GET') {
       json(res, 200, await probeZotero())
       return
@@ -1803,8 +1824,11 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
       zoteroImport = { running: true, phase: 'collect', total: 0, done: 0, startedAt: Date.now() }
       void (async () => {
         try {
+          const cfg = await readZoteroConfig()
           const result = await importFromZotero({
             rootDir: root,
+            // 导入方式来自设置（默认 reference：只引用 Zotero 文件，不复制）
+            mode: cfg.importMode,
             // 注意：空数组 = 「一个集合都不选，只导未分类」；undefined = 没传（导全部集合）。
             // 两者不能混——否则用户只勾「未分类」时会把整个库导进来。
             ...(Array.isArray(collections) ? { collections } : {}),
@@ -1918,6 +1942,9 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
       const hooks = bridge ? { onFinish: bridge.close } : {}
       const runOptions = (await readTranslateEndpointStore()).options
       try {
+        // 引用模式：babeldoc 的输入是 Zotero 里的真实 PDF（产物仍写文献库）。
+        // 惰性模式在这里完成首次复制 —— 用户点「翻译」也算首次真正使用。
+        ref.pdfSource = await ensurePaperPdf(ref)
         // 整篇 PDF 在任务开始时固定 provider/model；运行期间换 Harness 模型不会把任务切成两套模型。
         const versionMeta = {
           provider: followed?.providerName ?? (source === 'harness' ? 'Harness' : null),
@@ -2356,6 +2383,8 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
       activeTranscribes.add(transcribeKey)
       let t
       try {
+        // 引用模式：转录读 Zotero 里的 PDF；产物仍写文献库（ref.pdfPath 派生）
+        ref.pdfSource = await ensurePaperPdf(ref)
         t = await transcribePaper(ref, { force: body.force === true, source, mineru })
       } finally {
         activeTranscribes.delete(transcribeKey)

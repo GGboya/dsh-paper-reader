@@ -13,7 +13,7 @@
 // ⚠️ 旧布局（<dataDir>/<专题>/<文献>.pdf 平铺）运行期**不再认**（方案 §B1.4 明确「不双读」）：
 // 升级后需跑一次幂等迁移（src/migrate.ts）把平铺产物收进论文文件夹。
 
-import { readdirSync, existsSync, mkdirSync, statSync, realpathSync, lstatSync, type Dirent } from 'node:fs'
+import { readdirSync, existsSync, mkdirSync, statSync, realpathSync, lstatSync, readFileSync, type Dirent } from 'node:fs'
 import { join, resolve, extname, basename, dirname, sep } from 'node:path'
 import { homedir } from 'node:os'
 // 破坏性原语与回收站实现（我们的加固层）：适配器只做「复用 #4 边界层 + 翻译签名/返回形状」，
@@ -27,6 +27,12 @@ export interface PaperRef {
   name: string
   /** PDF 绝对路径 */
   pdfPath: string
+  /**
+   * Zotero 引用模式下的**真实 PDF 路径**（PDF 不在文献库里，只读引用）。
+   * 产物路径仍全部从 `pdfPath`（文献库内的虚拟路径）派生 —— 转录/译文/笔记落在库里，
+   * 绝不写进 Zotero 的 storage。复制/惰性模式落地后该字段为空（PDF 已在库里）。
+   */
+  pdfSource?: string
   /** 转录缓存路径 */
   txtPath: string
   /** 页码偏移表路径 */
@@ -139,11 +145,15 @@ export function paperDir(dataDir: string, topic: string, name: string): string {
  * 符号链接的 `.pdf` **不**算（与 listPapers 旧的「只看常规文件」口径一致）。
  */
 export function isPaperDir(dir: string): boolean {
+  const stem = basename(dir)
   try {
-    const st = statSync(join(dir, basename(dir) + '.pdf'))
+    const st = statSync(join(dir, stem + '.pdf'))
     return st.isFile()
   } catch {
-    return false
+    // Zotero 引用/惰性模式：论文目录里没有 PDF 本体，靠 `<论文>.zotero.json` 认定。
+    // copy 模式缺 PDF 属于坏目录（不认），避免把半成品列成可读文献。
+    const info = readZoteroSidecarAt(dir, stem)
+    return info !== null && info.mode !== 'copy'
   }
 }
 
@@ -279,6 +289,49 @@ export function paperPdfPath(dataDir: string, topic: string, name: string): stri
   return inFolder   // 两者都不存在：按**新**布局返回（后续会以 404 落地）
 }
 
+/** Zotero 导入方式：引用（不复制，默认）/ 惰性复制（首次打开时才复制）/ 直接复制。 */
+export type ZoteroImportMode = 'reference' | 'lazy' | 'copy'
+
+/** `<论文>.zotero.json` 的内容（Zotero 导入溯源 + 引用模式解析所需）。 */
+export interface ZoteroSidecar {
+  /** reference=只引用 Zotero 里的文件；lazy=首次打开时复制；copy=导入时已复制。 */
+  mode: ZoteroImportMode
+  itemKey: string
+  attachmentKey?: string
+  /** 上次解析到的真实 PDF 路径（引用/惰性模式；Zotero 没开时也能靠它直接读）。 */
+  lastPath?: string
+}
+
+/** 侧车文件名：`<论文名>.zotero.json`（与 PAPER_STEM_SUFFIXES 的 `.zotero.json` 对齐）。 */
+export function zoteroSidecarAt(dir: string, stem: string): string {
+  return join(dir, stem + '.zotero.json')
+}
+
+/** 读论文目录里的 Zotero 侧车；不存在/损坏/不是 Zotero 来源 → null（绝不抛）。 */
+export function readZoteroSidecarAt(dir: string, stem: string): ZoteroSidecar | null {
+  try {
+    const raw = JSON.parse(readFileSync(zoteroSidecarAt(dir, stem), 'utf8')) as Record<string, unknown>
+    if (!raw || raw.source !== 'zotero' || typeof raw.itemKey !== 'string') return null
+    const mode: ZoteroImportMode =
+      raw.mode === 'reference' || raw.mode === 'lazy' || raw.mode === 'copy'
+        ? raw.mode
+        : 'copy' // 兼容旧版导入的溯源文件（当时只有「复制」一种方式）
+    return {
+      mode,
+      itemKey: raw.itemKey,
+      ...(typeof raw.attachmentKey === 'string' ? { attachmentKey: raw.attachmentKey } : {}),
+      ...(typeof raw.lastPath === 'string' && raw.lastPath ? { lastPath: raw.lastPath } : {}),
+    }
+  } catch {
+    return null
+  }
+}
+
+/** 读 PDF 的**物理路径**：复制/惰性落地后就是 pdfPath；引用模式是 Zotero 里的真实文件。 */
+export function refPdfFile(ref: PaperRef): string {
+  return ref.pdfSource ?? ref.pdfPath
+}
+
 export interface TopicTreeNode {
   name: string
   /** 相对 dataDir 的专题路径（`A/B`） */
@@ -324,7 +377,7 @@ export function listTopicTree(dataDir: string, root?: string): TopicTreeNode[] {
 
 function refFor(topic: string, name: string, pdfPath: string): PaperRef {
   const base = pdfPath.slice(0, -extname(pdfPath).length)
-  return {
+  const ref: PaperRef = {
     topic,
     name,
     pdfPath,
@@ -334,6 +387,12 @@ function refFor(topic: string, name: string, pdfPath: string): PaperRef {
     mineruMdPath: base + '.mineru.md',
     mineruJsonPath: base + '.mineru.json',
   }
+  // 引用模式：PDF 不在库里 → 从侧车补出「真实文件」（Zotero 没开时靠上次解析的路径也能读）
+  if (!existsSync(pdfPath)) {
+    const info = readZoteroSidecarAt(dirname(pdfPath), basename(pdfPath, '.pdf'))
+    if (info && info.mode !== 'copy' && info.lastPath && existsSync(info.lastPath)) ref.pdfSource = info.lastPath
+  }
+  return ref
 }
 
 /** 一段路径是否落在 root 之内（或等于 root）。 */
@@ -517,18 +576,7 @@ export function resolveUploadTopic(dataDir: string, topic: string): string {
 
 /** 构造文献引用（不做存在性校验；给只按路径判定的调用方用，如翻译 busy 检查）。 */
 export function paperRefFor(dataDir: string, topic: string, name: string): PaperRef {
-  const pdfPath = paperPdfPath(dataDir, topic, name)
-  const base = pdfPath.slice(0, -'.pdf'.length)
-  return {
-    topic,
-    name,
-    pdfPath,
-    txtPath: base + '.txt',
-    pagesPath: base + '.pages.json',
-    transcriptPath: base + '.transcript.json',
-    mineruMdPath: base + '.mineru.md',
-    mineruJsonPath: base + '.mineru.json',
-  }
+  return refFor(topic, name, paperPdfPath(dataDir, topic, name))
 }
 
 // ═══════════════════════════════════════════════════════════════════════════

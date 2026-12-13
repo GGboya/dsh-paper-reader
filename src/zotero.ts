@@ -20,9 +20,61 @@
 //   · 溯源：落 `<论文>.zotero.json`（key/version/DOI/附件 key/md5/serverId），
 //     供 UI 与后续「重新导入/更新」判断，也是「这条论文从哪来」的答案。
 
-import { copyFileSync, existsSync, mkdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { mkdir as mkdirAsync, readFile as readFileAsync, writeFile as writeFileAsync } from 'node:fs/promises'
+import { basename, dirname, extname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import {
+  dshHome,
+  readZoteroSidecarAt,
+  zoteroSidecarAt,
+  type PaperRef,
+  type ZoteroImportMode,
+} from './library.ts'
+
+/** 导入方式：引用（默认，不复制）/ 惰性复制 / 直接复制。 */
+export const ZOTERO_IMPORT_MODES: readonly ZoteroImportMode[] = ['reference', 'lazy', 'copy']
+
+export interface ZoteroConfig {
+  /** 默认 reference：不复制 PDF，只引用 Zotero 里的文件；产物（译文/笔记/转录）仍落文献库。 */
+  importMode: ZoteroImportMode
+}
+
+export const DEFAULT_ZOTERO_CONFIG: Readonly<ZoteroConfig> = Object.freeze({ importMode: 'reference' })
+
+export function zoteroConfigPath(home: string = dshHome()): string {
+  return join(home, '.dsh-paper-reader', 'zotero.json')
+}
+
+/** 坏配置逐字段回落默认（不因一个脏值让导入不可用）。 */
+export function sanitizeZoteroConfig(input: unknown): ZoteroConfig {
+  const rec = typeof input === 'object' && input !== null ? (input as Record<string, unknown>) : {}
+  const mode = ZOTERO_IMPORT_MODES.includes(rec.importMode as ZoteroImportMode)
+    ? (rec.importMode as ZoteroImportMode)
+    : DEFAULT_ZOTERO_CONFIG.importMode
+  return { importMode: mode }
+}
+
+export async function readZoteroConfig(home: string = dshHome()): Promise<ZoteroConfig> {
+  try {
+    return sanitizeZoteroConfig(JSON.parse(await readFileAsync(zoteroConfigPath(home), 'utf8')))
+  } catch {
+    return { ...DEFAULT_ZOTERO_CONFIG }
+  }
+}
+
+export async function writeZoteroConfig(input: unknown, home: string = dshHome()): Promise<ZoteroConfig> {
+  // 严格校验：设置页写错值要报错，不能静默回落（与 translation-options 同口径）
+  const rec = typeof input === 'object' && input !== null ? (input as Record<string, unknown>) : {}
+  if (!ZOTERO_IMPORT_MODES.includes(rec.importMode as ZoteroImportMode)) {
+    throw new Error(`导入方式必须是 ${ZOTERO_IMPORT_MODES.join(' / ')} 之一`)
+  }
+  const cfg: ZoteroConfig = { importMode: rec.importMode as ZoteroImportMode }
+  const file = zoteroConfigPath(home)
+  await mkdirAsync(dirname(file), { recursive: true })
+  await writeFileAsync(file, JSON.stringify(cfg, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 })
+  return cfg
+}
 
 /** 本地 API 默认基址；测试用 DPR_ZOTERO_BASE 覆盖。 */
 export const DEFAULT_ZOTERO_BASE = 'http://127.0.0.1:23119/api'
@@ -468,10 +520,13 @@ export async function importFromZotero(opts: {
   rootDir: string
   collections?: readonly string[]
   includeUnfiled?: boolean
+  /** 导入方式（引用/惰性/复制）；省略时按默认设置（reference）。 */
+  mode?: ZoteroImportMode
   existsPaper: (topicPath: string, paperName: string) => boolean
   onProgress?: (p: ZoteroImportProgress) => void
   /** 测试注入：打印/收集本地 API 基址；生产忽略。 */
 }): Promise<ZoteroImportResult> {
+  const importMode: ZoteroImportMode = opts.mode ?? DEFAULT_ZOTERO_CONFIG.importMode
   const colls = await listCollections()
   const topicPaths = collectionTopicPaths(colls)
   // 空数组 ≠ 未传：[] 表示「一个集合都不选（可只导未分类）」，undefined 才表示导全部集合。
@@ -549,30 +604,23 @@ export async function importFromZotero(opts: {
       }
       mkdirSync(paperDir)
       created = true
-      copyFileSync(src, join(paperDir, pdfNameFor(entry.paperName)))
-      writeFileSync(
-        join(paperDir, zoteroSidecarName(entry.paperName)),
-        JSON.stringify(
-          {
-            v: 1,
-            source: 'zotero',
-            itemKey: entry.item.key,
-            version: entry.item.version,
-            doi: entry.item.doi || null,
-            title: entry.item.title,
-            date: entry.item.date || null,
-            creators: entry.item.creators,
-            tags: entry.item.tags,
-            collections: entry.item.collections,
-            attachmentKey: entry.attachment.key,
-            attachmentFilename: entry.attachment.filename || null,
-            importedAt: new Date().toISOString(),
-          },
-          null,
-          2,
-        ) + '\n',
-        { encoding: 'utf8', mode: 0o644 },
-      )
+      // 引用/惰性模式不复制 PDF：只记附件 key + 本次解析到的真实路径（Zotero 没开也能靠它读）
+      if (importMode === 'copy') copyFileSync(src, join(paperDir, pdfNameFor(entry.paperName)))
+      writeZoteroSidecar(paperDir, entry.paperName, {
+        mode: importMode,
+        itemKey: entry.item.key,
+        version: entry.item.version,
+        doi: entry.item.doi || null,
+        title: entry.item.title,
+        date: entry.item.date || null,
+        creators: entry.item.creators,
+        tags: entry.item.tags,
+        collections: entry.item.collections,
+        attachmentKey: entry.attachment.key,
+        attachmentFilename: entry.attachment.filename || null,
+        lastPath: src,
+        importedAt: new Date().toISOString(),
+      })
       result.imported.push({ topic: entry.topicPath, name: entry.paperName, itemKey: entry.item.key })
     } catch (e) {
       if (created) {
@@ -583,4 +631,75 @@ export async function importFromZotero(opts: {
     }
   }
   return result
+}
+
+// ---------------------------- 引用模式的 PDF 解析 ----------------------------
+
+interface SidecarPayload {
+  mode?: ZoteroImportMode
+  itemKey?: string
+  attachmentKey?: string | null
+  lastPath?: string | null
+  [key: string]: unknown
+}
+
+/** 写 `<论文>.zotero.json`（保留调用方给的字段；固定带 source/v 便于 library 识别）。 */
+function writeZoteroSidecar(dir: string, stem: string, payload: SidecarPayload): void {
+  const body = { v: 1, source: 'zotero', ...payload }
+  writeFileSync(zoteroSidecarAt(dir, stem), JSON.stringify(body, null, 2) + '\n', { encoding: 'utf8', mode: 0o644 })
+}
+
+/** 只更新侧车里的少数字段（lastPath / materializedAt），读不到就忽略（不拖垮阅读）。 */
+function patchZoteroSidecar(dir: string, stem: string, patch: Record<string, unknown>): void {
+  try {
+    const file = zoteroSidecarAt(dir, stem)
+    const raw = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>
+    if (!raw || raw.source !== 'zotero') return
+    writeZoteroSidecar(dir, stem, { ...(raw as SidecarPayload), ...patch })
+  } catch { /* 侧车损坏/无写权限：下次仍会走 API 解析，功能不中断 */ }
+}
+
+/**
+ * 拿到一篇论文 PDF 的**物理路径**（读/转录/翻译前调用）。
+ *  - 库里已有 PDF（复制模式、或惰性模式已落地）→ 直接返回；
+ *  - 引用模式：先试侧车 lastPath（Zotero 没开也能读），失效再按附件 key 调本地 API；
+ *  - 惰性模式：第一次真正要读时把 PDF 复制进库，之后就是本地文件（不会每次访问 Zotero）。
+ * 失败给可操作错误：Zotero 没开 / 附件已从 Zotero 删除 / 侧车损坏。
+ */
+export async function ensurePaperPdf(ref: PaperRef): Promise<string> {
+  // 1) 本地已有（复制 / 惰性已落地）
+  try {
+    if (existsSync(ref.pdfPath) && statSync(ref.pdfPath).isFile()) return ref.pdfPath
+  } catch { /* 继续按引用解析 */ }
+
+  const dir = dirname(ref.pdfPath)
+  const stem = basename(ref.pdfPath, extname(ref.pdfPath))
+  const info = readZoteroSidecarAt(dir, stem)
+  if (!info || info.mode === 'copy') {
+    throw new ZoteroError('这篇论文的 PDF 不在文献库里，也没有可用的 Zotero 引用信息；请在导入窗口重新导入', 'file-missing')
+  }
+
+  const materialize = (source: string): string => {
+    mkdirSync(dir, { recursive: true })
+    copyFileSync(source, ref.pdfPath)
+    patchZoteroSidecar(dir, stem, { lastPath: source, materializedAt: new Date().toISOString() })
+    return ref.pdfPath
+  }
+
+  // 2) 上次解析过的路径（Zotero 没开也能读；Zotero 换了文件/删了附件会失败，再走 API）
+  if (info.lastPath && existsSync(info.lastPath) && statSync(info.lastPath).isFile()) {
+    return info.mode === 'lazy' ? materialize(info.lastPath) : info.lastPath
+  }
+
+  // 3) 按附件 key 现解析（需要 Zotero 在运行）
+  if (!info.attachmentKey) {
+    throw new ZoteroError('这篇 Zotero 引用缺少附件信息，无法定位 PDF；请在导入窗口重新导入', 'bad-response')
+  }
+  const resolved = await resolveAttachmentPath(info.attachmentKey)
+  if (!existsSync(resolved) || !statSync(resolved).isFile()) {
+    throw new ZoteroError('Zotero 里的附件文件不存在（可能已在 Zotero 中删除或移动）；请在导入窗口重新导入', 'file-missing')
+  }
+  if (info.mode === 'lazy') return materialize(resolved)
+  patchZoteroSidecar(dir, stem, { lastPath: resolved })
+  return resolved
 }

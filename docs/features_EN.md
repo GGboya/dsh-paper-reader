@@ -62,7 +62,11 @@ If you already keep a Zotero library, you do not have to upload PDFs by hand: th
 
 **Behavior and costs (honest)**:
 
-- **Copies, not links**: each PDF is copied into the library (the paper occupies disk space twice); Zotero files are never modified or deleted. The library's security boundary (rejecting symlink escapes) also rules out linking.
+- **Three import modes** (Settings → Paper Reader → Zotero library; default is Reference only):
+  - **Reference only (default)**: no PDF copy; papers stay in Zotero and DSH reads them on demand, while translations, transcripts, notes and highlights are still saved in the library. When Zotero is closed the last resolved path is used; if it is stale you are asked to start Zotero to re-resolve.
+  - **Copy on first use**: import creates only a reference; the PDF is copied into the library the first time you open the paper (or transcribe/translate it), then it is fully local.
+  - **Copy on import**: the PDF is copied at import time and Zotero is not needed afterwards — most offline-safe, at the cost of double disk usage.
+- **Zotero is never written**: files there are not modified or deleted. The library's security boundary (rejecting symlink escapes) also rules out a symlink, so Reference mode records the path and resolves it on demand instead.
 - **Renamed by title**: the paper folder = the Zotero item title (illegal characters cleaned, overlong titles truncated), and the PDF is renamed to match; if the title cleans to empty it falls back to "first author - year".
 - **Primary PDF only**: Zotero's designated main attachment is preferred; `-zh / -en / -dual` translation variants are skipped so a bilingual copy never becomes the "original"; items without a PDF are skipped and named in the result.
 - **Deduplication**: an existing same-named paper under the topic is skipped (never overwritten); an item in several ticked collections is imported once into the first matching topic, with the rest recorded in the provenance file.

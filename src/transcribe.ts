@@ -11,7 +11,7 @@
 import { readFile, writeFile, rename, rm } from 'node:fs/promises'
 import { statSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
-import type { PaperRef } from './library.ts'
+import { refPdfFile, type PaperRef } from './library.ts'
 import { parseCloudMineru, parseLocalMineru, MineruError, type MineruParseResult } from './mineru.ts'
 import { MINERU_DEFAULTS, type MineruConfig, type ResolvedMineru } from './mineru-config.ts'
 
@@ -338,7 +338,7 @@ async function atomicWrite(path: string, content: string): Promise<void> {
 /** pdfjs 提取并落盘（.txt + .pages.json + .transcript.json），并清理 MinerU 富产物。 */
 async function parseAndStorePdfjs(ref: PaperRef, mineru: ResolvedMineru): Promise<Transcript> {
   try {
-    const t = await extractLocal(ref.pdfPath)
+    const t = await extractLocal(refPdfFile(ref))
     await writeFile(ref.txtPath, t.text, 'utf8')
     await writeFile(ref.pagesPath, JSON.stringify({ pageCount: t.pageCount, pages: t.pages }, null, 2), 'utf8')
     await writeFile(ref.transcriptPath, JSON.stringify(pdfjsTranscriptMeta(t), null, 2), 'utf8')
@@ -366,7 +366,7 @@ async function parseAndStorePdfjs(ref: PaperRef, mineru: ResolvedMineru): Promis
 
 /** MinerU 解析并落盘（§7.3/§7.5：先写富产物，最后写 .transcript.json 提交标记）。 */
 async function parseAndStoreMineru(ref: PaperRef, producer: 'mineru-local' | 'mineru-cloud', cfg: MineruConfig): Promise<Transcript> {
-  const pdfBytes = new Uint8Array(await readFile(ref.pdfPath))
+  const pdfBytes = new Uint8Array(await readFile(refPdfFile(ref)))
   const fileName = ref.name + '.pdf'
   const result: MineruParseResult = producer === 'mineru-local'
     ? await parseLocalMineru({
@@ -502,7 +502,7 @@ function mineruJsonPayload(
 /** 为旧缓存补建页码索引：成功且长度相近才覆盖 .txt，返回新内容；否则返回 null。 */
 async function tryUpgradePageIndex(ref: PaperRef, cachedLen: number): Promise<{ text: string; pages: PageSpan[] } | null> {
   try {
-    const t = await extractLocal(ref.pdfPath)
+    const t = await extractLocal(refPdfFile(ref))
     const ratio = t.text.length / Math.max(1, cachedLen)
     if (ratio < 0.5 || ratio > 2) return null // 差异过大：旧文本可能来自视觉转录，不回写
     await writeFile(ref.txtPath, t.text, 'utf8')

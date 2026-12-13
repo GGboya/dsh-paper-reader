@@ -63,7 +63,9 @@ src/
   harness-translate.ts Harness 当前模型的只读适配：agentDefaultModel + llm；临时 127.0.0.1 OpenAI 端点供 BabelDOC，任务结束即关闭，不读写 Harness 凭据
   babeldoc-install.ts 纯函数：无 Python 环境时自动安装 babeldoc（uv → 托管 Python → venv）；版面检测选 dml/auto 时按需补装 onnxruntime-directml（uv 两段式 → pip 自举兜底，失败如实回落 CPU）
   translate-selection.ts 纯函数：划词翻译（公式保留——行内公式与 MinerU 块文本对齐还原、提示词契约、逐公式保全校验、内存 LRU）
-  zotero.ts     Zotero 本地 API（127.0.0.1:23119，只读）客户端 + 映射：集合树→专题、条目→论文、主 PDF 选择（跳过 -zh/-en/-dual 变体）、file:// 302 路径解析；复制式导入 + `<论文>.zotero.json` 溯源，绝不写回 Zotero
+  zotero.ts     Zotero 本地 API（127.0.0.1:23119，只读）客户端 + 映射：集合树→专题、条目→论文、主 PDF 选择（跳过 -zh/-en/-dual 变体）、file:// 302 路径解析；
+                导入方式 reference（默认，只引用不复制）/ lazy（首次使用复制）/ copy（导入即复制），配置落 `.dsh-paper-reader/zotero.json`；
+                `ensurePaperPdf()` 解析引用论文的物理 PDF（lastPath 缓存 → 附件 key 现解析），产物一律落文献库，绝不写回 Zotero
   rerank.ts     纯函数：search_paper 语义重排（TypeSafe/Jev，无凭据时退回关键词排序）
   notes.ts      纯函数：文献级笔记（`<论文>.notes.json` 读写、anchor 只当不透明区间校验）
   highlights.ts 纯函数：文献级高亮（`<论文>.highlights.json` 读写；与笔记分文件存——旧版读 notes.json 会把无正文条目当坏数据丢掉；四色 yellow/green/blue/pink，批注可空）
