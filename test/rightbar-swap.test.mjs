@@ -51,6 +51,7 @@ function makeDom({ tracks, tabEl, fullscreen = false, intent = 0, nav = null, hd
   }
   const iframe = { style: {} }
   const document = {
+    body: { hasAttribute: name => name === 'data-ac-native-layout' && st.nativeLayout },
     querySelector: (sel) => {
       if (sel === '[data-rightbar-col]') return col
       if (sel === '[data-dpr-tab]') return st.tabEl
@@ -93,6 +94,26 @@ test('C2: dpr 页签开着 + 轨宽 ≥50 → 换位（PDF 列居中、对话列
   assert.equal(center.style.gridColumn, '3')
   assert.equal(panel.style.maxWidth, '100%')
   assert.equal(panel.style.minWidth, '100%')
+})
+
+test('原生布局标记优先于预开和换位迟滞；撤销标记后恢复默认行为', () => {
+  const { st, col, center, panel, applySwap } = makeDom({ tracks: '260px 740px 300px', intent: Date.now() })
+  st.nativeLayout = true
+  applySwap()
+  assert.equal(col.style.gridColumn, '')
+  st.tabEl = {}
+  applySwap()
+  assert.equal(center.style.gridColumn, '')
+  assert.equal(panel.style.minWidth, '')
+  st.nativeLayout = false
+  applySwap()
+  assert.equal(col.style.gridColumn, '2')
+  st.nativeLayout = true
+  st.tabEl = null
+  applySwap()
+  assert.equal(col.style.gridColumn, '')
+  assert.equal(center.style.gridColumn, '')
+  assert.equal(panel.style.maxWidth, '')
 })
 
 test('C3: 锚点消失的迟滞——护栏窗口内保持换位（不闪），过期后撤钉', () => {

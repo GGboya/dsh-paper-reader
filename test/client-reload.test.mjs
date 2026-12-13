@@ -34,3 +34,39 @@ test('R2 顶层不再新增全局 lexical 声明（函数声明可安全重复�
   assert.doesNotMatch(CLIENT, /^(?:const|let|class)\s/m,
     '文件顶层不得出现 const / let / class；更新与重启用会把脚本再次放进同一全局环境')
 })
+
+test('R3 专题索引按路径分段计数，保持原排序，不混淆同前缀专题', () => {
+  const ctx = { window: { __ModuleLoader__: { load() {} } } }
+  vm.runInNewContext(CLIENT, ctx)
+  const papers = ['A/B', 'A', 'AB', 'A/B/C', 'A/B', 'constructor'].map((topic, i) => ({ topic, name: String(i) }))
+  const { direct, totals } = ctx.dprPaperIndex(papers)
+  for (const path of ['A', 'A/B', 'A/B/C', 'AB', 'constructor', 'X']) {
+    assert.deepEqual(Array.from(direct.get(path) || []), papers.filter(p => p.topic === path))
+    assert.equal(totals.get(path) || 0, ctx.dprTopicPaperCount(papers, path))
+  }
+})
+
+test('R4 损坏、缺字段或禁用的本地缓存不会让侧栏和阅读器白屏', () => {
+  const ctx = { window: { __ModuleLoader__: { load() {} } } }
+  vm.runInNewContext(CLIENT, ctx)
+  assert.equal(ctx.dprLastPaper(), null)
+  for (const raw of ['{', 'null', '[]', '{}', '{"name":3,"topic":"A"}']) {
+    ctx.localStorage = { getItem: () => raw }
+    assert.equal(ctx.dprLastPaper(), null)
+  }
+  ctx.localStorage = { getItem: () => '{"topic":"A/B","name":"论文"}' }
+  assert.equal(ctx.dprLastPaper().topic, 'A/B')
+})
+
+test('R5 搬迁跳过条目时明确提示保留源目录，不能误报全部成功', () => {
+  const ctx = { window: { __ModuleLoader__: { load() {} } } }
+  vm.runInNewContext(CLIENT, ctx)
+  const t = key => ({ setStoragePartial: 'keep {dir}: {n} {names}', setStorageDetached: 'detached {n}',
+    setStorageDone: 'copied {dir}', setStorageSwitchDone: 'switched {dir}' })[key]
+  const result = { dir: 'd/$&', migrated: true, skipped: ['a', 'b', 'c', 'd'], detachedSessions: 2 }
+  const warning = ctx.dprRelocationResult(result, t)
+  assert.equal(warning.ok, false)
+  assert.equal(warning.text, 'keep d/$&: 4 a, b, c… · detached 2')
+  assert.equal(ctx.dprRelocationResult({ dir: 'x', migrated: true, skipped: [] }, t).text, 'copied x')
+  assert.equal(ctx.dprRelocationResult({ dir: 'y', migrated: false }, t).text, 'switched y')
+})

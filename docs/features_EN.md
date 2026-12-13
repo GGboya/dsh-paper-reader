@@ -195,7 +195,7 @@ The library defaults to `~/.dsh-paper-reader/data` (on Windows: `C:\Users\<you>\
 
 - **Takes effect immediately on save** — no restart. Precedence: the settings page > the profile's `dataDir` > the `DSH_PAPER_READER_DATA` environment variable > the default location; "Reset to default" falls back to the later ones without moving any file.
 - **Move existing papers too** (checkbox): the whole library (including the trash and translation versions) is **copied** to the new directory; the plugin switches only after every file has been checked against the manifest and its size, and the settings card shows copy progress. If it fails midway (disk full, no permission, file in use) **nothing is switched** and the original library is untouched.
-- **Files in the original directory are never deleted automatically.** Once the new location looks right, delete the old directory yourself to reclaim the space — the plugin will not do it for you, because deleting is irreversible.
+- **Files in the original directory are never deleted automatically.** If links or other special entries could not be copied, Settings shows their count and example paths. Keep the original directory until you have checked those items.
 - Unchecked means **switch only**: current papers stay where they are and the library shows the contents of the new directory. That directory must be empty (or not exist yet) or already be a library — unrelated folders are never forced into reading as a library.
 - **Costs and known limitations**:
   - A companion chat's working directory is the absolute path at creation time. After the storage location changes, **past chats are not deleted but no longer show under their paper** (they still point at the old directory); switch back and they reappear.
