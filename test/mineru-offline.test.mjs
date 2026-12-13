@@ -721,12 +721,49 @@ function buildPdf(pages) {
 
 // 复用文件上方已声明的 OFF（{ config: MINERU_DEFAULTS, source: 'none' }）
 //
-// 每行必须带一个**字母**上的唯一标记：transcribe.ts 的页眉页脚启发式用
-// norm()（剔掉数字与标点后小写）判断「同一行是否在页边缘反复出现」，
-// 只靠编号区分的行（sentence number 0/1/2…）归一化后完全同形，会被整页剔除
-// （真实 PDF 的行不会这样）。所以这里给每行嵌一个由下标派生的字母串。
+// 普通正文样本使用字母标记；下面的表格回归则刻意只让编号不同。
 const lineTag = (i) => Array.from({ length: 4 + (i % 4) }, (_, k) => String.fromCharCode(97 + ((i * 7 + k) % 26))).join('')
 const pdfLines = (prefix, count) => Array.from({ length: count }, (_, i) => [12, `${prefix} sentence ${lineTag(i)} with enough extractable text to exceed the one thousand character threshold reliably.`])
+
+test('pdfjs：两页编号表格不能当成扫描件，保留每页首行和末行', async (t) => {
+  const dir = tempDir()
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const path = join(dir, 'table.pdf')
+  writeFileSync(path, buildPdf(['Amber', 'Cobalt'].map(label => Array.from({ length: 16 }, (_, i) =>
+    [10, `${label} row ${i + 1}: input measurement in millimeters for the reference sample.`]))))
+  const doc = await transcribePaper(resolvePaper(dir, { path }), { source: 'pdfjs', mineru: OFF })
+  assert.equal(doc.pageCount, 2)
+  assert.deepEqual(doc.pages.map(p => p.page), [1, 2])
+  for (const p of doc.pages) {
+    const body = doc.text.slice(p.start, p.end)
+    const label = p.page === 1 ? 'Amber' : 'Cobalt'
+    assert.ok(body.startsWith(`${label} row 1:`))
+    assert.ok(body.includes(`${label} row 16:`))
+  }
+})
+
+test('pdfjs：去掉跨页重复页眉页脚，不误删同形正文；缓存计入空白页', async (t) => {
+  const dir = tempDir()
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const path = join(dir, 'margin.pdf')
+  const pages = ['First', 'Second', 'Third'].map((label, i) => [
+    [11, `Research bulletin ${i + 1}`], [11, `${label} chapter`],
+    ...Array.from({ length: 12 }, (_, row) => [10, `Observation ${row + 1}: Independent reading and validation of the sample.`]),
+    [11, `Page ${i + 1}`],
+  ])
+  writeFileSync(path, buildPdf([...pages, []]))
+  const ref = resolvePaper(dir, { path })
+  const doc = await transcribePaper(ref, { source: 'pdfjs', mineru: OFF })
+  assert.doesNotMatch(doc.text, /Research bulletin|Page [123]/)
+  assert.equal((doc.text.match(/Observation/g) || []).length, 36)
+  assert.equal(doc.pageCount, 4)
+  assert.equal(doc.pages.length, 3)
+  const cached = await transcribePaper(ref, { source: 'pdfjs', mineru: OFF })
+  assert.equal(cached.source, 'cache')
+  assert.equal(cached.pageCount, doc.pageCount)
+  assert.deepEqual(cached.pages, doc.pages)
+  assert.equal((await tscribe.readTranscript(ref)).pageCount, 4)
+})
 
 test('AC-C9：非 MinerU 来源重写 .txt 成功后删除 MinerU 富产物（.mineru.md/.mineru.json）', async () => {
   const dir = tempDir()

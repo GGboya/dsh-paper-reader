@@ -90,8 +90,8 @@ async function extractWithPdfjs(pdfPath: string): Promise<RawExtract> {
   const { getDocument } = await import('pdfjs-dist/legacy/build/pdf.mjs')
   const data = new Uint8Array(await readFile(pdfPath))
   const loadingTask = getDocument({ data, disableFontFace: true, verbosity: 0 })
-  const doc = await loadingTask.promise
   try {
+    const doc = await loadingTask.promise
     // 每页拼行：getTextContent 的 hasEOL 标记行尾，等价于 PyMuPDF get_text().splitlines()
     const rawPages: string[][] = []
     for (let i = 1; i <= doc.numPages; i++) {
@@ -112,27 +112,36 @@ async function extractWithPdfjs(pdfPath: string): Promise<RawExtract> {
       page.cleanup()
     }
 
-    // 页眉页脚识别：页首 2 行/页尾 3 行归一化（去数字标点），
-    // 在 >=1/5 页面边缘反复出现即剔除；只剔边缘行，正文相同行不受影响。
-    const thresh = Math.max(3, Math.floor(rawPages.length / 5))
+    // 按不同页计票，不按命中行数计票。同页边缘反复出现的同形行多为编号列表或表格，
+    // 不让它们参与投票；短页的页首和页尾重合时也只采一次。
+    const thresh = Math.max(3, Math.ceil(rawPages.length / 5))
     const edge = new Map<string, number>()
-    for (const p of rawPages) {
-      for (const l of [...p.slice(0, 2), ...p.slice(-3)]) {
-        const n = norm(l)
-        edge.set(n, (edge.get(n) ?? 0) + 1)
+    const margins = rawPages.map(p => {
+      const keys = new Map<number, string>()
+      const counts = new Map<string, number>()
+      for (const index of new Set([0, 1, p.length - 3, p.length - 2, p.length - 1])) {
+        const line = p[index]
+        if (!line) continue
+        // 纯页码仍可去除，但不要把公式、标点和数值表格一律归成同一个空串。
+        const key = norm(line) || (/^\d{1,5}$/.test(line) ? '#page' : '')
+        if (!key) continue
+        keys.set(index, key)
+        counts.set(key, (counts.get(key) ?? 0) + 1)
       }
-    }
-    const bad = new Set([...edge].filter(([, n]) => n >= thresh).map(([l]) => l))
+      for (const [index, key] of keys) {
+        if (counts.get(key) !== 1) keys.delete(index)
+        else edge.set(key, (edge.get(key) ?? 0) + 1)
+      }
+      return keys
+    })
 
-    const pageTexts: string[] = []
-    for (const p of rawPages) {
-      while (p.length && bad.has(norm(p[0]!))) p.shift()
-      while (p.length && bad.has(norm(p[p.length - 1]!))) p.pop()
-      let t = p.join('\n')
-      t = ligature(t)
-      t = t.replace(/(\w)-\n(\w)/g, '$1$2') // 页内断词愈合
-      pageTexts.push(t.trim())
-    }
+    const pageTexts = rawPages.map((p, i) => {
+      const repeated = (index: number) => (edge.get(margins[i]!.get(index) ?? '') ?? 0) >= thresh
+      let start = 0, end = p.length
+      while (start < 2 && start < end && repeated(start)) start++
+      while (end > p.length - 3 && end > start && repeated(end - 1)) end--
+      return ligature(p.slice(start, end).join('\n')).replace(/(\w)-\n(\w)/g, '$1$2').trim()
+    })
 
     const total = pageTexts.reduce((s, t) => s + t.length, 0)
     if (total < 100 * Math.max(1, doc.numPages)) throw new ScannedPdfError()
@@ -210,6 +219,7 @@ export async function readTranscriptMeta(ref: PaperRef): Promise<{ producer: Pro
 interface CachedTranscript {
   text: string
   pages: PageSpan[] | null
+  pageCount: number
   producer: Producer
   backend: string | null
   /** .transcript.json.text.bytes 与 .txt 实际大小不一致 → 判定损坏（§7.5.3） */
@@ -224,7 +234,7 @@ async function readCached(ref: PaperRef): Promise<CachedTranscript | null> {
   } catch {
     return null
   }
-  const pages = await readPages(ref)
+  const { pages, pageCount } = await readPageIndex(ref)
   let producer: Producer = 'legacy'
   let backend: string | null = null
   let corrupted = false
@@ -242,7 +252,7 @@ async function readCached(ref: PaperRef): Promise<CachedTranscript | null> {
       if (typeof tb === 'number' && tb !== Buffer.byteLength(text, 'utf8')) corrupted = true
     }
   } catch { /* transcript.json 缺失/损坏 → legacy，不判损坏 */ }
-  return { text, pages, producer, backend, corrupted }
+  return { text, pages, pageCount, producer, backend, corrupted }
 }
 
 /**
@@ -274,13 +284,13 @@ export async function transcribePaper(
           const upgraded = await tryUpgradePageIndex(ref, cached.text.length)
           if (upgraded) {
             pages = upgraded.pages
-            return { text: upgraded.text, pages, pageCount: pages.length, chars: upgraded.text.length, source: 'cache', producer: 'legacy', backend: null }
+            return { text: upgraded.text, pages, pageCount: upgraded.pageCount, chars: upgraded.text.length, source: 'cache', producer: 'legacy', backend: null }
           }
         }
         return {
           text: cached.text,
           pages: pages ?? [],
-          pageCount: pages?.length ?? 0,
+          pageCount: cached.pageCount,
           chars: cached.text.length,
           source: 'cache',
           producer: cached.producer,
@@ -500,34 +510,43 @@ function mineruJsonPayload(
 }
 
 /** 为旧缓存补建页码索引：成功且长度相近才覆盖 .txt，返回新内容；否则返回 null。 */
-async function tryUpgradePageIndex(ref: PaperRef, cachedLen: number): Promise<{ text: string; pages: PageSpan[] } | null> {
+async function tryUpgradePageIndex(ref: PaperRef, cachedLen: number): Promise<RawExtract | null> {
   try {
     const t = await extractLocal(ref.pdfPath)
     const ratio = t.text.length / Math.max(1, cachedLen)
     if (ratio < 0.5 || ratio > 2) return null // 差异过大：旧文本可能来自视觉转录，不回写
     await writeFile(ref.txtPath, t.text, 'utf8')
     await writeFile(ref.pagesPath, JSON.stringify({ pageCount: t.pageCount, pages: t.pages }, null, 2), 'utf8')
-    return { text: t.text, pages: t.pages }
+    return t
   } catch {
     return null // 提取失败或扫描件：保持旧缓存，页码索引缺席
   }
 }
 
+// 文本偏移表只有有字的页面，不能用条目数代替 PDF 总页数。
+async function readPageIndex(ref: PaperRef): Promise<{ pages: PageSpan[] | null; pageCount: number }> {
+  try {
+    const raw = JSON.parse(await readFile(ref.pagesPath, 'utf8')) as { pages: PageSpan[]; pageCount?: number }
+    if (Array.isArray(raw.pages)) {
+      const last = raw.pages.at(-1)?.page ?? 0
+      const total = raw.pageCount ?? 0
+      return { pages: raw.pages, pageCount: Math.max(raw.pages.length,
+        Number.isSafeInteger(last) ? last : 0, Number.isSafeInteger(total) ? total : 0) }
+    }
+  } catch { /* 旧缓存或索引损坏 */ }
+  return { pages: null, pageCount: 0 }
+}
+
 /** 读页码偏移表；旧缓存（pdfqa 时代）没有 pages.json 时返回 null。 */
 export async function readPages(ref: PaperRef): Promise<PageSpan[] | null> {
-  try {
-    const raw = JSON.parse(await readFile(ref.pagesPath, 'utf8')) as { pages: PageSpan[] }
-    return raw.pages
-  } catch {
-    return null
-  }
+  return (await readPageIndex(ref)).pages
 }
 
 /** 读转录文本（不触发转录）；无缓存返回 null。 */
-export async function readTranscript(ref: PaperRef): Promise<{ text: string; pages: PageSpan[] | null } | null> {
+export async function readTranscript(ref: PaperRef): Promise<{ text: string; pages: PageSpan[] | null; pageCount: number } | null> {
   try {
     const text = await readFile(ref.txtPath, 'utf8')
-    return { text, pages: await readPages(ref) }
+    return { text, ...await readPageIndex(ref) }
   } catch {
     return null
   }
