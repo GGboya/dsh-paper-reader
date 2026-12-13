@@ -199,13 +199,15 @@ test('Z1b 403 时 listCollections 必须抛 local-api-disabled，而不是回空
 /* ---------------- 路径与命名 ---------------- */
 
 test('Z2 file:// → 本地路径：盘符、空格、中文、百分号编码都要还原', () => {
-  const winPath = 'E:\\B_Task\\zotero_data\\storage\\PYHKVPCG\\Li 等 - 2023 - Multi-Agent DRL.pdf'
-  const url = pathToFileURL(winPath).href
-  assert.equal(fileUrlToPath(url), winPath)
-  // Zotero 返回的就是这种形态（真机抓包）
-  const zoteroLike =
-    'file:///E:/B_Task/zotero_data/storage/PYHKVPCG/Li%20%E7%AD%89%20-%202023%20-%20Multi-Agent%20DRL.pdf'
-  assert.equal(fileUrlToPath(zoteroLike), 'E:\\B_Task\\zotero_data\\storage\\PYHKVPCG\\Li 等 - 2023 - Multi-Agent DRL.pdf')
+  const localPath = join(tmpdir(), '测试 100%.pdf')
+  assert.equal(fileUrlToPath(pathToFileURL(localPath).href), localPath)
+  // Zotero 返回本机文件路径；用该平台对应的 URL 格式验证盘符与百分号解码。
+  const encodedName = 'Li%20%E7%AD%89%20100%25.pdf'
+  if (process.platform === 'win32') {
+    assert.equal(fileUrlToPath(`file:///E:/zotero/storage/${encodedName}`), 'E:\\zotero\\storage\\Li 等 100%.pdf')
+  } else {
+    assert.equal(fileUrlToPath(`file:///zotero/storage/${encodedName}`), '/zotero/storage/Li 等 100%.pdf')
+  }
   assert.throws(() => fileUrlToPath('https://example.com/a.pdf'), /不是本地文件 URL/)
 })
 
@@ -295,7 +297,7 @@ test('Z6 主附件：优先 links.attachment；跳过 -zh/-en/-dual 变体（别
 })
 
 test('Z7 /file 302 → Location → 磁盘路径；404 如实报 file-missing', async () => {
-  const target = 'E:\\B_Task\\zotero_data\\storage\\ZXIPR9CL\\Paper with space.pdf'
+  const target = join(tmpdir(), 'Zotero storage', '论文 100%.pdf')
   await withZotero(
     {
       '/api/users/0/items/ZXIPR9CL/file': (req, res) => {
