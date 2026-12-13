@@ -1,0 +1,27 @@
+AGENTS.md
+  s_f617c02268dff5::t_c2d4e634b435a6 8
+README.md
+  s_f617c02268dff5::t_f409142be0c1f2 54
+README_EN.md
+  s_f617c02268dff5::t_e82202d01a4a22 54
+package.json
+  s_f617c02268dff5::t_353babed3d1478 79
+test/preset.test.mjs
+  s_f617c02268dff5::t_96fce2b1c93324 46-48
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8-2612110018.113",
+  "base_commit_sha": "4f384be40a424500e69ef430a4937fbb4d5dd156",
+  "prompts": {},
+  "sessions": {
+    "s_f617c02268dff5": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "252c5f0a-e50f-4139-8a46-059efc381926",
+        "model": "unknown"
+      },
+      "human_author": "ggboysongyuhang <ggboysongyuhang@didiglobal.com>"
+    }
+  }
+}
