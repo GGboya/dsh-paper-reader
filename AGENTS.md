@@ -75,10 +75,13 @@ src/
   opencode.ts   纯函数：OpenCode Go 端点识别 + x-opencode-session 稳定会话 ID（0600 secret 派生，scope 明文不落盘；非 opencode.ai 端点零行为变化）
 cordis.patch.yml      bundle 声明插件本体 + 可选「论文伴读」agent preset（dsh-agent-preset；persona 完整提示词 + compaction）
 reader/index.html      阅读器页面（pdf.js，独立于 React 宿主，iframe 承载）；按篇记住阅读位置 `dpr.page.<专题>/<论文名>`
+                      专注阅读只收起工具行，不得隐藏翻译进度或取消入口。适宽与手动缩放共用 clampZoom（10%–300%）。
                       划词高亮：气泡 `#ask-hl-row` 四个色点 → `/api/highlights` 落 `<论文>.highlights.json`；色带 `.hlLayer/.hl-band` 跟着笔记的时机铺（notePaintPageDiv 开头调 hlPaintPageDiv）；
+                      笔记搜索只筛列表（正文、引文、类型和颜色），切换论文时重置。
                       笔记窗口把笔记与高亮合成一份列表；锚点带 `doc`（orig/zh/dual，归页节点的 `data-variant` 管），只画回自己那份文档——中文版里划的必须能画回中文版；铺之前 `dprAnchorRange` 核对引文，对不上不画；点列表条目时文档不在屏上先切视图（noteShowDoc）
                       （{p 恢复用顶端页, r 页内比例, d 展示用当前页（滚到底为末页）, n 总页数, u 最后阅读时间}；换文献时存、首帧画完后恢复；带页码的打开 = 引文跳转，以跳转为准）
 lib/client.js          浏览器半边：文献库树(sidebar.workspaces 接管) + PDF 页签 + 主面板 + 回收站面板（入口 = 侧栏头部按钮）+ 设置面板 StorageCard（存储目录）；
+                      文献库用 dprFilterPapers 按名称、路径、阅读状态筛选，临时展开命中路径，不写回 dpr.treeClosed。设置按文献库、阅读、翻译、转录与检索分组，切换时保留表单。
                       Zotero 导入窗口由侧栏和设置页共用；显示所用模式、导入进度和完整结果，导入成功即刷新文献树；
                       论文行可拖到别的专题（HTML5 拖拽，只带 `application/x-dpr-paper`；dragover 读不到数据 ⇒ 只认类型，drop 时 dprCanDropPaper 校验；专题不拖拽）
                       每篇论文的阅读进度复用 dpr.page（当前页/总页数，24px 紧凑行、行尾百分比，**无悬停弹窗**）；

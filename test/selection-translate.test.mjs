@@ -2405,6 +2405,7 @@ function loadSettingsPanel({ store }) {
   assert.ok(panel, '必须有 settings.section 注册（设置 → 论文伴读）')
   const card = findNode(panel.comp(), (n) => typeof n.type === 'function' && n.type.name === 'SyncScrollCard')
   assert.ok(card, '设置面板里必须有「同步滚动」这一项（卡片）')
+  reset() // 设置分组和卡片各有独立的 hook 槽
   let mounted = false
   const render = () => {
     begin()
@@ -2537,7 +2538,7 @@ test('G7 只涉及模式 B：模式 A/原文/译文下开关不可见、点不�
 
 test('G9 设置分区卸载不炸：每个 effect 的返回值必须是清理函数或 undefined（Promise 会让整壳被 abdicate）', () => {
   const P = loadSettingsPanel({ store: new Map() })
-  // SettingsPanel 本身没有 hooks：直接调用拿到所有卡片元素（h() 只创建元素，不执行卡片）
+  // 直接调用 SettingsPanel 拿到所有分组中的卡片元素（h() 只创建元素，不执行卡片）
   const tree = P.panel.comp({})
   const cards = []
   const collect = (node) => {

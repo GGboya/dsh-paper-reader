@@ -649,3 +649,21 @@ test('D1 两份 README 与两份 docs/features 都交代高亮：入口、四色
   assert.match(read('AGENTS.md'), /highlights\.ts/)
   assert.match(read('AGENTS.md'), /\.highlights\.json/)
 })
+
+test('笔记窗口按类型、颜色、正文与引文组合过滤，保留原排序和完整列表', () => {
+  const filter = vm.runInNewContext('(entries, query, type) => ' + fnBlock('function filterNoteEntries('), {
+    HL_COLORS: ['yellow','green','blue','pink'], isHighlight: n => !!n.color,
+  })
+  const entries = [
+    { body: '一条笔记', quote: 'Ａttention' },
+    { color: 'pink', body: '核心观点', quote: 'Attention' },
+    { color: 'blue', quote: 'Memory' },
+  ]
+  assert.deepEqual(filter(entries, 'attention 核心', 'highlight'), [entries[1]])
+  assert.deepEqual(filter(entries, 'attention', 'note'), [entries[0]])
+  assert.deepEqual(filter(entries, '', 'blue'), [entries[2]])
+  assert.deepEqual(filter(entries, 'memory', 'pink'), [])
+  assert.deepEqual(filter(entries, '', 'highlight'), entries.slice(1))
+  assert.equal(filter(entries, ' ', 'all'), entries)
+  assert.equal(entries.length, 3)
+})

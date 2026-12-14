@@ -15,30 +15,64 @@
 <script src="/paper-reader/vendor/katex.min.js"></script>
 <style>
   :root {
-    --bg: #f6f7f9; --panel: #ffffff; --border: #e2e5ea; --text: #24292f;
-    --text-2: #656d76; --accent: #0969da; --accent-soft: rgba(9,105,218,.12);
+    --bg: #eef1f5; --panel: #ffffff; --border: #dde3ec; --text: #1e293b;
+    --text-2: #59677c; --accent: #245fce; --accent-soft: #eaf1ff;
     --hl: rgba(255, 196, 0, .55);
   }
   * { box-sizing: border-box; }
   html, body { margin: 0; height: 100%; }
   body { font: 14px/1.6 -apple-system, "SF Pro", "PingFang SC", "Helvetica Neue", sans-serif; background: var(--bg); color: var(--text); display: flex; flex-direction: column; }
 
-  /* ---------- 顶栏 ----------
-     flex-wrap —— 窄列（rightbar 可拖到 ~300px）下按钮放不下时换行到第二行，
-     而不是向右溢出被 iframe 裁掉（v1.3.2 前的坑：＋/适宽 被挤出可视区，用户实测） */
-  #bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; row-gap: 6px; padding: 8px 12px; background: var(--panel); border-bottom: 1px solid var(--border); flex: none; }
-  #bar button { font: inherit; }
-  /* flex:none —— 列被拖窄时按钮不许被压缩（否则文字竖排、按钮变窄条） */
-  /* inline-flex + 固定高：图标/文字统一垂直居中，按钮高度不再随各家字体字形漂移 */
+  /* 文档信息与工具分行。小窗口以组为单位换行，缩放控件始终相邻。 */
+  #bar { position: relative; flex: none; background: var(--panel); border-bottom: 1px solid var(--border);
+    padding: 5px 10px 7px; font-size: 13px; }
+  #bar button { font: inherit; white-space: nowrap; }
+  .bar-info, .bar-tools, .tool-set, .bar-jobs { display: flex; align-items: center; gap: 3px; }
+  .bar-info { min-width: 0; }
+  .bar-info > .doc-icon { flex: none; color: var(--accent); margin: 0 4px; }
+  .bar-tools { margin-top: 4px; flex-wrap: wrap; justify-content: space-between; row-gap: 5px; }
+  .tool-set { flex: none; }
+  .tool-set:has(#view-menu-btn) { flex-wrap: wrap; max-width: 100%; }
+  .bar-jobs:has(#zh-prog:not([hidden])) { padding: 4px 2px; gap: 8px; }
+  #bar.focused .bar-tools { display: none; }
+  #bar.focused { padding-block: 4px; }
+  #bar.focused .bar-info > :is(#scope-chip,#theme-toggle,#cfg-open,#ver) { display:none; }
+  button:focus-visible, [role=button]:focus-visible, .bar-menu button:focus-visible {
+    outline: 2px solid var(--accent); outline-offset: 1px;
+  }
   .tbtn { flex: none; display: inline-flex; align-items: center; justify-content: center; gap: 5px; height: 28px; padding: 0 9px; border: 1px solid var(--border); border-radius: 6px; background: var(--panel); color: var(--text); cursor: pointer; }
   .tbtn:hover { background: var(--bg); }
   .tbtn.active { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
   .tbtn:disabled { opacity: .45; cursor: default; }
-  /* 顶栏收纳：分组分隔线 / 弹性空隙 / 被菜单替代的按钮隐藏（!important 盖过状态机的 style.display）/
-     弹出菜单本体（绝对定位于 #bar） */
-  #bar { position: relative; }
-  .bar-sep { flex: none; width: 1px; height: 16px; background: var(--border); }
-  .bar-spacer { flex: 1 1 auto; }
+  #bar .tbtn, #pager .tbtn, :is(#find-head,#note-head) .tbtn {
+    background: transparent; border: none; padding: 0 7px; color: var(--text-2); border-radius: 7px;
+  }
+  #bar .tbtn:has(svg:only-child), #pager .tbtn { padding: 0; min-width: 29px; }
+  #bar .tbtn:enabled:hover, #pager .tbtn:enabled:hover, :is(#find-head,#note-head) .tbtn:enabled:hover {
+    background: var(--bg); color: var(--text);
+  }
+  #bar .tbtn.active, #bar .tbtn[aria-pressed=true], #bar .tbtn[aria-expanded=true] { background: var(--accent-soft); color: var(--accent); }
+  #bar #view-menu-btn { background: var(--accent-soft); color: var(--accent); font-weight: 550; padding-inline: 10px; }
+  #bar #view-menu-btn:hover { box-shadow: inset 0 0 0 1px var(--accent); }
+  #bar #theme-toggle { font-family: Georgia,serif; font-weight: 600; font-size: 16px; }
+  #bar #scope-chip { font-size: 12px; }
+  #bar #eq-toggle { padding-inline: 6px; }
+  #bar #ver { margin-right: 5px; }
+  .zoom-set { background: color-mix(in srgb, var(--bg) 78%, var(--panel)); border-radius: 8px; gap: 0; }
+  .zoom-set #zoom-label { font-size: 12px; font-variant-numeric: tabular-nums; color: var(--text); font-weight: 550; line-height: 26px; }
+  #bar .zoom-set .tbtn:enabled:hover { background: var(--panel); box-shadow: 0 1px 4px #12274920; }
+  @media (max-width: 500px) {
+    #bar { padding-inline: 6px; font-size: 12px; }
+    #bar .tool-set { gap: 0; }
+    #bar .tbtn:has(svg:only-child) { min-width: 26px; }
+    #bar #view-menu-btn { padding-inline: 6px; }
+    #bar #eq-toggle { font-size: 0; gap: 0; }
+    #bar .doc-icon { display: none; }
+  }
+  @media (max-width: 410px) {
+    #bar .bar-tools .tool-set:last-child { margin-left:auto; }
+    #bar .bar-info { gap: 0; }
+  }
   .tucked { display: none !important; }
   .bar-menu { position: absolute; z-index: 60; min-width: 208px; padding: 4px;
     display: flex; flex-direction: column; background: var(--panel); border: 1px solid var(--border);
@@ -58,16 +92,16 @@
   #zoom-label { flex: none; min-width: 44px; text-align: center; color: var(--text-2); cursor: pointer; border-radius: 5px; }
   #zoom-label:hover { color: var(--text); background: var(--bg); }
   #zoom-label input { border-radius: 5px; }
-  #bar .spacer { flex: 1; }
+
   /* min-width:0 —— flex 项默认 min-width:auto 会拒绝收缩，空间不够时转而去挤按钮；
      让标题自己截断（已有 ellipsis），按钮才能保持原样 */
-  #status { flex: 0 1 auto; min-width: 0; color: var(--text-2); font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #status { flex: 1; min-width: 0; color: var(--text); font-size: 13px; font-weight: 550; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   /* 翻译进度条（只在生成中文版时出现）：细长条 + 阶段文字，宽度跟着 babeldoc 的 overall 走 */
-  #zh-prog { flex: 0 1 auto; min-width: 0; max-width: 46%; display: inline-flex; align-items: center; gap: 7px; }
+  #zh-prog { flex: 1; min-width: 0; display: inline-flex; align-items: center; gap: 7px; }
   #zh-prog[hidden] { display: none; }
   #zh-prog .track { position: relative; flex: 1 1 auto; min-width: 48px; height: 6px; border-radius: 3px; background: var(--border); overflow: hidden; }
   #zh-prog .fill { position: absolute; top: 0; bottom: 0; left: 0; width: 0; border-radius: 3px; background: var(--accent); transition: width .35s ease; }
-  #zh-prog .txt { flex: none; font-size: 12px; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #zh-prog .txt { flex: 0 1 auto; min-width: 0; font-size: 12px; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   @media (prefers-reduced-motion: reduce) { #zh-prog .fill { transition: none; } }
   /* PDF 文件路径：可点的只读文本（点击复制）。⚠️ 必须可收缩（flex:0 1 auto + min-width:0）——
      它是最长的内容项，窄列时先让位给按钮、自己截断（title 悬停始终有完整路径），
@@ -113,7 +147,7 @@
   #page-total { flex: none; color: var(--text-2); font-size: 12px; white-space: nowrap; }
   /* 插件版本号（host 注入；未被替换时隐藏——比如旧 host 配新页面的错位场景） */
   #ver { flex: none; font-size: 10.5px; color: var(--text-2); opacity: .65; user-select: none; }
-  .page { position: relative; background: #fff; box-shadow: 0 1px 4px rgba(0,0,0,.18); }
+  .page { position: relative; background: #fff; box-shadow: 0 0 0 1px #25354c0a, 0 2px 4px #25354c0d, 0 8px 20px #25354c10; }
   /* 懒渲染占位：只保留页面尺寸，真正滚到附近才铺 canvas/TextLayer */
   .page.lazy::after {
     content: '加载中…'; position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
@@ -269,6 +303,12 @@
     border-bottom: 1px solid var(--border); font-size: 12.5px; font-weight: 600; flex: none; }
   #note-head .spacer, #note-actions .spacer { flex: 1; }
   #note-headcount { font-weight: 400; color: var(--text-2); font-variant-numeric: tabular-nums; }
+  #note-filters:not([hidden]) { display: flex; gap: 6px; padding: 10px 10px 0; }
+  #note-window.editing #note-filters { display: none; }
+  #note-search, #note-type { background: var(--panel); color: var(--text); font: inherit; font-size: 12px;
+    padding: 5px 7px; border-radius: 7px; border: 1px solid var(--border); }
+  #note-search { flex: 1; min-width: 0; }
+  #note-search:focus, #note-type:focus-visible { outline: 2px solid var(--accent-soft); border-color: var(--accent); }
   #note-list { flex: 1; overflow: auto; padding: 6px 8px 10px; }
   .note-item { position: relative; width: 100%; margin: 6px 0; border: 1px solid var(--border); border-radius: 7px;
     background: var(--bg); color: var(--text); font-size: 12px; line-height: 1.5; }
@@ -336,7 +376,7 @@
   #ask-quote { font-size: 12px; color: var(--text-2); max-height: 64px; overflow: hidden; margin-bottom: 8px; border-left: 3px solid var(--accent-soft); padding-left: 8px; }
   #ask-input { width: 100%; box-sizing: border-box; border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; font: inherit; resize: none; }
   #ask-input:focus { border-color: var(--accent); outline: 2px solid var(--accent-soft); }
-  #ask-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
+  #ask-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 5px; margin-top: 8px; }
   #ask-send { background: var(--accent); color: #fff; border: none; border-radius: 6px; padding: 5px 14px; cursor: pointer; }
   #ask-send:disabled { opacity: .5; cursor: default; }
   #ask-cancel { background: none; border: none; color: var(--text-2); cursor: pointer; }
@@ -498,47 +538,79 @@
      无网络、无 await ⇒ 正常路径下这个状态在首帧前就被覆盖；JS 完全不跑时阅读器本来就是空白。 */
   html[data-dpr-pdf="pending"] #pdf-pages,
   html[data-dpr-pdf="pending"] #pdf-pages-zh { visibility: hidden; }
+  /* 浮层沿用主题变量，收窄阅读器时保留关闭与保存入口。 */
+  #find-window, #note-window, #ask-pop, #tr-pop, #theme-pop, .bar-menu {
+    max-width: calc(100vw - 16px); border-radius: 12px;
+    box-shadow: 0 2px 6px rgba(15,23,42,.08), 0 14px 36px rgba(15,23,42,.15);
+  }
+  .bar-menu { max-height: calc(100vh - 120px); overflow-y:auto; }
+  .bar-menu button { padding: 8px 11px; }
+  .bar-menu button.active { background: var(--accent-soft); }
+  #note-head, #find-head { padding: 8px 10px; background: color-mix(in srgb, var(--bg) 55%, var(--panel)); }
+  #note-empty { text-align: center; padding: 20px; }
+  #ask-pop { max-height: calc(100vh - 16px); overflow:auto; padding:12px; }
+  #ask-actions button { font-size: 12px; min-height: 28px; }
+  #ask-quote { border-color: var(--accent); line-height: 1.7; }
+  #ask-input, #note-body { background: var(--panel); color: var(--text); }
+  #page-input { background: var(--bg); border-color: transparent; border-radius: 12px; font-variant-numeric: tabular-nums; }
+  #page-input:focus { border-color: var(--accent); outline:none; }
+  #pager { gap: 3px; padding: 4px; box-shadow: 0 3px 15px rgba(22,35,55,.14); }
+  #pager .tbtn { border-radius: 50%; }
+  #page-total { padding: 0 5px 0 3px; font-variant-numeric: tabular-nums; }
+  @media (prefers-reduced-motion: no-preference) {
+    .tbtn, .bar-menu button { transition: background-color .12s, color .12s; }
+  }
 </style>
 </head>
 <body>
 
 <div id="bar">
-  <span id="status">论文伴读</span>
+  <div class="bar-info">
+  <svg class="doc-icon" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9zM14 3v6h6M8 13h8M8 17h5"/></svg>
+  <span id="status" role="button" tabindex="0">论文伴读</span>
+  <button id="scope-chip" class="tbtn" title="提问范围：本篇（点击切换 本篇/所在专题含子专题）">范围：本篇</button>
+  <button id="theme-toggle" class="tbtn" title="PDF 深色模式：跟随 dsh 主题（点击切换 关/跟随/强制深色）">A</button>
+  <button id="cfg-open" class="tbtn" title="翻译端点设置" data-icon="settings"></button>
+  <span id="ver" title="插件版本">__DPR_VERSION__</span>
+  <button id="focus-toggle" class="tbtn" data-icon="focus" title="专注阅读，收起工具栏" aria-label="专注阅读" aria-pressed="false"></button>
+  </div>
+  <div class="bar-jobs">
   <!-- 翻译进度条：只在 babeldoc 跑着时出现（宽度=overall，文字=阶段+百分比），
        窄列下先让位给按钮（flex:0 1 auto + min-width:0），别把控件挤出去 -->
   <span id="zh-prog" hidden role="button" tabindex="0" title="查看翻译进度与译文版本"><span class="track"><span class="fill"></span></span><span class="txt"></span></span>
   <button id="zh-cancel" class="tbtn" style="display:none" title="取消当前翻译，之后可换端点重试">取消</button>
   <!-- 路径不再占顶栏：藏于此（tucked），悬停状态文字可见完整路径、点击状态文字复制（见下方绑定） -->
   <button id="pdf-path" class="tucked" style="display:none" title="点击复制文件路径"></button>
-  <span class="bar-sep"></span>
+  </div>
+  <div class="bar-tools">
+  <div class="tool-set" role="group" aria-label="语言和转录">
   <!-- 语言视图收纳（17 控件 → 分组）：原文/中文/对照/分屏 四态 + 重译 → 「视图」下拉。
        原按钮 DOM 保留（.tucked 隐藏）——菜单项转发它们的 click，状态机零改动。
        「同步滚动」仍按原逻辑仅在分屏下出现（见其原注释）。 -->
-  <button id="view-menu-btn" class="tbtn" title="语言视图：原文 / 中文 / 对照 / 分屏 / 重新翻译">视图：原文 ▾</button>
-  <button id="transcribe-open" class="tbtn" style="display:none" title="按当前配置转录这篇 PDF（MinerU 关闭时用 pdf.js）">转录</button>
+  <button id="view-menu-btn" class="tbtn" aria-controls="view-menu" aria-expanded="false" title="语言视图：原文 / 中文 / 对照 / 分屏 / 重新翻译">视图：原文 ▾</button>
+  <button id="transcribe-open" class="tbtn" style="display:none" title="提问时会自动转录，也可以现在转录（MinerU 关闭时用 pdf.js）">转录</button>
   <button id="zh-toggle" class="tbtn tucked" title="切换中文译文（没有译文时可生成）" style="display:none" data-icon="translate"></button>
   <button id="dual-toggle" class="tbtn tucked" title="用 babeldoc 的中英对照 PDF（模式 A）" style="display:none" data-icon="columns">对照</button>
   <button id="split-toggle" class="tbtn tucked" title="原文与中文版并排同步滚动（模式 B）" style="display:none" data-icon="split">分屏</button>
   <button id="sync-toggle" class="tbtn" title="同步滚动 / Sync scroll：开（两列一起滚，点击关闭）" style="display:none" data-icon="sync"></button>
   <button id="zh-regen" class="tbtn tucked" title="新建翻译版本：保留当前译文，成功后自动切换" style="display:none" data-icon="regen"></button>
-  <span class="bar-sep"></span>
+  </div>
+  <div class="tool-set zoom-set" role="group" aria-label="缩放">
   <button id="zoom-out" class="tbtn" title="缩小" data-icon="minus"></button>
-  <span id="zoom-label" title="点击输入精确缩放百分比（40–300）">100%</span>
+  <span id="zoom-label" role="button" tabindex="0" title="点击输入精确缩放百分比（10–300）">100%</span>
   <button id="zoom-in" class="tbtn" title="放大" data-icon="plus"></button>
   <button id="zoom-fit" class="tbtn">适宽</button>
+  </div>
+  <div class="tool-set" role="group" aria-label="阅读工具">
   <button id="mode-toggle" class="tbtn" title="切换 滚动/翻页模式" style="display:none" data-icon="paged"></button>
-  <span class="bar-sep"></span>
   <!-- 在文中查找（Ctrl+F）：入口紧挨笔记，实际输入条是浮层，不占顶栏宽度 -->
   <button id="find-open" class="tbtn" title="在文中查找（Ctrl+F）" style="display:none" data-icon="search"></button>
   <!-- 笔记：点开是「笔记窗口」（列全部笔记 / 新建 / 编辑） -->
   <button id="note-open" class="tbtn" title="笔记与高亮" style="display:none" data-icon="note"></button>
   <button id="dl-btn" class="tbtn" title="下载 PDF" style="display:none" data-icon="download"></button>
-  <span class="bar-spacer"></span>
-  <button id="scope-chip" class="tbtn" title="提问范围：本篇（点击切换 本篇/所在专题含子专题）">范围：本篇</button>
-  <button id="theme-toggle" class="tbtn" title="PDF 深色模式：跟随 dsh 主题（点击切换 关/跟随/强制深色）">A</button>
-  <button id="eq-toggle" class="tbtn" title="公式引用（MinerU LaTeX）" data-icon="sigma">公式</button>
-  <button id="cfg-open" class="tbtn" title="翻译端点设置" data-icon="settings"></button>
-  <span id="ver" title="插件版本">__DPR_VERSION__</span>
+  <button id="eq-toggle" class="tbtn" title="公式引用（MinerU LaTeX）" data-icon="sigma" aria-label="公式引用">公式</button>
+  </div>
+  </div>
 </div>
 <!-- 顶栏收纳的弹出菜单（绝对定位于 #bar）：深色/公式/设置经用户反馈回归顶栏，只留「视图」一个下拉 -->
 <div id="view-menu" class="bar-menu" hidden>
@@ -613,6 +685,13 @@
       <span class="spacer"></span>
       <button id="note-new" class="tbtn mini" title="把当前选中的文字做成新笔记">＋</button>
       <button id="note-window-close" class="tbtn mini" title="关闭（Esc）">✕</button>
+    </div>
+    <div id="note-filters" hidden>
+      <input id="note-search" type="search" aria-label="搜索笔记、批注或引文" placeholder="搜索笔记、批注或引文">
+      <select id="note-type" aria-label="标注类型">
+        <option value="all">全部</option><option value="note">笔记</option><option value="highlight">高亮</option>
+        <option value="yellow">黄色</option><option value="green">绿色</option><option value="blue">蓝色</option><option value="pink">粉色</option>
+      </select>
     </div>
     <div id="note-list"></div>
     <div id="note-editor">
@@ -856,6 +935,8 @@ const $ = (id) => document.getElementById(id);
 /* 顶栏图标：统一的 24×24 描边图标集（stroke=currentColor，active/disabled 变色自动跟随按钮）。
    曾经混用 Unicode 字符（↻/⤓/▣/⚙/＋…）——各自渲染自不同字体，粗细、大小、基线互不一致。 */
 const ICONS = {
+  focus: '<path d="M4 9V5a1 1 0 0 1 1-1h4m6 0h4a1 1 0 0 1 1 1v4m0 6v4a1 1 0 0 1-1 1h-4m-6 0H5a1 1 0 0 1-1-1v-4"/>',
+  restore: '<path d="M4 9h5V4m6 0v5h5m0 6h-5v5m-6 0v-5H4"/>',
   translate: '<path d="m5 8 6 6"/><path d="m4 14 6-6 2-3"/><path d="M2 5h12"/><path d="M7 2h1"/><path d="m22 22-5-10-5 10"/><path d="M14 18h6"/>',
   regen: '<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>',
   download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/>',
@@ -1238,7 +1319,7 @@ async function openPaper(topic, name, opts = {}) {
   currentHasTranscript = Boolean(meta.hasTranscript);
   statusMeta = meta.hasTranscript
     ? `${name} · ${meta.pageCount ?? '?'} 页`
-    : `${name} · 未转录（提问时会自动转录）`;
+    : `${name} · 未转录`;
   $('status').textContent = statusMeta;
   // 文件路径：不再占顶栏一行——挂在 #status 的 title（悬停可见）+ 点击 #status 复制；
   // #pdf-path 按钮 tucked 隐藏，textContent 仍作为路径的唯一载体（复制逻辑读它）
@@ -2041,6 +2122,8 @@ function notesQs() {
   return '?topic=' + encodeURIComponent(current.topic) + '&name=' + encodeURIComponent(current.name);
 }
 async function loadNotes() {
+  $('note-search').value = '';
+  $('note-type').value = 'all';
   notes.list = [];
   notes.editing = null;
   notes.loading = true;
@@ -2356,19 +2439,36 @@ function noteFmtTime(iso) {
   const p = (v) => String(v).padStart(2, '0');
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
+// 过滤只影响列表，不改标注图层、锚点或持久化内容。
+function filterNoteEntries(entries, query, type) {
+  const words = query.trim().normalize('NFKC').toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length && type === 'all') return entries;
+  return entries.filter(entry => {
+    const highlighted = isHighlight(entry);
+    if (type === 'note' && highlighted) return false;
+    if (type === 'highlight' && !highlighted) return false;
+    if (HL_COLORS.includes(type) && entry.color !== type) return false;
+    const text = [entry.body, entry.quote].join(' ').normalize('NFKC').toLowerCase();
+    return words.every(word => text.includes(word));
+  });
+}
 function renderNoteList() {
   const list = $('note-list');
   const head = $('note-headcount');
   if (!list || !head) return;
   noteResetListDelete();
   // 笔记 + 高亮合成一份列表（按原文顺序）；高亮条目前有一个色点，正文位置显示被高亮的原文或批注
-  const sorted = noteEntries();
-  head.textContent = sorted.length ? `${sorted.length} 条` : '';
+  const all = noteEntries();
+  const query = $('note-search').value || '';
+  const type = $('note-type').value || 'all';
+  const sorted = filterNoteEntries(all, query, type);
+  $('note-filters').hidden = !all.length && !query && type === 'all';
+  head.textContent = sorted.length !== all.length ? `${sorted.length} / ${all.length}` : all.length ? `${all.length} 条` : '';
   list.textContent = '';
   if (!sorted.length) {
     const empty = document.createElement('div');
     empty.id = 'note-empty';
-    empty.textContent = notes.loading
+    empty.textContent = all.length ? '没有匹配的标注，请换个关键词或筛选类型。' : notes.loading
       ? '正在读取笔记…'
       : '还没有笔记或高亮。选中正文里的文字 → 点「笔记」写一条笔记，或点一个色点高亮；也可以点标题栏的 ＋ 新建。都保存在这篇文献旁边（<论文>.notes.json / <论文>.highlights.json），换浏览器也不会丢。';
     list.appendChild(empty);
@@ -2681,6 +2781,20 @@ document.addEventListener('keydown', (e) => {
   if (noteWinEl.classList.contains('editing')) noteSetEditing(false);
   else noteWinShow(false);
 });
+function applyNoteFilters() {
+  renderNoteList();
+  $('note-list').scrollTop = 0;
+}
+$('note-search').oninput = applyNoteFilters;
+$('note-type').onchange = applyNoteFilters;
+$('note-search').onkeydown = (e) => {
+  if (e.key !== 'Escape' || e.isComposing || (!e.target.value && $('note-type').value === 'all')) return;
+  e.preventDefault();
+  e.stopPropagation();
+  e.target.value = '';
+  $('note-type').value = 'all';
+  applyNoteFilters();
+};
 $('note-head').addEventListener('pointerdown', noteWinDrag);
 $('note-grip').addEventListener('pointerdown', (e) => noteWinResize(e, 'se'));
 $('note-grip-r').addEventListener('pointerdown', (e) => noteWinResize(e, 'e'));
@@ -4010,7 +4124,7 @@ async function fitScaleFor(doc) {
   if (paneWidth <= 0) return zoomScale
   try {
     const p = await doc.getPage(1)
-    return Math.min(4.5, Math.max(0.6, paneWidth / p.getViewport({ scale: 1 }).width))
+    return clampZoom(paneWidth / p.getViewport({ scale: 1 }).width)
   } catch {
     return zoomScale
   }
@@ -4513,7 +4627,13 @@ function observePages(container = $('pdf-pages')) {
   container.querySelectorAll('.page').forEach((d) => pageObserver.observe(d));
 }
 
-function setZoom(newScale) { if (!pdfDoc) return Promise.resolve(); zoomScale = Math.min(4.5, Math.max(0.6, newScale)); return rerender().catch(() => {}) }
+// 100% 对应 pdf.js scale 1.5。窄栏和双语同页常需小于 40%，三条适宽路径使用同一边界。
+function clampZoom(scale) { return Math.min(4.5, Math.max(0.15, scale)); }
+function setZoom(newScale) {
+  if (!pdfDoc) return Promise.resolve();
+  zoomScale = clampZoom(newScale);
+  return rerender().catch(() => {});
+}
 // 默认适宽：rightbar 窄列里 1.5 倍缩放会把页面撑出视口（中英对照双栏页宽≈2×，更明显）
 let fitMode = true;
 const fitBtn = $('zoom-fit');
@@ -4541,7 +4661,7 @@ function fitToWidth() {
 $('zoom-in').onclick = () => { exitFitMode(); setZoom(zoomScale + 0.25); };
 $('zoom-out').onclick = () => { exitFitMode(); setZoom(zoomScale - 0.25); };
 /* 点百分比直接输入缩放值（issue #22-6）：只有 ± 按钮不够精确。Enter 提交 / Esc 取消 / 失焦提交；
-   setZoom 自己会夹在 0.6–4.5（即标签口径的 40%–300%），越界输入不会出错。 */
+   setZoom 自己会夹在 0.15–4.5（即标签口径的 10%–300%），越界输入不会出错。 */
 $('zoom-label').addEventListener('click', () => {
   const label = $('zoom-label');
   if (label.querySelector('input')) return;
@@ -4549,7 +4669,7 @@ $('zoom-label').addEventListener('click', () => {
   inp.type = 'text';
   inp.inputMode = 'numeric';
   inp.value = Math.round(zoomScale / 1.5 * 100);
-  inp.title = '40–300，Enter 确认';
+  inp.title = '10–300，Enter 确认';
   inp.style.cssText = 'width: 50px; font: inherit; font-size: 12px; text-align: center; border: 1px solid var(--accent); border-radius: 5px; background: var(--panel); color: var(--text); padding: 1px 2px';
   label.textContent = '';
   label.appendChild(inp);
@@ -4673,7 +4793,7 @@ updateModeToggle();
 
 // 键盘翻页（仅 paged）：输入框聚焦/带修饰键时不抢；Space 在单页模式下无滚动量，拿来做下一页
 document.addEventListener('keydown', (e) => {
-  if (pageMode !== 'paged' || !pdfDoc) return;
+  if (pageMode !== 'paged' || !pdfDoc || e.defaultPrevented || e.target.closest?.('button,[role=button]')) return;
   const tag = (e.target.tagName || '').toUpperCase();
   if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.metaKey || e.ctrlKey || e.altKey) return;
   if (e.key === 'ArrowRight' || e.key === 'PageDown' || e.key === ' ') { e.preventDefault(); goPage(curPage + 1); }
@@ -5091,13 +5211,14 @@ $('eq-toggle').onclick = () => {
   $('eq-toggle').classList.toggle('active', open);
 };
 
-/* ================= 顶栏收纳：视图 / 更多 弹出菜单 =================
-   语言视图四态（译/对照/分屏）+ 重译收进「视图」下拉，深色/公式/设置收进「⋯」。
+/* ================= 顶栏收纳：视图弹出菜单 =================
+   语言视图与重译都在「视图」下拉中。
    原按钮 DOM 保留（.tucked 隐藏）：菜单项转发它们的 click，状态机
    （updateViewButtons / refreshZhState）零改动；菜单渲染只**读**原按钮态，
    不在菜单里维护第二份状态。 */
 function closeBarMenus() {
   $('view-menu').hidden = true;
+  $('view-menu-btn').setAttribute('aria-expanded', 'false');
 }
 function viewMenuLabel() {
   if (viewMode === 'split') return selectedVersion ? `分屏·${selectedVersion}` : '分屏';
@@ -5137,7 +5258,9 @@ function openBarMenu(menuId, btnId) {
   syncViewMenu();
   const menu = $(menuId), btn = $(btnId);
   menu.hidden = false;
+  btn.setAttribute('aria-expanded', 'true');
   const br = $('bar').getBoundingClientRect(), r = btn.getBoundingClientRect();
+  menu.style.maxHeight = Math.max(72, window.innerHeight - r.bottom - 14) + 'px';
   // 锚在**按钮正下方**而非 #bar 底部：窄窗口下顶栏 flex-wrap 换行会把 bar 撑到数百像素高，
   // 「bar 底部 + 6px」把菜单顶到视口外（实测 399px 宽 iframe → 菜单 y=960 > 视口 954，开了但看不见）
   menu.style.top = (r.bottom - br.top + 6) + 'px';
@@ -5162,7 +5285,35 @@ document.addEventListener('click', (e) => {
   if (e.target.closest('.bar-menu') || e.target.closest('#view-menu-btn')) return;
   closeBarMenus();
 });
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeBarMenus(); });
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && !$('view-menu').hidden) {
+    closeBarMenus();
+    $('view-menu-btn').focus();
+  }
+});
+$('view-menu-btn').onkeydown = (e) => {
+  if (e.key !== 'ArrowDown') return;
+  e.preventDefault();
+  openBarMenu('view-menu', 'view-menu-btn');
+  $('view-menu').querySelector('button:enabled')?.focus();
+};
+for (const id of ['status', 'zoom-label']) {
+  $(id).onkeydown = (e) => {
+    if (e.target !== $(id) || (e.key !== 'Enter' && e.key !== ' ')) return;
+    e.preventDefault();
+    e.stopPropagation();
+    $(id).click();
+  };
+}
+// 只控制阅读器自身工具行，保留任务进度、取消和恢复入口，不改宿主布局。
+$('focus-toggle').onclick = () => {
+  closeBarMenus();
+  const focused = $('bar').classList.toggle('focused');
+  const btn = $('focus-toggle');
+  btn.setAttribute('aria-pressed', String(focused));
+  btn.title = focused ? '展开阅读工具栏' : '专注阅读，收起工具栏';
+  btn.innerHTML = iconHtml(focused ? 'restore' : 'focus');
+};
 
 let lastMove = { x: -1, y: -1 };
 document.addEventListener('mousemove', (e) => {
@@ -6224,7 +6375,7 @@ async function openSplit() {
   if (w > 0 && pdfDoc) {
     try {
       const p1 = await pdfDoc.getPage(1);
-      zoomScale = Math.min(4.5, Math.max(0.6, w / p1.getViewport({ scale: 1 }).width));
+      zoomScale = clampZoom(w / p1.getViewport({ scale: 1 }).width);
     } catch { /* 文档在适宽前被替换：按现有 zoomScale 渲染 */ }
   }
   await renderSplit();

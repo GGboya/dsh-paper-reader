@@ -70,3 +70,21 @@ test('R5 搬迁跳过条目时明确提示保留源目录，不能误报全部�
   assert.equal(ctx.dprRelocationResult({ dir: 'x', migrated: true, skipped: [] }, t).text, 'copied x')
   assert.equal(ctx.dprRelocationResult({ dir: 'y', migrated: false }, t).text, 'switched y')
 })
+
+test('R6 文献库跨层搜索、阅读筛选与旧进度兼容，结果保持原顺序', () => {
+  const ctx = { window: { __ModuleLoader__: { load() {} } } }
+  vm.runInNewContext(CLIENT, ctx)
+  const papers = ['Ａttention', 'Transformer', 'Study', 'Other'].map(name => ({ topic: '模型/长文本', name }))
+  const positions = {
+    '模型/长文本/Ａttention': { legacy: true },
+    '模型/长文本/Transformer': { p: 3, n: 9 },
+    '模型/长文本/Study': { p: 4, n: 4 },
+  }
+  const filter = (query, state) => ctx.dprFilterPapers(papers, query, state, positions)
+  assert.equal(filter(' ', 'all'), papers)
+  assert.deepEqual(filter('attention  长文本', 'reading'), [papers[0]])
+  assert.deepEqual(filter('模型', 'reading'), papers.slice(0, 2))
+  assert.deepEqual(filter('', 'finished'), [papers[2]])
+  assert.deepEqual(filter('', 'unread'), [papers[3]])
+  assert.deepEqual(filter('模型 缺失', 'all'), [])
+})
