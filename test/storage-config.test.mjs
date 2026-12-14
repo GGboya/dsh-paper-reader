@@ -84,8 +84,6 @@ function snapshot(dir) {
   return out
 }
 const b64 = (s) => Buffer.from(s).toString('base64url')
-const skipSymlink = (t) => { if (isWin) t.skip('Windows 上建符号链接需要特权') }
-const skipRoot = (t) => { if (isWin || process.getuid?.() === 0) t.skip('需要 POSIX 且非 root') }
 
 // ═══════════════════════════════════════════════════════════════════════════
 // S. 纯函数
@@ -337,7 +335,7 @@ test('S11 复制失败原因对照表：常见 errno → 中文；未知 → 通
 })
 
 test('S12 符号链接原样复制、绝不跟随：链接指向的库外文件不会被搬走', async (t) => {
-  skipSymlink(t)
+  if (isWin) return t.skip('此处测试相对目录符号链接的复制，Windows 不能用绝对目录联接代替')
   const lib = newLibrary()
   const outside = tempDir('dpr-storage-outside-')
   writeFileSync(join(outside, 'secret.bin'), 'outside-data')
@@ -548,6 +546,47 @@ function makeTools(dataDir) {
   registerTools({ tools: { register: (t) => { tools[t.name] = t } } }, { dataDir })
   return tools
 }
+
+test('profile 与环境变量中有同名论文时，列出、读取、更新始终命中同一个库；覆盖可热切换', async (t) => {
+  const profile = newLibrary(), env = newLibrary(), override = newLibrary()
+  const previous = process.env.DSH_PAPER_READER_DATA
+  t.after(() => {
+    if (previous === undefined) delete process.env.DSH_PAPER_READER_DATA
+    else process.env.DSH_PAPER_READER_DATA = previous
+  })
+  process.env.DSH_PAPER_READER_DATA = env
+  const tools = makeTools(profile)
+  const paper = { topic: 'A/B', name: 'R' }
+  const exec = { agent: { id: S.sessionPrefixFor('A/B', 'R', null) + '-1' } }
+  const study = dir => join(dir, 'A', 'B', 'R', 'R.study.json')
+  assert.equal((await tools.list_papers.execute({}, exec)).dataDir, profile)
+  await tools.study_update.execute({ action: 'set_plan', steps: ['通读', '实验', '结论'] }, exec)
+  assert.ok(existsSync(study(profile)), '隐式会话定位应写到 profile 下的论文目录')
+  assert.equal(existsSync(study(env)), false, '同名的其他库必须不受影响')
+  assert.equal((await tools.study_progress.execute(paper, {})).hasRecord, true)
+  await S.writeStorageConfig(override)
+  assert.equal((await tools.study_progress.execute(paper, {})).hasRecord, false)
+  await S.clearStorageConfig()
+  assert.equal((await tools.study_progress.execute({}, exec)).hasRecord, true)
+})
+
+test('文献树与列表一致，父子专题同名 PDF 可以分别打开；仅提供篇名时仍报歧义', async () => {
+  const lib = newLibrary()
+  writeFileSync(join(lib, 'A', 'B', 'P.pdf'), 'nested-P')
+  const { call, close } = await boot(lib)
+  try {
+    const { body } = await call('/api/library')
+    assert.deepEqual(body.topics, ['A', 'T'])
+    assert.deepEqual(body.tree[0].papers, ['P', 'Q'])
+    assert.deepEqual(body.tree[0].children[0].papers, ['P', 'R'])
+    assert.deepEqual(body.papers.map(p => `${p.topic}/${p.name}`), ['A/P', 'A/B/P', 'A/Q', 'A/B/R'])
+    assert.equal(body.papers[1].legacy, true)
+    assert.equal(body.papers[1].pdfPath, join(lib, 'A', 'B', 'P.pdf'))
+    assert.equal((await call('/api/pdf?topic=A&name=P')).text, 'pdf-P')
+    assert.equal((await call('/api/pdf?topic=A%2FB&name=P')).text, 'nested-P')
+    await assert.rejects(makeTools(lib).study_progress.execute({ name: 'P' }, {}), /命中多篇/)
+  } finally { await close() }
+})
 
 test('T1 list_papers：存储目录可用时 storageError=null；设置页目录没接上时如实报原因，不谎称「文献库为空」', async () => {
   const lib = newLibrary()

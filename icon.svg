@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36" fill="none">
+  <defs>
+    <linearGradient id="dpr-pages" x1="8" y1="9" x2="28" y2="26" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#4FC6C1"/><stop offset="1" stop-color="#486AE3"/>
+    </linearGradient>
+  </defs>
+  <path d="M7 9.5c4 0 7 .5 10 2.6v15C14 25 11 24.5 7 24.5zm22 0c-4 0-7 .5-10 2.6v15c3-2.1 6-2.6 10-2.6z" fill="url(#dpr-pages)"/>
+  <path d="M22 8h4v10l-2-1.6-2 1.6z" fill="#F4AC43"/>
+</svg>

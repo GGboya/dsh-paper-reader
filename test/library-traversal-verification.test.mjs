@@ -23,7 +23,7 @@ import { homedir, tmpdir } from 'node:os'
 import { dirname, join, relative, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { pathToFileURL } from 'node:url'
-import { caseInsensitiveFs as caseInsensitiveFsOf } from './fs-probe.mjs'
+import { caseInsensitiveFs as caseInsensitiveFsOf, directoryLinkSync, fileLinkSkip } from './fs-probe.mjs'
 
 const ROOT = dirname(fileURLToPath(import.meta.url))
 const REPO = join(ROOT, '..')
@@ -429,7 +429,7 @@ test('V5 空白别名（trim 语义）：越界输入被拒；纯空白是「合
 
 test('V6 库内符号链接专题 → 库外：词法层放行、realpath 层拒绝（证明双层真的存在）', () => {
   const w = tmpParent()
-  symlinkSync(w.outside, join(w.data, 'evil'), 'dir')
+  directoryLinkSync(w.outside, join(w.data, 'evil'))
   // 关键前提：名字本身完全合法（词法黑名单不可能挡住它）
   assert.equal(L.validateEntryName('evil'), null, '符号链接的名字必须能通过词法校验（否则本用例无法检验第二层）')
   const before = snap(w.parent)
@@ -448,8 +448,8 @@ test('V7 符号链接专题的其它形状：多跳链 / 前缀同形兄弟目�
   // ① 多跳链：data/hopB → data/hopA → 库外
   {
     const w = tmpParent()
-    symlinkSync(w.outside, join(w.data, 'hopA'), 'dir')
-    symlinkSync(join(w.data, 'hopA'), join(w.data, 'hopB'), 'dir')
+    directoryLinkSync(w.outside, join(w.data, 'hopA'))
+    directoryLinkSync(join(w.data, 'hopA'), join(w.data, 'hopB'))
     const before = snap(w.parent)
     assert.throws(() => L.deleteTopic(w.data, 'hopB'), (e) => /路径越界/.test(e.message))
     assert.deepEqual(diff(before, snap(w.parent)), [])
@@ -461,7 +461,7 @@ test('V7 符号链接专题的其它形状：多跳链 / 前缀同形兄弟目�
     const dataX = join(w.parent, 'dataX')
     mkdirSync(dataX, { recursive: true })
     writeFileSync(join(dataX, 'keep.txt'), 'DATAX-KEEP')
-    symlinkSync(dataX, join(w.data, 'evilPrefix'), 'dir')
+    directoryLinkSync(dataX, join(w.data, 'evilPrefix'))
     const before = snap(w.parent)
     assert.throws(() => L.deleteTopic(w.data, 'evilPrefix'), (e) => /路径越界/.test(e.message), 'dataX 不是 data 的子路径，必须拒')
     assert.deepEqual(diff(before, snap(w.parent)), [])
@@ -471,7 +471,7 @@ test('V7 符号链接专题的其它形状：多跳链 / 前缀同形兄弟目�
   // ③ 悬空符号链接 → 可读的「专题不存在」，不崩
   {
     const w = tmpParent()
-    symlinkSync(join(w.parent, 'nowhere'), join(w.data, 'dangling'), 'dir')
+    directoryLinkSync(join(w.parent, 'nowhere'), join(w.data, 'dangling'))
     assert.throws(() => L.deleteTopic(w.data, 'dangling'), (e) => /不存在/.test(e.message))
     rmSync(w.parent, { recursive: true, force: true })
   }
@@ -482,7 +482,7 @@ test('V7 符号链接专题的其它形状：多跳链 / 前缀同形兄弟目�
     const w = tmpParent()
     mkdirSync(join(w.data, 'realTopic'), { recursive: true })
     writeFileSync(join(w.data, 'realTopic', 'R.pdf'), 'R-PDF')
-    symlinkSync(join(w.data, 'realTopic'), join(w.data, 'alias'), 'dir')
+    directoryLinkSync(join(w.data, 'realTopic'), join(w.data, 'alias'))
     assert.throws(() => L.deleteTopic(w.data, 'alias'), (e) => e.code === 'escape-rejected' && /路径越界|符号链接/.test(e.message), '库内符号链接专题也一律拒（我们的加严）')
     t.diagnostic(`库内 alias → realTopic：deleteTopic(alias) 被我们的加固层拒绝；realTopic 内容 = ${JSON.stringify(readdirSync(join(w.data, 'realTopic')))}`)
     assert.ok(existsSync(join(w.data, 'alias')), '链接本身必须还在（只拒绝、不销毁）')
@@ -491,9 +491,9 @@ test('V7 符号链接专题的其它形状：多跳链 / 前缀同形兄弟目�
   }
 })
 
-test('V8 符号链接文件 / 硬链接：只动链接本身，库外目标逐字节不变', (t) => {
+test('V8 符号链接文件 / 硬链接：只动链接本身，库外目标逐字节不变', async (t) => {
   // ① .pdf 与 .txt 都是指向库外文件的符号链接
-  {
+  await t.test('文件符号链接', { skip: fileLinkSkip() }, () => {
     const w = tmpParent()
     rmSync(join(w.data, 'T', 'P.pdf')); rmSync(join(w.data, 'T', 'P.txt'))
     symlinkSync(join(w.outside, 'Victim.pdf'), join(w.data, 'T', 'P.pdf'), 'file')
@@ -507,7 +507,7 @@ test('V8 符号链接文件 / 硬链接：只动链接本身，库外目标逐�
     assert.equal(readFileSync(join(w.outside, 'Victim.pdf'), 'utf8'), 'VICTIM-PDF')
     assert.deepEqual(readdirSync(join(w.data, 'T')).sort(), ['P.pdf', 'P.txt'], '拒绝时链接本身原封不动')
     rmSync(w.parent, { recursive: true, force: true })
-  }
+  })
   // ② 边车是「指向库外目录」的符号链接。
   //    rmSync 的行为随 **Node 版本**而异（实测）：Node 22 对「指向目录的符号链接」干净地只删
   //    链接本身；Node 24 起抛 ERR_FS_EISDIR —— 删除中止（失败方向安全）。两种结果都合法，
@@ -517,7 +517,7 @@ test('V8 符号链接文件 / 硬链接：只动链接本身，库外目标逐�
     mkdirSync(join(w.outside, 'odir'), { recursive: true })
     writeFileSync(join(w.outside, 'odir', 'x.txt'), 'ODIR-X')
     rmSync(join(w.data, 'T', 'P.txt'))
-    symlinkSync(join(w.outside, 'odir'), join(w.data, 'T', 'P.txt'), 'dir')
+    directoryLinkSync(join(w.outside, 'odir'), join(w.data, 'T', 'P.txt'))
     const before = snap(w.parent)
     const changed = () => diff(before, snap(w.parent)).filter((x) => x.startsWith('data/T/')).sort()
     let eisdir = false
@@ -602,7 +602,7 @@ test('V9 路由层：4 条 CRUD 对越界输入一律可读 4xx（非 500），�
       }
     }
     // 主题是库外符号链接：路由自己会放行到 primitive，由 realpath 层拒绝
-    symlinkSync(w.outside, join(w.data, 'evil'), 'dir')
+    directoryLinkSync(w.outside, join(w.data, 'evil'))
     before2 = () => snap(w.parent)
     for (const [route, body] of [
       ['delete-topic', { topic: 'evil' }],

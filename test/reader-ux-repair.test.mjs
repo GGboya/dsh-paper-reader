@@ -15,6 +15,7 @@
 // 破坏性用例一律在**临时库**里做（绝不动 ~/.dsh-paper-reader/data）。
 
 import { test } from 'node:test'
+import { directoryLinkSync, fileLinkSkip } from './fs-probe.mjs'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import {
@@ -225,7 +226,7 @@ test('T2b newTrashBundle：.trash 存在但不是目录 → ManageError(trash-mo
 })
 
 /* ── T3 符号链接 `.pdf` → 404 ────────────────────────────────────────────── */
-test('T3 文献 .pdf 本身是符号链接：delete / delete-plan 都 404（不是 500），库外内容无损', async () => {
+test('T3 文献 .pdf 本身是符号链接：delete / delete-plan 都 404（不是 500），库外内容无损', { skip: fileLinkSkip() }, async () => {
   const dir = join(DATA, 't3')
   mkdirSync(dir, { recursive: true })
   const secret = join(OUTSIDE, 'secret-repair.txt')
@@ -245,20 +246,29 @@ test('T3 文献 .pdf 本身是符号链接：delete / delete-plan 都 404（不�
 })
 
 /* ── T4 /api/transcribe 的 path 边界 ─────────────────────────────────────── */
-test('T4 transcribe：≥6 种恶意 path 全 4xx 带 code、库内外快照零变化；库内绝对路径仍可用', async () => {
+test('T4 transcribe：≥6 种恶意 path 全 4xx 带 code、库内外快照零变化；库内绝对路径仍可用', async (t) => {
   const dir = join(DATA, 't4')
   mkdirSync(dir, { recursive: true })
   writeFileSync(join(dir, 'Good.pdf'), PDF_TEXT())
   const evilTarget = join(OUTSIDE, 'evil.pdf')
   writeFileSync(evilTarget, PDF_TEXT())
-  symlinkSync(evilTarget, join(dir, 'LinkOut.pdf'), 'file') // 库内符号链接 → 库外
+  const linked = join(dir, 'LinkOut.pdf')
+  await t.test('转录拒绝库内指向库外的文件符号链接', { skip: fileLinkSkip() }, async () => {
+    symlinkSync(evilTarget, linked, 'file')
+    const before = { data: snap(DATA), out: snap(OUTSIDE) }
+    const r = await postJson('/api/transcribe', { path: linked, source: 'pdfjs' })
+    assert.ok(r.status >= 400 && r.status < 500, r.text)
+    assert.ok(['escape-rejected', 'not-found', 'bad-name'].includes(r.body.code))
+    assert.ok(!r.text.includes(DATA) && !r.text.includes(OUTSIDE))
+    assert.deepEqual(snap(DATA), before.data)
+    assert.deepEqual(snap(OUTSIDE), before.out)
+  })
   const b4 = { data: snap(DATA), out: snap(OUTSIDE) }
   const bad = [
     join(OUTSIDE, 'evil.pdf'),            // 库外绝对路径
     join(DATA, '..', 'evil.pdf'),         // 相对拼接逃逸
     '../../../etc/passwd',                // 相对穿越
     '/etc/passwd',                        // 绝对路径
-    join(dir, 'LinkOut.pdf'),             // 库内符号链接指向库外
     'bad\u0000.pdf',                      // 空字节
     '..%2f..%2fetc%2fpasswd',             // 编码形态（原样字符串）
   ]
@@ -280,7 +290,7 @@ test('T4 transcribe：≥6 种恶意 path 全 4xx 带 code、库内外快照零�
 /* ── T5 upload 的 topic 边界 ────────────────────────────────────────────── */
 test('T5 upload：≥6 种恶意 topic 全 4xx 带 code、快照零变化；符号链接专题被拒；合法上传仍可用', async () => {
   // 符号链接专题：指向库外
-  try { symlinkSync(OUTSIDE, join(DATA, 'link-topic'), 'dir') } catch { /* 已存在 */ }
+  directoryLinkSync(OUTSIDE, join(DATA, 'link-topic'))
   const before = snap(DATA)
   const beforeOut = snap(OUTSIDE)
   // ⚠️ `a/b` 不再是恶意输入（topic 升级为相对路径，逐段校验）；换成真正会逃逸的 `a/../b`
@@ -392,7 +402,7 @@ test('T9 不变式未回退：穿越输入全 4xx、`.pdf` 最后移、回收站
     assert.ok(['bad-name', 'escape-rejected'].includes(r.body.code))
   }
   const symTopic = join(DATA, 't9-link')
-  symlinkSync(OUTSIDE, symTopic, 'dir')
+  directoryLinkSync(OUTSIDE, symTopic)
   const symRes = await postJson('/api/library/paper/delete', { topic: 't9-link', name: 'x' })
   assert.equal(symRes.status, 400)
   assert.equal(symRes.body.code, 'escape-rejected')

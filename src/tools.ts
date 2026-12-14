@@ -47,16 +47,11 @@ interface LocateArgs {
 
 const locateParams = {
   path: { type: 'string', description: 'PDF 绝对路径。与 topic+name 二选一。' },
-  topic: { type: 'string', description: '专题名（文献库一级目录）。' },
+  topic: { type: 'string', description: '专题路径（如 A 或 A/B）。同名论文优先匹配该专题本身。' },
   name: { type: 'string', description: '文献名（不带 .pdf 后缀）。省略时自动使用当前会话绑定的论文（伴读会话），只有查询别的论文才需要显式指定。' },
 } as const
 
-/** 生效的文献库根目录：每次现算（设置页改了存储目录立刻生效，不用重启）。 */
-function libraryDir(): string {
-  return resolveLibraryDir().dir
-}
-
-function locate(args: LocateArgs, exec?: { agent?: { id?: string } }): PaperRef {
+function locateIn(dataDir: string, args: LocateArgs, exec?: { agent?: { id?: string } }): PaperRef {
   const refArgs: { path?: string; topic?: string; name?: string } = {}
   if (args.path) refArgs.path = args.path
   if (args.topic) refArgs.topic = args.topic
@@ -66,9 +61,9 @@ function locate(args: LocateArgs, exec?: { agent?: { id?: string } }): PaperRef 
   // 直接在输入框提问（不经选中即问）时靠它定位。
   if (!refArgs.path && !refArgs.name) {
     const paper = paperFromSessionId(exec?.agent?.id)
-    if (paper) return resolvePaper(libraryDir(), { topic: paper.topic, name: paper.name })
+    if (paper) return resolvePaper(dataDir, paper)
   }
-  return resolvePaper(libraryDir(), refArgs)
+  return resolvePaper(dataDir, refArgs)
 }
 
 /**
@@ -119,8 +114,11 @@ function producerLabel(producer: string): string {
 
 export function registerTools(ctx: Context, config: PluginConfig) {
   const shortlistSize = resolveShortlistSize(config.typesafe)
+  // 跟列表和 HTTP 路由共用同一套位置优先级；每次执行重新解析，不能缓存注册时的目录。
+  const location = () => resolveLibraryDir(config.dataDir)
+  const locate = (args: LocateArgs, exec: { agent?: { id?: string } }) => locateIn(location().dir, args, exec)
   // 基准目录（profile / 环境变量 / 默认）不存在就建——与改造前「注册时 mkdir」一致（headless profile 没有路由，只靠这里）
-  ensureLibraryDir(resolveLibraryDir(config.dataDir))
+  ensureLibraryDir(location())
 
   ctx.tools.register(defineTool({
     name: 'list_papers',
@@ -166,7 +164,7 @@ export function registerTools(ctx: Context, config: PluginConfig) {
       ],
     },
     execute: async (args, exec) => {
-      const loc = resolveLibraryDir(config.dataDir)
+      const loc = location()
       const avail = ensureLibraryDir(loc)
       if (!avail.ok) return { dataDir: loc.dir, storageError: avail.error, topics: [], papers: [] }
       return {

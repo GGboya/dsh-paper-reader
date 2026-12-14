@@ -16,6 +16,7 @@
 // 只 import dist/*.js（跑前 `npm run build`）；破坏性实验一律 mkdtemp 临时库，绝不碰真实文献库。
 
 import { test } from 'node:test'
+import { directoryLinkSync, fileLinkSkip } from './fs-probe.mjs'
 import assert from 'node:assert/strict'
 import vm from 'node:vm'
 import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
@@ -1101,7 +1102,7 @@ test('C21 【R2-3 靶子】clearTopic 失败后 best-effort 清掉**空**的 .tr
   assert.equal(readFileSync(join(d2, '.trash', 'keepme', 'payload.pdf'), 'utf8'), 'recoverable', '非空回收站一个字都不许动')
 })
 
-test('C22 【CLI 退出码】0=全迁完 / 2=部分完成 / 1=硬失败 / 64=用法错误（--help 写明）', async () => {
+test('C22 【CLI 退出码】0=全迁完 / 2=部分完成 / 1=硬失败 / 64=用法错误（--help 写明）', async (t) => {
   const { spawnSync } = await import('node:child_process')
   const cli = (args, env = {}) => spawnSync(process.execPath, [join(REPO, 'dist', 'migrate.js'), ...args], {
     encoding: 'utf8', env: { ...process.env, ...env },
@@ -1122,14 +1123,16 @@ test('C22 【CLI 退出码】0=全迁完 / 2=部分完成 / 1=硬失败 / 64=用
   assert.match(r2.stdout, /退出码 2/)
   assert.equal(existsSync(join(part.data, MG.DONE_MARKER)), false)
   // ③ 硬失败（悬空符号链接源：阶段 1 如实失败）⇒ 1
-  const hard = newLib()
-  putFlatPaper(hard.data, 'T', 'P', [])
-  symlinkSync(join(hard.data, 'no-such-target'), join(hard.data, 'T', 'P.txt'), 'file')
-  const r1 = cli(['--data-dir', hard.data, '--home', hard.home, '--apply', '--yes'])
-  assert.equal(r1.status, 1, `硬失败必须 exit 1：${r1.stdout}${r1.stderr}`)
-  assert.match(r1.stderr, /退出码 1/)
-  assert.equal(existsSync(join(hard.data, MG.DONE_MARKER)), false)
-  assert.equal(existsSync(join(hard.data, 'T', 'P.pdf')), true, '硬失败后源文件仍在（数据零丢失）')
+  await t.test('文件符号链接悬空时退出码为 1', { skip: fileLinkSkip() }, () => {
+    const hard = newLib()
+    putFlatPaper(hard.data, 'T', 'P', [])
+    symlinkSync(join(hard.data, 'no-such-target'), join(hard.data, 'T', 'P.txt'), 'file')
+    const r1 = cli(['--data-dir', hard.data, '--home', hard.home, '--apply', '--yes'])
+    assert.equal(r1.status, 1, `硬失败必须 exit 1：${r1.stdout}${r1.stderr}`)
+    assert.match(r1.stderr, /退出码 1/)
+    assert.equal(existsSync(join(hard.data, MG.DONE_MARKER)), false)
+    assert.equal(existsSync(join(hard.data, 'T', 'P.pdf')), true, '硬失败后源文件仍在（数据零丢失）')
+  })
   // ④ 用法错误（缺 --yes）⇒ 64；--help ⇒ 0 且写明四个码
   const usage = cli(['--data-dir', ok.data, '--apply'])
   assert.equal(usage.status, 64, `缺 --yes 必须 exit 64：${usage.stdout}${usage.stderr}`)
@@ -1164,7 +1167,7 @@ test('C23 【入口判定】CLI 入口判定必须对空格路径/符号链接�
   const link = `${real}-link`
   try {
     cpSync(join(REPO, 'dist'), join(real, 'dist'), { recursive: true })
-    symlinkSync(real, link, 'dir')
+    directoryLinkSync(real, link)
     const rl = spawnSync(process.execPath, [join(link, 'dist', 'migrate.js'), '--help'], { encoding: 'utf8' })
     assert.equal(rl.status, 0, `符号链接路径下 CLI 必须正常跑：${rl.stdout}${rl.stderr}`)
     assert.match(rl.stdout, /退出码/,
@@ -1218,7 +1221,7 @@ test('D7 【F4 靶子】路由层支持多段 to（移动到另一父）；.. / 
   } finally { srv.close() }
 })
 
-test('C10 【F-A 靶子】符号链接源也要走占位判定（等长/不等长都判冲突）：绝不把论文夹里的常规文件换成链接', () => {
+test('C10 【F-A 靶子】符号链接源也要走占位判定（等长/不等长都判冲突）：绝不把论文夹里的常规文件换成链接', { skip: fileLinkSkip() }, () => {
   const outside = mkdtempSync(join(tmpdir(), 'dpr-t9-out-'))
   try {
     const KEEP = 'REGULAR-FILE-IN-PAPER-FOLDER（不可恢复）'

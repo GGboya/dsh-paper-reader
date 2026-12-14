@@ -11,6 +11,7 @@
 // 只 import dist/*.js（Node 22 不能直接跑 TS）。跑前先 `npm run build`。
 
 import { test } from 'node:test'
+import { directoryLinkSync, fileLinkSkip } from './fs-probe.mjs'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import {
@@ -571,21 +572,23 @@ test('C6 路径穿越防护：≥6 种恶意输入一律拒绝且盘上无变化
   assert.ok(!existsSync(join(tmpdir(), 'evil')))
 })
 
-test('C7 符号链接：只移动链接本身，链接目标（库外）内容不变', async () => {
+test('C7 符号链接：只移动链接本身，链接目标（库外）内容不变', async (t) => {
   const outside = mkdtempSync(join(tmpdir(), 'dpr-outside-'))
   const secret = join(outside, 'secret.txt')
   writeFileSync(secret, 'precious')
   try {
-    writeFileSync(join(DATA, 'demo', 'link.pdf'), buildPdf([[[12, 'link paper body text']]]))
-    symlinkSync(secret, join(DATA, 'demo', 'link.txt'), 'file')
-    const r = await postJson('/api/library/paper/delete', { topic: 'demo', name: 'link' })
-    assert.equal(r.status, 200)
-    assert.ok(r.body.moved.includes('link.txt'), '链接本身应被移入回收站')
-    assert.equal(readFileSync(secret, 'utf8'), 'precious', '库外目标必须原封不动')
-    assert.ok(!existsSync(join(DATA, 'demo', 'link.txt')))
+    await t.test('回收文件链接', { skip: fileLinkSkip() }, async () => {
+      writeFileSync(join(DATA, 'demo', 'link.pdf'), buildPdf([[[12, 'link paper body text']]]))
+      symlinkSync(secret, join(DATA, 'demo', 'link.txt'), 'file')
+      const r = await postJson('/api/library/paper/delete', { topic: 'demo', name: 'link' })
+      assert.equal(r.status, 200)
+      assert.ok(r.body.moved.includes('link.txt'), '链接本身应被移入回收站')
+      assert.equal(readFileSync(secret, 'utf8'), 'precious', '库外目标必须原封不动')
+      assert.ok(!existsSync(join(DATA, 'demo', 'link.txt')))
+    })
     // 专题目录本身是符号链接 → 一律拒绝
     const linkTopic = join(DATA, 'evil-topic')
-    symlinkSync(outside, linkTopic, 'dir')
+    directoryLinkSync(outside, linkTopic)
     const bad = await postJson('/api/library/paper/delete', { topic: 'evil-topic', name: 'secret' })
     assert.equal(bad.status, 400)
     assert.equal(bad.body.code, 'escape-rejected')

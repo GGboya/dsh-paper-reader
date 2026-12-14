@@ -7,13 +7,43 @@
 //     契约是 500 trash-move-failed；Windows EPERM → 契约是 409 file-busy 的占用语义）。
 // 所以这里全都实测一次，结果按目录缓存。
 
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 const caseCache = new Map()
 let chmodCache
 let renameErrnoCache
+
+// 仅 Windows 的权限不足可降级。目录联接同样是实际的 reparse point，
+// 走生产代码相同的 lstat/realpath 分支。相对链接和文件链接不可替换。
+export function directoryLinkSync(target, link) {
+  try {
+    symlinkSync(target, link, 'dir')
+  } catch (e) {
+    if (process.platform !== 'win32' || e.code !== 'EPERM') throw e
+    symlinkSync(target, link, 'junction')
+  }
+  if (!lstatSync(link).isSymbolicLink()) throw new Error('目录链接夹具未生效')
+}
+
+let fileLinkSupport
+export function fileLinkSkip() {
+  if (fileLinkSupport !== undefined) return fileLinkSupport
+  const dir = mkdtempSync(join(tmpdir(), 'dpr-linkprobe-'))
+  try {
+    const file = join(dir, 'source')
+    writeFileSync(file, 'probe')
+    symlinkSync(file, join(dir, 'link'), 'file')
+    fileLinkSupport = false
+  } catch (e) {
+    if (process.platform !== 'win32' || e.code !== 'EPERM' || e.syscall !== 'symlink') throw e
+    fileLinkSupport = 'Windows 当前用户不能创建文件符号链接（EPERM）'
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+  return fileLinkSupport
+}
 
 /**
  * 实测 `dir`（默认 `tmpdir()`）所在的文件系统是否**大小写不敏感**。

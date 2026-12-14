@@ -13,11 +13,9 @@ import {
   existingEntryName,
   flatArtifactNames,
   isPaperDir,
+  librarySnapshot,
   listPapers,
-  listTopicTree,
-  listTopics,
   paperDirAncestor,
-  paperPdfPath,
   paperRefFor,
   resolvePaper,
   resolveUploadTopic,
@@ -169,7 +167,7 @@ type WebServer = { register: (spec: RouteSpec) => () => void }
 
 /** 选中即问注入 dsh 会话用的最小服务视图（官方 SessionController 的 create/prompt/follow）。 */
 interface SessionControllerLike {
-  create(request: { sessionId?: string; cwd?: string; workspaceId?: string }): Promise<unknown>
+  create(request: { sessionId?: string; cwd?: string; workspaceId?: string }): Promise<{ sessionId?: string }>
   prompt(
     request: {
       sessionId: string
@@ -344,9 +342,8 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
 
   /** 列表视图：过滤归档集；空白会话（从未提问）只保留最新一个——更早的空会话是被遗弃的
    *  「新建对话」，顺手真归档（官方语义：日志保留、所有列表隐藏），不只是从树上消失。 */
-  const listPaperSessions = async (ref: { topic: string; name: string }) => {
+  const visibleSessions = (sorted: Awaited<ReturnType<typeof scanPaperSessions>>) => {
     const archived = new Set(workspaceRegistry?.archivedSessionIds ?? [])
-    const sorted = await scanPaperSessions(ref)
     const visible = sorted.filter((s) => !archived.has(s.sessionId))
     const newestBlank = [...visible].reverse().find((s) => s.blank)
     // 非最新的空白会话 = 被遗弃的草稿：后台归档（幂等；最新空白是活跃草稿，留给复用/显式归档）
@@ -358,12 +355,7 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
     return visible.filter((s) => !s.blank || s === newestBlank)
   }
 
-  /** n → 实际 sessionId：旧格式存在时优先（历史不丢），否则新格式。全量扫描（含归档）。 */
-  const sessionIdFor = async (ref: { topic: string; name: string }, n: number) => {
-    const sessions = await scanPaperSessions(ref)
-    const hit = sessions.find((s) => s.n === n)
-    return hit?.sessionId ?? `${sessionPrefixFor(ref)}-${n}`
-  }
+  const listPaperSessions = async (ref: { topic: string; name: string }) => visibleSessions(await scanPaperSessions(ref))
 
   /** 论文目录 → dsh 工作区（幂等，进程内缓存）。会话挂到工作区后原生 composer 才可用。 */
   const workspaceCache = new Map<string, string>()
@@ -388,18 +380,36 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
     }
   }
 
-  /** 创建/复用会话：论文伴读 preset 只注册到 dsh；论文入口不默认套用，避免替用户改变 agent。
+  /** 创建新会话：论文伴读 preset 只注册到 dsh；论文入口不默认套用，避免替用户改变 agent。
    * 原生 composer 不经过 /api/ask，当前论文身份只能由工作区表达（issue #21）：
    * 新布局挂到 <专题>/<论文>/，同专题多篇不再让模型猜；旧平铺库只能继续挂专题目录。 */
   const createPaperSession = async (sessionId: string, ref: PaperRef) => {
     const dir = dirname(ref.pdfPath)
     const workspaceId = await ensureWorkspaceDir(dir)
-    if (workspaceId) {
-      try {
-        return await sessionController.create({ sessionId, workspaceId })
-      } catch { /* 工作区挂载失败则回退 cwd */ }
+    const created = await sessionController.create(workspaceId ? { sessionId, workspaceId } : { sessionId, cwd: dir })
+    if (created?.sessionId && created.sessionId !== sessionId) {
+      throw new ManageError('session-conflict', 409, '伴读会话已变化，请刷新文献库再试')
     }
-    return sessionController.create({ sessionId, cwd: dir })
+  }
+
+  // DSH 0.3 的 create 不等于「打开」：对有历史的会话再调会另建一个随机 id，
+  // 对空会话还可能重置已选的预设。用同一次快照选择可见会话、分配新序号。
+  const selectPaperSession = async (ref: PaperRef, requested?: number, mode: 'resume' | 'new' | 'fresh' = 'resume') => {
+    const prefix = sessionPrefixFor(ref)
+    const all = await scanPaperSessions(ref)
+    if (prefix !== sessionPrefixFor(ref)) throw new ManageError('session-conflict', 409, '存储目录已切换，请重新打开论文')
+    const visible = visibleSessions(all)
+    const latest = visible.at(-1)
+    const target = mode === 'resume' ? (requested ? visible.find(s => s.n === requested) : latest)
+      : mode === 'new' && latest?.blank && !latest.running ? latest : undefined
+    if (target) return { n: target.n, sessionId: target.sessionId, reused: true }
+    if (mode === 'resume' && requested && all.length) {
+      throw new ManageError('session-conflict', 409, '指定会话已不可用，请重新选择伴读会话')
+    }
+    const n = (all.at(-1)?.n ?? 0) + 1
+    const sessionId = `${prefix}-${n}`
+    await createPaperSession(sessionId, ref)
+    return { n, sessionId }
   }
 
   /* ── 破坏性操作（删除/重命名）的共用出口 ──────────────────────────────────
@@ -667,9 +677,8 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
       const storage = avail.ok
         ? { dir: loc.dir, source: loc.source, available: true }
         : { dir: loc.dir, source: loc.source, available: false, error: avail.error }
-      const papers = listPapers(loc.dir).map((p) => ({ ...p, pdfPath: paperPdfPath(loc.dir, p.topic, p.name) }))
-      // topics 保持「一级子目录」语义（既有调用方/测试），新增 tree = 完整嵌套树（子专题 UI 用）
-      json(res, 200, { dataDir: loc.dir, topics: listTopics(loc.dir), papers, tree: listTopicTree(loc.dir), storage })
+      const snapshot = avail.ok ? librarySnapshot(loc.dir) : { topics: [], papers: [], tree: [] }
+      json(res, 200, { dataDir: loc.dir, ...snapshot, storage })
       return
     }
 
@@ -1629,17 +1638,7 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
     if (sub === '/api/sessions/new' && req.method === 'POST') {
       const body = (await readBody(req)) as { topic?: string; name?: string }
       const ref = resolvePaper(libDir(), body)
-      const visible = await listPaperSessions(ref)
-      const newest = visible[visible.length - 1]
-      if (newest && newest.blank && !newest.running) {
-        json(res, 200, { ok: true, n: newest.n, sessionId: newest.sessionId, reused: true })
-        return
-      }
-      const all = await scanPaperSessions(ref)
-      const n = all.length ? all[all.length - 1]!.n + 1 : 1
-      const sessionId = `${sessionPrefixFor(ref)}-${n}`
-      await createPaperSession(sessionId, ref)
-      json(res, 200, { ok: true, n, sessionId })
+      json(res, 200, { ok: true, ...await selectPaperSession(ref, undefined, 'new') })
       return
     }
 
@@ -1679,7 +1678,7 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
         hasTranscript: t !== null,
         chars: t?.text.length ?? 0,
         hasPageIndex: (t?.pages?.length ?? 0) > 0,
-        pageCount: t?.pages?.length ?? null,
+        pageCount: t?.pageCount || null,
       })
       return
     }
@@ -2255,14 +2254,8 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
     // 实时会话流（SSE）：桥接官方 sessionController.follow —— 阅读器右侧就是真正的 dsh 会话
     if (sub === '/api/session/follow' && req.method === 'GET') {
       const ref = locate(url)
-      const sessions = await listPaperSessions(ref)
       const nParam = +(url.searchParams.get('n') ?? 0) || 0
-      // 未指定时进最新会话；全新文献进会话1
-      const n = nParam > 0 ? nParam : sessions.length ? sessions[sessions.length - 1]!.n : 1
-      const sessionId = await sessionIdFor(ref, n)
-      try {
-        await createPaperSession(sessionId, ref)
-      } catch { /* 已存在则复用；失败由 follow 报错 */ }
+      const { n, sessionId } = await selectPaperSession(ref, nParam)
       res.writeHead(200, {
         'content-type': 'text/event-stream; charset=utf-8',
         'cache-control': 'no-cache',
@@ -2271,7 +2264,7 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
       res.write(': connected\n\n')
       res.write(`event: meta\ndata: ${JSON.stringify({ n, sessionId })}\n\n`)
       const ac = new AbortController()
-      req.on('close', () => ac.abort())
+      res.on('close', () => ac.abort())
       try {
         const frames = sessionController.follow(
           { address: { kind: 'session', sessionId }, maxMessages: 200, assistantStream: true },
@@ -2311,18 +2304,6 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
         return
       }
       const ref = resolvePaper(libDir(), body)
-      const existing = await listPaperSessions(ref)
-      let n: number
-      if (body.fresh) {
-        // 全量扫描分配（含归档/空白），避免与磁盘上已有会话目录撞号
-        const all = await scanPaperSessions(ref)
-        n = all.length ? all[all.length - 1]!.n + 1 : 1
-      } else if (body.n && body.n > 0) n = body.n
-      else n = existing.length ? existing[existing.length - 1]!.n : 1
-      const sessionId = await sessionIdFor(ref, n)
-      try {
-        await createPaperSession(sessionId, ref)
-      } catch { /* 已存在则复用 */ }
       // ── 范围（方案 §B3.1）：缺省/无效一律按「当前论文」；给了非法结构则显式 400 ──
       let scope: AskScope | null = null
       if (body.scope !== undefined && body.scope !== null) {
@@ -2392,6 +2373,7 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
       }
       lines.push(`用户的问题：${body.question}`)
       const prompt = lines.join('\n')
+      const { n, sessionId } = await selectPaperSession(ref, body.n, body.fresh ? 'fresh' : 'resume')
       await sc.prompt({
         sessionId,
         content: [{ type: 'text', text: prompt }],

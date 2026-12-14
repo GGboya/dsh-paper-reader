@@ -51,6 +51,7 @@ export type ManageCode =
   | 'confirm-mismatch'
   | 'topic-not-empty'
   | 'session-running'
+  | 'session-conflict'
   | 'translation-busy'
   | 'trash-move-failed'
   | 'rename-partial'

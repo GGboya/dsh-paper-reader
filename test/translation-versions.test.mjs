@@ -1,7 +1,8 @@
 // test/translation-versions.test.mjs — 译文版本：不可变历史 + 当前指针 + 文献管理联动。
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, writeFileSync, existsSync, readFileSync, lstatSync, symlinkSync, readdirSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, writeFileSync, existsSync, readFileSync, lstatSync, readdirSync } from 'node:fs'
+import { directoryLinkSync } from './fs-probe.mjs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import {
@@ -141,11 +142,11 @@ test('V7 新布局：改名/移动不需要重写清单，版本仍按 activeId 
   assert.equal(readFileSync(translationVariantPath(moved, 'zh'), 'utf8'), '%PDF-model-a')
 })
 
-test('V8 版本目录是符号链接时回退读取并拒绝发布，不跟随到库外', { skip: process.platform === 'win32' }, async () => {
+test('V8 版本目录是符号链接时回退读取并拒绝发布，不跟随到库外', async () => {
   const { data, ref } = env()
   put(canonical(ref, 'zh'))
   const outside = mkdtempSync(join(tmpdir(), 'dpr-outside-'))
-  symlinkSync(outside, translationStoreDir(ref), 'dir')
+  directoryLinkSync(outside, translationStoreDir(ref))
   assert.match(listTranslationVersions(ref).warning, /异常/)
   await assert.rejects(publish(ref), /拒绝|异常|损坏/)
   assert.deepEqual(readdirSync(outside), [])

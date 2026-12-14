@@ -68,8 +68,7 @@ function buildPdf(pages) {
   out += `trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${x}\n%%EOF\n`
   return Buffer.from(out, 'latin1')
 }
-// 每行带字母上的唯一标记：pdfjs 路径的页眉页脚启发式会剔除「归一化后同形」的边缘行，
-// 只靠编号区分的行会被整页误剔（见 test/mineru-offline.test.mjs 的同名注释）。
+// 字母标记让样本各行可区分；编号表格的页眉页脚回归见 mineru-offline.test.mjs。
 const lineTag = (i) => Array.from({ length: 4 + (i % 4) }, (_, k) => String.fromCharCode(97 + ((i * 7 + k) % 26))).join('')
 const lines = (prefix, count) => Array.from({ length: count }, (_, i) => [12, `${prefix} sentence ${lineTag(i)} with enough extractable text to exceed the one thousand character threshold reliably.`])
 
