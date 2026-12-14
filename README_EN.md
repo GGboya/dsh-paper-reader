@@ -1,18 +1,18 @@
 <h1 align="center"><img src="icon.svg" width="46" height="46" align="absmiddle" alt=""> dsh Paper Reader</h1>
 
 <p align="center">
-  Read and discuss papers in <a href="https://github.com/deepseek-ai/deepseek-harness">DeepSeek Harness</a>.<br>
-  <strong>Click the book icon to check a claim in the original PDF or its Chinese translation.</strong>
+  Organize papers by topic and ask questions as you read in <a href="https://github.com/deepseek-ai/deepseek-harness">DeepSeek Harness</a>.<br>
+  <strong>Read an English PDF in Chinese, then follow citations in the language you’re reading.</strong>
 </p>
 
 <p align="center">
   <a href="#install">Install</a> · <a href="docs/features_EN.md">User guide</a> · <a href="https://github.com/GGboya/dsh-paper-reader/releases">Release notes</a> · <a href="README.md">中文</a>
 </p>
 
-![MapReduce in the Chinese reader. Hover over the book to preview the 44% result, click to highlight the passage, then return to Figure 3.](docs/demo.gif)
+![MapReduce walkthrough. Switch from English to Chinese in place, compare both texts, highlight a sentence, file a paper under a subtopic and follow a citation back to the translation.](docs/demo.gif)
 
 <p align="center">
-  <a href="docs/demo.mp4">12s video</a> · <a href="docs/screenshot-reading.png">Workspace</a> · <a href="docs/screenshot-default.png">Default view</a>
+  <a href="docs/demo.mp4">26-second video</a> · <a href="docs/screenshot-reading.png">Workspace</a> · <a href="docs/screenshot-default.png">Default view</a>
 </p>
 
 ## Install
@@ -44,32 +44,42 @@ dsh plugin --profile web add @ggboy123/dsh-paper-reader@latest
 
 </details>
 
-## Try it with a paper
+## Read in Chinese with the original layout
 
-Download the MapReduce paper from [Google Research](https://research.google/pubs/mapreduce-simplified-data-processing-on-large-clusters/) and open it in your library. Ask in the regular chat or select a passage and click **提问** (Ask). No agent preset is required.
+Open a paper and choose **视图 → 中文** (View → Chinese). On first use, the plugin sets up BabelDOC and translates the PDF using the current Harness model by default. It keeps the original file, so you can switch back to check figure captions, formulas and terminology.
+
+| Goal | How to do it |
+| --- | --- |
+| Look up a sentence | Select text in the original and click **译** to translate the selection. |
+| Read the full paper | Choose **Chinese** to read a translated PDF that keeps columns and figures in place where possible. |
+| Compare paragraphs | Once the translation is ready, use **Split view** for two synchronized panes. **Bilingual view** places both languages on one wide PDF page. |
+| Try a different model | Start a new translation from **视图**. Keep reading the current copy until the new one succeeds. Translation version history keeps all successful versions. Preview, switch back or delete inactive copies. |
+
+**Highlight selections** in the original, Chinese and bilingual views. Use yellow, green, blue or pink. Click a quote in the notes list to return to the view and passage you marked. Dock the list beside the PDF or export notes, highlights and comments together as Markdown.
+
+**Focus mode** expands the reader. Jump through the outline or page bookmarks. Long PDFs render on demand. Dark mode can follow dsh, and you can turn off PDF color inversion when checking figures.
+
+## Organize papers by topic
+
+- **File papers as you go.** Start with a reading queue and create nested topics such as Natural Language Processing → Long Context. You can **drag a paper onto another topic** to move its translations, notes and highlights with it. Past chats stay linked to the original location. Use the Move to menu for an entire topic.
+- **Pick up where you left off.** Filter by title, topic path or reading status. The reader remembers where you stopped in each paper. A compact percentage shows the current page divided by the total page count.
+- **Import from Zotero.** Start Zotero and enable its local API. Collections become topics. The plugin has read-only access. It references PDFs in place by default and can also copy them on first use or at import.
+
+## Where did that 44% increase come from?
+
+Open the [MapReduce paper](https://research.google/pubs/mapreduce-simplified-data-processing-on-large-clusters/) and ask in the chat on the right. No agent preset is required.
 
 > How much longer did the sort take with backup tasks disabled? Cite the experimental results in the paper.
 
-| Goal | Action |
-| --- | --- |
-| Preview a source | When the answer is complete, hover over the book icon or focus it with Tab. The preview shows the paper, page and relevant text. Press Esc to dismiss it. |
-| Read the context | Click the book to open the passage in the PDF tab. Different quotations on the same page can lead to different highlights. |
-| Check the translation | Choose **视图 → 中文** to read in Chinese. Previews and jumps stay in that view. Split view shows both languages. |
-| Resume reading | After checking several citations, click the back arrow beside the page number to return to your starting point. |
+1. **Preview the source.** Once the answer is complete, hover over the book icon next to the figure or focus it with Tab. Check the paper, page and passage. Press Esc to dismiss the preview.
+2. **Read the evidence.** Click the book to see the passage highlighted in the PDF tab. Follow citations in Chinese when reading the translation or in English when reading the original. Different quotes on the same page can lead to different highlights.
+3. **Resume reading.** Click the back arrow beside the page number to return from Section 5.4 on page 10 to Figure 3 on page 9.
 
-The video replays a prior exchange locally and zooms in on the key steps. Follow the same path from Figure 3 on page 9 to Section 5.4 on page 10 to verify **1,283 seconds** and a **44% increase**.
+To compare papers, select a passage and click **提问** (Ask). Switch the scope from the current paper to its topic, including subtopics. The reader lists papers it truncated or omitted to fit the context window.
 
-> Check the experimental conditions and numbers yourself. A citation identifies a source, and the model can still choose the wrong one. The reader labels estimated matches in older translations. When it cannot verify a sentence, it opens the page or an approximate location.
+> The demo uses an existing translation and a locally replayed exchange. It skips the translation wait. Models can omit citations or choose the wrong source. The reader labels estimated matches in older translations and falls back to the page or approximate location when it cannot verify a sentence.
 
-## Reading and organizing papers
-
-- **Find your place** with filters for title, topic and progress. You can **drag a paper onto another topic**. The reader remembers where you stopped in each paper. A compact percentage shows the current page divided by the total page count.
-- **Import from Zotero** with collections mapped to topics. Reference PDFs in place by default, copy on first use or copy on import. Start Zotero and enable its local API. The plugin has read-only access.
-- **Translate a selection or a full paper** using the current Harness model by default. Choose Chinese, bilingual or split view. Translation version history keeps all successful versions. The current copy stays readable until a new translation succeeds. Preview, switch back or delete older copies at any time.
-- **Highlight selections** in the original, Chinese and bilingual views. Choose yellow, green, blue or pink and add a comment. Dock notes beside the PDF or export notes and highlights together as Markdown.
-- **Focus on the paper** by expanding the reader. Navigate with the outline and bookmarks. Long PDFs render on demand. Dark mode can follow dsh and can be turned off for color-sensitive figures.
-
-With MinerU enabled, you can search scanned pages and use **Click to cite a formula** to include LaTeX in a question. Embeddings enable semantic search. A guided reading preset offers step-by-step practice. See the [user guide](docs/features_EN.md) for setup, costs and limitations.
+Enable MinerU to search scanned pages and use **Click to cite a formula** to include LaTeX in a question. Embeddings enable semantic search. A guided reading preset offers step-by-step practice. See the [user guide](docs/features_EN.md) for setup, costs and limitations.
 
 ## Files and privacy
 
@@ -109,7 +119,19 @@ Run `pnpm run build` after changes and restart the profile. Run `npm test` for t
 
 </details>
 
-Thanks to [everyone who contributed](https://github.com/GGboya/dsh-paper-reader/graphs/contributors). Released under the [MIT license](LICENSE).
+## Contributors
+
+Thank you to everyone who has helped improve the reader.
+
+<a href="https://github.com/GGboya/dsh-paper-reader/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=GGboya/dsh-paper-reader" alt="Project contributors" />
+</a>
+
+## Star history
+
+[![Star history chart](https://api.star-history.com/svg?repos=GGboya/dsh-paper-reader&type=Date)](https://star-history.com/#GGboya/dsh-paper-reader&Date)
+
+Released under the [MIT license](LICENSE).
 
 [![Monthly npm downloads](https://img.shields.io/npm/dm/@ggboy123/dsh-paper-reader)](https://www.npmjs.com/package/@ggboy123/dsh-paper-reader)
 [![CI](https://github.com/GGboya/dsh-paper-reader/actions/workflows/ci.yml/badge.svg)](https://github.com/GGboya/dsh-paper-reader/actions/workflows/ci.yml)

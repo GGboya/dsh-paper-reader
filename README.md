@@ -1,18 +1,18 @@
 <h1 align="center"><img src="icon.svg" width="46" height="46" align="absmiddle" alt=""> dsh 论文伴读</h1>
 
 <p align="center">
-  在 <a href="https://github.com/deepseek-ai/deepseek-harness">DeepSeek Harness</a> 里读论文、问 AI。<br>
-  <strong>点回答里的小书本，核对原文或中文译句。</strong>
+  在 <a href="https://github.com/deepseek-ai/deepseek-harness">DeepSeek Harness</a> 里按专题整理论文，打开 PDF 就能边读边问。<br>
+  <strong>英文论文原地翻译。读中文，就在中文里核对 AI 的出处。</strong>
 </p>
 
 <p align="center">
   <a href="#安装">安装</a> · <a href="docs/features.md">使用手册</a> · <a href="https://github.com/GGboya/dsh-paper-reader/releases">更新记录</a> · <a href="README_EN.md">English</a>
 </p>
 
-![MapReduce 论文伴读演示。悬停小书本预览 44% 的依据，点击定位到中文译句，再返回刚才读的图 3。](docs/demo.gif)
+![MapReduce 阅读演示。原地切换中英文、分屏对读、划词高亮、拖动论文到子专题，再从回答跳回中文译句。](docs/demo.gif)
 
 <p align="center">
-  <a href="docs/demo.mp4">高清演示 · 12 秒</a> · <a href="docs/screenshot-reading.png">完整工作区</a> · <a href="docs/screenshot-default.png">默认界面</a>
+  <a href="docs/demo.mp4">高清演示 · 26 秒</a> · <a href="docs/screenshot-reading.png">完整工作区</a> · <a href="docs/screenshot-default.png">默认界面</a>
 </p>
 
 ## 安装
@@ -44,32 +44,42 @@ dsh plugin --profile web add @ggboy123/dsh-paper-reader@latest
 
 </details>
 
-## 用一篇论文试试
+## 在原来的版面读中文
 
-从 [Google Research](https://research.google/pubs/mapreduce-simplified-data-processing-on-large-clusters/) 下载 MapReduce 论文，上传并打开 PDF。直接在对话框里问，或选中文字后点 **提问**。无需切换预设。
+打开论文，在顶栏选 **视图 → 中文**。首次使用时，插件会准备 BabelDOC 引擎并翻译整篇 PDF。翻译默认跟随 Harness 当前模型，原文件保留。完成后，切回英文就能核对图注、公式和专业术语。
+
+| 阅读时遇到的情况 | 可以这样做 |
+| --- | --- |
+| 只卡在一句话 | 在原文里选中句子，点 **译** 查看划词翻译。 |
+| 想通读全文 | 用 **中文** 视图读译文，尽量保留原来的分栏和图表位置。 |
+| 想逐段核对 | 生成译文后选 **分屏**，左右两栏同步滚动。选 **对照** 可以在同一张加宽的 PDF 页面上看两种语言。 |
+| 想换个模型重译 | 打开 **视图 → 新建翻译版本**。重译期间可以继续读，成功后自动切换。全部历史版本都能在 **译文版本** 里预览、切回，非当前版本可删除。 |
+
+**划词高亮**有黄、绿、蓝、粉四种颜色，原文、中文版、对照版里都能划。点击笔记列表中的引文，会回到标注所在的语言视图和位置。笔记可以停靠在右侧，和高亮、批注一起导出为 Markdown。
+
+**专注阅读**可以展开 PDF，按目录或页书签跳转。长文档按需渲染，深色模式可跟随 dsh 主题。看彩色图表时可以单独关闭 PDF 反色。
+
+## 按专题整理论文
+
+- **从待读到归档**。先把 PDF 放进「待读」，再建「自然语言处理 → 长文本」这样的多级专题。论文可直接**拖到别的专题**，译文、笔记和高亮一起移动，旧对话保留在原位置。移动整个专题请用菜单里的「移动到…」。
+- **接着上次读**。按论文名、专题路径或阅读状态筛选。阅读器会记住每篇论文读到哪。侧栏用紧凑的百分比显示进度，按当前页除以总页数计算。
+- **从 Zotero 导入**。启动 Zotero 并启用本地 API，集合会映射为专题。插件只读访问，默认引用原 PDF，也可在首次使用时复制或导入时立即复制。
+
+## AI 说耗时增加了 44%，依据在哪？
+
+打开 [MapReduce 论文](https://research.google/pubs/mapreduce-simplified-data-processing-on-large-clusters/)，在右侧对话框直接问，无需切换预设。
 
 > 排序实验中，关闭备用任务后，计算耗时增加了多少？请引用论文中的实验结果。
 
-| 想做什么 | 怎么操作 |
-| --- | --- |
-| 先看依据 | 回答完成后，悬停在小书本上，或用 Tab 聚焦。预览会显示论文名、页码和相关句子，按 Esc 收起。 |
-| 看上下文 | 点击小书本，dsh 在「论文 PDF」页签定位并临时高亮。同一页的不同引文可以分别核对。 |
-| 用中文核对 | 在顶栏选择「视图 → 中文」。有译文时，预览和跳转会留在中文版。分屏可同时对照原文与译文。 |
-| 接着读 | 连续查看几条引用后，点页码旁的返回箭头，回到第一次跳转前的位置。 |
+1. **先预览**。回答结束后，悬停在数字旁的小书本上，或用 Tab 聚焦。预览显示论文名、页码和相关句子，按 Esc 收起。
+2. **点进去核对**。点击小书本，dsh 在当前「论文 PDF」页签临时高亮对应句子。读中文时就定位中文译句，读英文时就定位原句。同一页的多处引文也能分别核对。
+3. **回到刚才读的地方**。点页码旁的返回箭头，从第 10 页第 5.4 节回到第 9 页图 3，接着看实验曲线。
 
-上方演示在本地回放了一次问答，并放大了关键操作。你可以从第 9 页的图 3 跳到第 10 页第 5.4 节，核对 **1283 秒**和 **44%** 这两个数。
+想比较几篇论文时，选中文字后点 **提问**，把范围从「本篇」切换到「所在专题」，子专题也会纳入检索。超出上下文预算时会列出截断或省略的论文。
 
-> 引用入口只代表有出处可查。请核对原文、实验条件和数值。旧译文推测出的对应句会有提示，无法确认具体句子时只跳到相关页或大致位置。
+> 演示使用已有译文，略去了翻译等待时间，并在本地回放了一次问答。模型可能漏引或选错出处。旧译文中的推测匹配会有提示，无法确认句子时只跳到相关页或大致位置。
 
-## 阅读与管理
-
-- **按专题、论文名或进度筛选**，论文可直接**拖到别的专题**。阅读器会记住每篇论文读到哪。侧栏用紧凑的百分比显示进度，按当前页除以总页数计算。
-- **从 Zotero 导入**时，集合会变成专题。默认只引用 PDF，也可选择首次使用时复制或立即复制。需启动 Zotero 并启用本地 API，插件只读访问。
-- **划词翻译和整篇翻译**默认使用 Harness 当前模型，可选中文、中英对照或左右分屏。重译时仍可阅读当前译文版本，成功后自动切换。全部历史版本都能预览和切回，非当前版本可删除。
-- **划词高亮**有黄、绿、蓝、粉四种颜色，原文、中文版、对照版里都能划。选中文字后点色点即可高亮，还能添加批注。笔记可停靠在右侧，与高亮一起导出为 Markdown。
-- **专注阅读**时可让 PDF 铺满工作区，按目录或书签跳转。长文档按需渲染，深色模式可跟随 dsh 主题。整页反色会影响图片颜色，可单独关闭。
-
-可选的 MinerU 解析支持扫描件和**公式引用**，嵌入检索可按语义查找段落。想分阶段精读，也可以使用教练式伴读。配置方法、使用成本和限制见[使用手册](docs/features.md)。
+需要处理扫描件或**公式引用**时可启用 MinerU。嵌入检索支持按语义找段落，也可以用教练式伴读分阶段精读。配置、成本与限制见[使用手册](docs/features.md)。
 
 ## 文件与隐私
 
@@ -109,7 +119,19 @@ dsh --profile web
 
 </details>
 
-感谢[所有贡献者](https://github.com/GGboya/dsh-paper-reader/graphs/contributors)。项目采用 [MIT 许可证](LICENSE)。
+## 贡献者
+
+感谢每位帮忙改进阅读器的贡献者。
+
+<a href="https://github.com/GGboya/dsh-paper-reader/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=GGboya/dsh-paper-reader" alt="贡献者头像墙" />
+</a>
+
+## Star 趋势
+
+[![Star 趋势图](https://api.star-history.com/svg?repos=GGboya/dsh-paper-reader&type=Date)](https://star-history.com/#GGboya/dsh-paper-reader&Date)
+
+项目采用 [MIT 许可证](LICENSE)。
 
 [![npm 月下载量](https://img.shields.io/npm/dm/@ggboy123/dsh-paper-reader)](https://www.npmjs.com/package/@ggboy123/dsh-paper-reader)
 [![CI](https://github.com/GGboya/dsh-paper-reader/actions/workflows/ci.yml/badge.svg)](https://github.com/GGboya/dsh-paper-reader/actions/workflows/ci.yml)

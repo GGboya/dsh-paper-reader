@@ -1,36 +1,33 @@
-# 论文伴读演示 · 从回答回到论文
+# 论文伴读演示 · 从原地翻译到查证
 
-录制基于 dsh-paper-reader v1.20.0 与 DeepSeek Harness 0.3.0-rc.1。中英文 README 共用一段 12 秒的无声循环，演示在中文视图核对实验数据。
+录制使用 dsh-paper-reader v1.20.0 和 DeepSeek Harness 0.3.0-rc.1。中英文 README 共用 26 秒无声循环。首尾都停在 [MapReduce 论文](https://research.google/pubs/mapreduce-simplified-data-processing-on-large-clusters/)第 10 页的英文版。
 
-## 回放素材
+## 素材和操作
 
-- 使用隔离的 dsh profile 和文献库，只放 [MapReduce 论文](https://research.google/pubs/mapreduce-simplified-data-processing-on-large-clusters/)和已有译本。关闭真实账号与外部模型调用，画面中只保留演示会话。
-- 本地回放此前排序实验的中文回答。回放适配器让 dsh 调用当前版本的 `search_paper` 检索 `1283 seconds`，把检索返回的第 10 页引文标记放在数值旁，保留回答原句并加粗数字。画面中的耗时、用量和模型名称来自回放环境。
-- 在 Chrome 中记录实际的应用状态。小书本、预览框、译句高亮和返回箭头均由插件生成。后期加入标题、指针、点击反馈和局部放大，方便在 README 中阅读。
+- 在隔离的 dsh profile 中打开 MapReduce 原文及已有译本，跳过引擎安装和翻译等待。演示不计翻译耗时。文献库内的其他条目用来演示归档。
+- 本地回放排序实验的问答。回放适配器让 dsh 调用当前版本的 `search_paper` 检索 `1283 seconds`，将返回的第 10 页引文标记放到数值旁。模型名称、耗时和用量来自回放环境。
+- 在 Chrome 中记录真实菜单、PDF、标注、专题拖拽和引用状态。后期加入章节标题、鼠标轨迹、拖动标签、点击反馈、语言切换过渡和局部放大，方便在 README 中辨认。
 
 ## 分镜
 
-| 时间 | 镜头 | 验收 |
+| 时间 | 操作 | 复核重点 |
 | --- | --- | --- |
-| 0–1.5 秒 | 放大回答中关于排序耗时的结论 | 首帧同时能看到 1283 秒、44% 和小书本 |
-| 1.5–4.6 秒 | 从第 9 页图 3 悬停到小书本，放大预览 | 预览显示第 10 页的中文句子，PDF 仍在第 9 页 |
-| 4.6–7.4 秒 | 点击引文，放大中文第 5.4 节 | 临时高亮包含同一组数值，阅读语言不变 |
-| 7.4–10.5 秒 | 指针移向页码旁的返回箭头并点击 | 回到第 9 页图 3，原来的缩放比例不变 |
-| 10.5–12 秒 | 镜头重新落到回答 | 首尾衔接，不出现黑帧或加载占位 |
+| 0–4.6 秒 | 顶栏「视图 → 中文」 | 第 5.4 节从英文切换到中文，图 4 仍在右侧 |
+| 4.6–7.7 秒 | 选择「分屏」 | 左侧原文和右侧中文同时显示第 10 页 |
+| 7.7–12.7 秒 | 在中文摘要中划词，点黄色色点，打开笔记 | 摘要和笔记列表中出现同一条高亮 |
+| 12.7–17.6 秒 | 从「待读」拖动 Lost in the Middle 到「自然语言处理 → 长文本」 | 子专题展开，论文出现在目标列表 |
+| 17.6–21.5 秒 | 在第 9 页图 3 旁悬停回答里的小书本 | 预览第 10 页中文引文，阅读位置保持不变 |
+| 21.5–24 秒 | 点击小书本 | 临时高亮第 5.4 节中的 1283 秒和 44% |
+| 24–26 秒 | 点击页码旁的返回箭头 | 回到图 3，循环衔接开场画面 |
 
 ## 导出与复核
 
-- `docs/demo.gif` 为 1120 × 723、12 fps 采样、无限循环。用 gifski 合并重复帧，保留各镜头的停留时间。
-- `docs/demo.mp4` 为 1440 × 930、30 fps、H.264、yuv420p，启用 faststart。两份文件都从无损帧导出。
-- `docs/screenshot-default.png` 和 `docs/screenshot-reading.png` 是同一隔离环境的默认工作区与完整伴读视图，分辨率为 1480 × 908。
-- 解码检查 GIF 和 MP4 的开场、预览、定位、返回与循环接缝。检查桌面与手机宽度下的两份 README，确认数字、章节和译句清晰，画面不含个人目录、凭据或私人会话。
-
-从各自帧率的 PNG 序列导出时可用以下命令。
+用同一时间线分别生成 12 fps 和 30 fps 的无损帧序列。GIF 宽 1120 像素，允许合并静止帧。MP4 为 1440 × 930 的 H.264 视频。解码检查菜单、标注、专题归档、中文出处、返回和循环接缝。在桌面和手机宽度下检查两份 README 的显示及链接。
 
 ```bash
-gifski --quality 86 --motion-quality 82 --lossy-quality 84 --fps 12 \
-  --width 1120 --repeat 0 -o docs/demo.gif compact/*.png
+gifski --quality 82 --motion-quality 76 --lossy-quality 74 --fps 12 \
+  --width 1120 --repeat 0 -o docs/demo.gif tourframes/*.png
 
-ffmpeg -framerate 30 -i frames/f%04d.png -c:v libx264 -crf 22 \
-  -preset slow -pix_fmt yuv420p -movflags +faststart -an docs/demo.mp4
+ffmpeg -framerate 30 -i tourmovie/f%04d.png -c:v libx264 -crf 20 \
+  -preset medium -pix_fmt yuv420p -movflags +faststart -an docs/demo.mp4
 ```
