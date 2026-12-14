@@ -1,115 +1,116 @@
-# dsh-paper-reader
+<h1 align="center"><img src="icon.svg" width="46" height="46" align="absmiddle" alt=""> dsh Paper Reader</h1>
 
-[![npm version](https://img.shields.io/npm/v/@ggboy123/dsh-paper-reader)](https://www.npmjs.com/package/@ggboy123/dsh-paper-reader)
-[![npm downloads](https://img.shields.io/npm/dm/@ggboy123/dsh-paper-reader)](https://www.npmjs.com/package/@ggboy123/dsh-paper-reader)
-[![license](https://img.shields.io/github/license/GGboya/dsh-paper-reader)](https://github.com/GGboya/dsh-paper-reader/blob/main/LICENSE)
-[![GitHub stars](https://img.shields.io/github/stars/GGboya/dsh-paper-reader?style=social)](https://github.com/GGboya/dsh-paper-reader/stargazers)
+<p align="center">
+  Read and discuss papers in <a href="https://github.com/deepseek-ai/deepseek-harness">DeepSeek Harness</a>.<br>
+  <strong>Click the book icon to check a claim in the original PDF or its Chinese translation.</strong>
+</p>
 
-**中文**: [README.md](README.md)
+<p align="center">
+  <a href="#install">Install</a> · <a href="docs/features_EN.md">User guide</a> · <a href="https://github.com/GGboya/dsh-paper-reader/releases">Release notes</a> · <a href="README.md">中文</a>
+</p>
 
-A [DeepSeek Harness (dsh)](https://github.com/deepseek-ai/deepseek-harness) plugin: a **paper reading workbench** — paper library + PDF reader + AI companion. Follow page citations in the language you are reading. Current version: **v1.20.0**.
+![MapReduce in the Chinese reader. Hover over the book to preview the 44% result, click to highlight the passage, then return to Figure 3.](docs/demo.gif)
 
-> 💬 **QQ group: 1127244508** — questions, feature requests, and bug reports are all welcome.
-
-## Why
-
-1. **A growing paper library gets messy fast.** Organize papers into topics and subtopics, with each paper's PDF, translations, notes, and study progress kept together. Rename, move, or delete papers from one place, and restore deleted ones from the trash in the sidebar.
-2. **Translation should not interrupt reading.** No copying paragraphs into another app: Chinese is generated directly on the original PDF layout — Chinese-only, bilingual, split-view, and selection translation, formulas included.
-3. **AI answers need verifiable evidence.** In dsh paper mode, click the book icon beside a claim or quotation to check its source in the PDF tab. Hover to see the paper name, page number and evidence in your reading language. If the passage is uncertain, the reader opens the cited page. Checking citations keeps your previous reading position.
-
-![Current demo: library management → select to ask (selection translation / notes) → page citations → highlighted source → Chinese view](docs/demo.gif)
-
-![Default: official sidebar untouched, just one extra toggle](https://raw.githubusercontent.com/GGboya/dsh-paper-reader/main/docs/screenshot-default.png)
-
-![Reading mode: paper library + PDF reader + native chat](https://raw.githubusercontent.com/GGboya/dsh-paper-reader/main/docs/screenshot-reading.png)
-
-## Highlights
-
-- 🔌 **Zero-config, non-intrusive**: works right after install — translation follows the current Harness model and account authorization, no API keys to copy; the official UI is untouched, just one extra toggle in the sidebar
-- 🔒 **Local-first**: PDFs, translations, notes, and study records are plain files inside each paper's folder — copy the `data/` directory and they all come along; with no optional endpoint configured, the plugin sends no requests to any external service (chat history and endpoint settings live on the dsh side and do not follow the folder)
-- ➕ **Optional add-ons, off by default**: MinerU parsing makes scanned PDFs readable and formulas **Click to cite a formula** and searchable; an embeddings endpoint lets plain-language queries hit jargon passages — not a single request until you configure them
-- ⚡ **Smooth on long papers**: only pages near the viewport are painted; original ↔ Chinese switching reloads nothing; reopening a paper re-uploads nothing
-- 📖 **Reading progress at a glance**: a compact percentage beside each paper title in the sidebar (current page / total pages), with no extra row height or redundant popups; distinct unread, in-progress, and last-page states
-- 🗂️ **Translation version control**: the current translation stays readable while you retranslate with another model, with persistent toolbar progress; successful versions switch automatically and are all kept for preview, rollback, or manual deletion
-- 🤖 **Optional tutor mode**: the AI makes a step-by-step plan; you read the original and answer, and it advances you only after you demonstrate understanding — progress accumulates across sessions
-- 🌙 **PDF dark mode**: follows the dsh theme with four strength presets (whole-page inversion, so photos desaturate and shift — a known cost, one click to turn off)
-- 🖍️ **Selection highlights**: select text and click a color dot to highlight it (yellow / green / blue / pink, optional comment), in the original, Chinese and bilingual views alike; listed together with notes in one window, as plain files next to the paper that travel with it
-- 💾 **Configurable storage directory**: the library defaults to the system drive; move it to another disk under Settings → Paper Reader → Storage directory — effective on save, existing papers can come along (the old directory is not deleted automatically)
-- **Find papers and focus on reading**  Filter by title, topic and reading progress. Open the outline and bookmarks in the upper left and return to your place after following a citation. Expand the reader across the workspace, dock notes on the right or export notes and highlights to Markdown.
-- 📥 **Import from Zotero**: collections map to topics, items map to papers and are named by title; import mode is selectable — **Reference only (default, no PDF copy) / Copy on first use / Copy on import** — read-only for Zotero (requires Zotero running with its local API enabled)
-
-> Prerequisites, costs, and known limits of every feature live in [docs/features_EN.md](docs/features_EN.md); read the relevant section before configuring MinerU, embeddings, or translation endpoints.
+<p align="center">
+  <a href="docs/demo.mp4">12s video</a> · <a href="docs/screenshot-reading.png">Workspace</a> · <a href="docs/screenshot-default.png">Default view</a>
+</p>
 
 ## Install
 
-### Everyday users: official desktop app (recommended)
+Current version **[v1.20.0](https://www.npmjs.com/package/@ggboy123/dsh-paper-reader)**. Supports dsh 0.2.x from 0.2.0-rc.2 and 0.3.x from 0.3.0-rc.1.
 
-**Two steps**: install the official DeepSeek desktop app → add the plugin inside it.
+1. Sign in to the [DeepSeek desktop app](https://www.deepseek.com/download/), open **Plugins → Add plugin** in the sidebar and paste the package name.
 
-1. Install [the official DeepSeek desktop app](https://www.deepseek.com/download/) (the DeepSeek Harness desktop) and sign in
-2. Sidebar → **Plugins** → **Add plugin**, enter `@ggboy123/dsh-paper-reader@latest`, open the plugin's detail page and flip the **Enable** switch, then **restart the app**
+   ```text
+   @ggboy123/dsh-paper-reader@latest
+   ```
 
-Done. Click "📚 Paper Reading" at the bottom of the sidebar, upload a PDF, and start reading.
-
-![Install and use the paper-reading plugin on the official desktop app](https://raw.githubusercontent.com/GGboya/dsh-paper-reader/main/docs/desktop-official-use.gif)
-
-> Supports dsh 0.2.x from 0.2.0-rc.2 onward, and dsh 0.3.x from 0.3.0-rc.1 onward; dsh 0.1.5 is no longer supported.
+2. Open the plugin details, turn on **Enable** and restart the app.
+3. Click **Paper Reading** at the bottom of the sidebar. Create a topic and upload a PDF. Click the switch again to restore your workspace.
 
 <details>
-<summary><b>Installation pitfalls (all hit in real testing)</b></summary>
+<summary><strong>CLI installation, upgrades and troubleshooting</strong></summary>
 
-- **After upgrading, the enable switch resets to off**: flip **Enable** again and restart. The symptom is misleading — the library tree is still there but clicking papers does nothing
-- **Always add with `@latest`**: a bare add on an already-installed plugin is a no-op
-- If pnpm's `minimumReleaseAge` policy blocks the new package: wait out the window, or exempt this package (`minimum-release-age-exclude[]` in `~/.dsh/profiles/web/.npmrc`; on desktop, `minimumReleaseAgeExclude` in `~/.dsh/profiles/desktop/pnpm-workspace.yaml`)
-- To browse a plugin marketplace inside the client, also install the community plugin [`dshmarket`](https://github.com/dsh-market/dsh-market); this plugin is listed there
+For the web profile, run the command below, restart the dsh service and refresh your browser.
+
+```bash
+dsh plugin --profile web add @ggboy123/dsh-paper-reader@latest
+```
+
+- Include `@latest` **when upgrading**. If the library is visible but papers do not open, check that the plugin is enabled and restart.
+- If pnpm blocks a new release, check `minimumReleaseAge` and retry after the waiting period.
+- Use the **scoped npm package** beginning with `@ggboy123/`. The Git repository omits the compiled `dist/` files required at startup.
+- Browse other community plugins in [dshmarket](https://github.com/dsh-market/dsh-market).
 
 </details>
 
-### Developers: CLI dsh
+## Try it with a paper
 
-```bash
-dsh plugin --profile web add @ggboy123/dsh-paper-reader@latest   # same command upgrades; a bare add is a no-op
-```
+Download the MapReduce paper from [Google Research](https://research.google/pubs/mapreduce-simplified-data-processing-on-large-clusters/) and open it in your library. Ask in the regular chat or select a passage and click **提问** (Ask). No agent preset is required.
 
-> Do NOT install via `github:GGboya/dsh-paper-reader` — dist is not committed, so a git install leaves the profile unable to start.
+> How much longer did the sort take with backup tasks disabled? Cite the experimental results in the paper.
 
-## Quick start
+| Goal | Action |
+| --- | --- |
+| Preview a source | When the answer is complete, hover over the book icon or focus it with Tab. The preview shows the paper, page and relevant text. Press Esc to dismiss it. |
+| Read the context | Click the book to open the passage in the PDF tab. Different quotations on the same page can lead to different highlights. |
+| Check the translation | Choose **视图 → 中文** to read in Chinese. Previews and jumps stay in that view. Split view shows both languages. |
+| Resume reading | After checking several citations, click the back arrow beside the page number to return to your starting point. |
 
-1. **Enter**: click "📚 Paper Reading" at the bottom of the sidebar (click again to restore)
-2. **Add papers**: ＋ create a topic → ⬆ upload PDFs
-3. **Read + ask**: ask directly or select text and click **提问**. Follow a page citation in the current view. Select text and click a color dot to highlight it. Each paper remembers where you stopped reading.
-4. **Chinese version**: choose 中文 in the 视图 menu to generate a translation; configure a dedicated translation model under **Settings → Paper Reader → Translation → Translation model** only when needed
-5. **Manage**: hover a row and open **⋯** to rename inline (Enter saves, Esc cancels), **drag a paper onto another topic** (or use ⋯ → Move to...), or delete (deleted papers go to the trash — the trash button at the top of the sidebar restores them or deletes them forever); 🕐 in the chat header shows history, ＋ starts a new chat
+The video replays a prior exchange locally and zooms in on the key steps. Follow the same path from Figure 3 on page 9 to Section 5.4 on page 10 to verify **1,283 seconds** and a **44% increase**.
 
-## Data & safety
+> Check the experimental conditions and numbers yourself. A citation identifies a source, and the model can still choose the wrong one. The reader labels estimated matches in older translations. When it cannot verify a sentence, it opens the page or an approximate location.
 
-- Everything is a local file: the library defaults to `~/.dsh-paper-reader/data` (if the system drive is tight on space, change it under **Settings → Paper Reader → Storage directory** — takes effect on save and can move existing papers; also configurable in the profile); the plugin's own endpoint credentials live in `$DSH_HOME/.dsh-paper-reader/` (mode 0600, masked in the UI)
-- Deletion = **moved to trash** `data/.trash/` (with a manifest; the trash button at the top of the sidebar restores entries or deletes them forever); it handles every artifact of the paper: `<paper>.pdf`, `.txt`, `.pages.json`, `.transcript.json`, `.mineru.md`, `.mineru.json`, `.embeddings.json`, `.study.json`, `.notes.json`, `.highlights.json`, `.zotero.json` (Zotero import provenance), plus translation variants `<paper>-en.pdf` / `-zh.pdf` / `-dual.pdf` (including leftover `.tmp-*`); chat history is not deleted
-- Papers with a running session or an in-flight translation are refused up front; path traversal is rejected and mid-way failures roll back
+## Reading and organizing papers
 
-## Contributing
+- **Find your place** with filters for title, topic and progress. You can **drag a paper onto another topic**. The reader remembers where you stopped in each paper. A compact percentage shows the current page divided by the total page count.
+- **Import from Zotero** with collections mapped to topics. Reference PDFs in place by default, copy on first use or copy on import. Start Zotero and enable its local API. The plugin has read-only access.
+- **Translate a selection or a full paper** using the current Harness model by default. Choose Chinese, bilingual or split view. Translation version history keeps all successful versions. The current copy stays readable until a new translation succeeds. Preview, switch back or delete older copies at any time.
+- **Highlight selections** in the original, Chinese and bilingual views. Choose yellow, green, blue or pink and add a comment. Dock notes beside the PDF or export notes and highlights together as Markdown.
+- **Focus on the paper** by expanding the reader. Navigate with the outline and bookmarks. Long PDFs render on demand. Dark mode can follow dsh and can be turned off for color-sensitive figures.
+
+With MinerU enabled, you can search scanned pages and use **Click to cite a formula** to include LaTeX in a question. Embeddings enable semantic search. A guided reading preset offers step-by-step practice. See the [user guide](docs/features_EN.md) for setup, costs and limitations.
+
+## Files and privacy
+
+The default library is `~/.dsh-paper-reader/data`. Move it under **Settings → Paper Reader → Storage directory**. Saving takes effect immediately and preserves the original files. Use the **Trash button** at the top of the sidebar to restore papers or permanently delete them.
+
+Questions and translations send relevant content to your chosen model. Third-party parsing and embedding services are off by default. Check whether the paper can be shared with those services before enabling them.
+
+<details>
+<summary><strong>Backups, migration and file inventory</strong></summary>
+
+- **Back up the library** by copying its entire directory. Back up referenced Zotero originals separately. Reading positions and bookmarks stay on the current client. dsh manages chat history, and moving the library does not automatically attach past chats to its new location.
+- **Each paper** can have `<paper>.pdf`, `.txt`, `.pages.json`, `.transcript.json`, `.mineru.md`, `.mineru.json`, `.embeddings.json`, `.study.json`, `.notes.json`, `.highlights.json`, `.zotero.json`, the translation variants `<paper>-en.pdf`, `-zh.pdf`, `-dual.pdf` and a `.translations/` directory. The exact files depend on the features used.
+- **Deleting a paper** moves its files into `.trash/` and preserves chat history. Finish active sessions and translation jobs first.
+- **Plugin endpoint credentials** are stored under `$DSH_HOME/.dsh-paper-reader/` with file permissions `0600`. The UI masks their values.
+
+</details>
+
+## Contribute
+
+Report a problem in [GitHub Issues](https://github.com/GGboya/dsh-paper-reader/issues) or join QQ group **1127244508**.
+
+<details>
+<summary><strong>Local development and testing</strong></summary>
+
+Use Node.js `^22.19.0 || >=24` and pnpm.
 
 ```bash
 git clone https://github.com/GGboya/dsh-paper-reader
-cd dsh-paper-reader && pnpm install && pnpm run build
-dsh plugin --profile web add ./dsh-paper-reader   # run from the parent dir, or use an absolute path
-dsh --profile web                                  # sidebar becomes the library tree
+cd dsh-paper-reader
+pnpm install
+pnpm run build
+dsh plugin --profile web add "$PWD"
+dsh --profile web
 ```
 
-After changes, `pnpm run build` and restart the profile; `npm test` runs the full suite (CI on ubuntu / macOS / Windows). Architecture, test guards and dev conventions: see [AGENTS.md](AGENTS.md).
+Run `pnpm run build` after changes and restart the profile. Run `npm test` for the full suite. See [AGENTS.md](AGENTS.md) for the architecture, test conventions and release process.
 
-## Contributors
+</details>
 
-Thanks to everyone who has contributed:
+Thanks to [everyone who contributed](https://github.com/GGboya/dsh-paper-reader/graphs/contributors). Released under the [MIT license](LICENSE).
 
-<a href="https://github.com/GGboya/dsh-paper-reader/graphs/contributors">
-  <img src="https://contrib.rocks/image?repo=GGboya/dsh-paper-reader" alt="Contributor avatars" />
-</a>
-
-## Star History
-
-[![Star History Chart](https://api.star-history.com/svg?repos=GGboya/dsh-paper-reader&type=Date)](https://star-history.com/#GGboya/dsh-paper-reader&Date)
-
-## License
-
-MIT
+[![Monthly npm downloads](https://img.shields.io/npm/dm/@ggboy123/dsh-paper-reader)](https://www.npmjs.com/package/@ggboy123/dsh-paper-reader)
+[![CI](https://github.com/GGboya/dsh-paper-reader/actions/workflows/ci.yml/badge.svg)](https://github.com/GGboya/dsh-paper-reader/actions/workflows/ci.yml)
+[![GitHub stars](https://img.shields.io/github/stars/GGboya/dsh-paper-reader?style=social)](https://star-history.com/#GGboya/dsh-paper-reader&Date)
