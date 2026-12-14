@@ -7,8 +7,9 @@
 // 锚点约定：`anchor = {page, start, end}` 是「该页文本层拼接串」里的字符区间，由阅读器在划词时算出来；
 // 阅读器重渲染/缩放后按同一偏移重建 Range，所以这里只当不透明数据校验范围，不解释其语义。
 
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
-import { dirname } from 'node:path';
+import {
+    checkRevision, loadAnnotations, nextRevision, protectOriginal, serializeAnnotation, writeAnnotations, type ReportProblem,
+} from './annotation-store.ts';
 import { randomUUID } from 'node:crypto';
 
 export interface NoteAnchor {
@@ -60,10 +61,6 @@ export function isNoteError(err: unknown): err is NoteError {
     return err instanceof NoteError;
 }
 
-function emptyFile(): NotesFile {
-    return { v: 1, updated: null, notes: [] };
-}
-
 function clampInt(v: unknown, lo: number, hi: number): number | null {
     const n = typeof v === 'number' ? v : typeof v === 'string' ? Number(v) : NaN;
     if (!Number.isFinite(n)) return null;
@@ -85,15 +82,14 @@ export function normalizeAnchor(raw: unknown): NoteAnchor | undefined {
 }
 
 /** 只保留形状正确的条目（坏数据不连累整份文件） */
-function normalizeNote(raw: unknown): PaperNote | null {
+function normalizeNote(raw: unknown, fallbackTime: string): PaperNote | null {
     if (!raw || typeof raw !== 'object') return null;
     const o = raw as Record<string, unknown>;
     if (typeof o.id !== 'string' || !o.id || o.id.length > 80) return null;
     const body = typeof o.body === 'string' ? o.body : '';
     if (!body.trim()) return null;
-    const now = new Date().toISOString();
     const quote = typeof o.quote === 'string' ? o.quote.slice(0, MAX_QUOTE) : '';
-    const created = typeof o.created === 'string' && o.created ? o.created : now;
+    const created = typeof o.created === 'string' && o.created ? o.created : fallbackTime;
     const updated = typeof o.updated === 'string' && o.updated ? o.updated : created;
     const out: PaperNote = { id: o.id, quote, body: body.slice(0, MAX_NOTE_BODY), created, updated };
     const anchor = normalizeAnchor(o.anchor);
@@ -101,44 +97,15 @@ function normalizeNote(raw: unknown): PaperNote | null {
     return out;
 }
 
-/** 读：文件不存在 → 空文件；坏 JSON → 空文件（笔记坏了也别让阅读器打不开论文）。 */
-export async function readNotes(pdfPath: string): Promise<NotesFile> {
-    const path = notesPathFor(pdfPath);
-    let raw: string;
-    try {
-        raw = await readFile(path, 'utf8');
-    } catch {
-        return emptyFile();
-    }
-    let parsed: unknown;
-    try {
-        parsed = JSON.parse(raw);
-    } catch {
-        return emptyFile();
-    }
-    const o = (parsed && typeof parsed === 'object' ? parsed : {}) as Record<string, unknown>;
-    const list = Array.isArray(o.notes) ? o.notes : [];
-    const notes: PaperNote[] = [];
-    for (const item of list) {
-        const n = normalizeNote(item);
-        if (n) notes.push(n);
-    }
-    return {
-        v: 1,
-        updated: typeof o.updated === 'string' ? o.updated : null,
-        notes: notes.slice(0, MAX_NOTES_PER_PAPER),
-    };
+export async function readNotes(pdfPath: string, report?: ReportProblem): Promise<NotesFile> {
+    const { updated, items } = await loadAnnotations(
+        notesPathFor(pdfPath), 'notes', normalizeNote, MAX_NOTES_PER_PAPER, report,
+    );
+    return { v: 1, updated, notes: items };
 }
 
-/** 写：先写同目录临时文件再 rename（半截文件永远不会被读到）。
- *  临时名必须是 `${path}.tmp-<pid>-<hex>`：library-manage.ts 的 TMP_RE 只认这种形态，
- *  中断残留才会被 listArtifacts / 删除 / 改名当作这篇文献的临时产物一并处理。 */
 export async function writeNotes(pdfPath: string, file: NotesFile): Promise<void> {
-    const path = notesPathFor(pdfPath);
-    await mkdir(dirname(path), { recursive: true });
-    const tmp = `${path}.tmp-${process.pid}-${randomUUID().slice(0, 8)}`;
-    await writeFile(tmp, JSON.stringify(file, null, 2) + '\n', 'utf8');
-    await rename(tmp, path);
+    await writeAnnotations(notesPathFor(pdfPath), file);
 }
 
 /** 校验「用户提交的一条笔记」：id 可空（新建由服务端发），正文必填。 */
@@ -158,47 +125,46 @@ export function validateNoteInput(raw: unknown): PaperNote {
     return out;
 }
 
-/** 新建或更新一条（按 id 判重）；返回整份文件，客户端整体替换即可。
- *
- *  已知限制（单用户插件，接受）：这里是整文件 read-modify-write，没有跨进程锁。同一篇文献在两个
- *  标签页同时保存时可能丢写（后写的覆盖先写的）；若保存与删除/改名并发，还可能按旧路径重建
- *  `.notes.json`。要彻底解决需引入文件锁或按条追加的存储，暂不在本轮范围。 */
-export async function upsertNote(pdfPath: string, input: unknown): Promise<NotesFile> {
+export async function upsertNote(pdfPath: string, input: unknown, expectedUpdated?: unknown): Promise<NotesFile> {
     const incoming = validateNoteInput(input);
-    const file = await readNotes(pdfPath);
-    const i = file.notes.findIndex((n) => n.id === incoming.id);
-    if (i >= 0) {
-        const old = file.notes[i] as PaperNote;
-        // 已经存在的笔记：created 保持第一次的时间，updated 用这次的时间
-        const next: PaperNote = {
-            id: old.id,
-            quote: incoming.quote,
-            body: incoming.body,
-            created: old.created,
-            updated: new Date().toISOString(),
-        };
-        const anchor = incoming.anchor;
-        if (anchor) next.anchor = anchor;
-        file.notes[i] = next;
-    } else {
-        if (file.notes.length >= MAX_NOTES_PER_PAPER) throw new NoteError(`笔记太多了（上限 ${MAX_NOTES_PER_PAPER} 条）`, 'too-many-notes');
-        file.notes.push(incoming);
-    }
-    file.updated = new Date().toISOString();
-    await writeNotes(pdfPath, file);
-    return file;
+    return serializeAnnotation(notesPathFor(pdfPath), async () => {
+        const file = await readNotes(pdfPath, protectOriginal);
+        const i = file.notes.findIndex((n) => n.id === incoming.id);
+        checkRevision(expectedUpdated, file.notes[i]);
+        if (i >= 0) {
+            const old = file.notes[i] as PaperNote;
+            // 已经存在的笔记：created 保持第一次的时间，updated 用这次的时间
+            const next: PaperNote = {
+                id: old.id,
+                quote: incoming.quote,
+                body: incoming.body,
+                created: old.created,
+                updated: nextRevision(old.updated),
+            };
+            const anchor = incoming.anchor;
+            if (anchor) next.anchor = anchor;
+            file.notes[i] = next;
+        } else {
+            if (file.notes.length >= MAX_NOTES_PER_PAPER) throw new NoteError(`笔记太多了（上限 ${MAX_NOTES_PER_PAPER} 条）`, 'too-many-notes');
+            file.notes.push(incoming);
+        }
+        file.updated = nextRevision(file.updated);
+        await writeNotes(pdfPath, file);
+        return file;
+    });
 }
 
-/** 删除一条；找不到就当作已删除（幂等，避免双开两边点删除时报错）。
- *  与 upsertNote 相同：整文件 read-modify-write、无锁，并发保存/删除可能丢写（见该函数注释）。 */
-export async function deleteNote(pdfPath: string, id: unknown): Promise<NotesFile> {
+export async function deleteNote(pdfPath: string, id: unknown, expectedUpdated?: unknown): Promise<NotesFile> {
     const key = typeof id === 'string' ? id.trim() : '';
     if (!key) throw new NoteError('缺少要删除的笔记 id');
-    const file = await readNotes(pdfPath);
-    const before = file.notes.length;
-    file.notes = file.notes.filter((n) => n.id !== key);
-    if (file.notes.length === before) return file;
-    file.updated = new Date().toISOString();
-    await writeNotes(pdfPath, file);
-    return file;
+    return serializeAnnotation(notesPathFor(pdfPath), async () => {
+        const file = await readNotes(pdfPath, protectOriginal);
+        checkRevision(expectedUpdated, file.notes.find(item => item.id === key));
+        const before = file.notes.length;
+        file.notes = file.notes.filter((n) => n.id !== key);
+        if (file.notes.length === before) return file;
+        file.updated = nextRevision(file.updated);
+        await writeNotes(pdfPath, file);
+        return file;
+    });
 }

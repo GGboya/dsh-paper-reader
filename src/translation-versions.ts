@@ -8,6 +8,7 @@
 import { existsSync, lstatSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import { mkdir, rename, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, extname, join } from 'node:path'
+import type { TranslationAlignment } from './translation-alignment.ts'
 import { randomBytes } from 'node:crypto'
 
 export interface VersionPaperRef { pdfPath: string; name?: string }
@@ -28,6 +29,7 @@ export interface TranslationVersionState {
   warning?: string
 }
 export interface PublishVersionInput {
+  alignment?: TranslationAlignment | null
   model?: string | null
   provider?: string | null
   endpointId?: string | null
@@ -199,6 +201,12 @@ export async function publishTranslationVersion(ref: VersionPaperRef, input: Pub
       await rename(file.source, target)
       variants[file.variant] = true
       bytes += fileBytes(target)
+    }
+    if (input.alignment) {
+      // 在 activeId 切换前随版本写入。索引是可选产物，写失败不影响已生成的 PDF。
+      try {
+        await writeFile(join(dir, 'alignment.json'), JSON.stringify(input.alignment), { flag: 'wx', mode: 0o600 })
+      } catch { console.warn('[dsh-paper-reader] 无法保存译文段落索引，将按版面定位引用') }
     }
     const version: TranslationVersion = {
       id,

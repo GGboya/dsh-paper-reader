@@ -16,7 +16,8 @@ import { readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { listPapers, paperRefFor, resolvePaper, type PaperRef } from './library.ts'
 import { ManageError, resolveTopicDir, validateTopicPath } from './library-manage.ts'
-import { chunkText, cutToCodePoint, searchChunks, type Chunk } from './search.ts'
+import { pageChunks } from './citations.ts'
+import { cutToCodePoint, searchChunks } from './search.ts'
 import type { PageSpan } from './transcribe.ts'
 
 /** 方案 §B3.2 冻结的五个上限（导出以便断言）。 */
@@ -326,8 +327,8 @@ export function buildScopeContext(dataDir: string, current: PaperRef, scope: Ask
       if (budget() < 400) { setCov(rec, 'omitted-no-room', null, 0); omitted++; noRoom++; continue }
       const body = bodyFor(ref)
       if (!body) { setCov(rec, 'no-body', null, 0); continue }
-      const chunks: Chunk[] = chunkText(body.text)
-      const pages = readPages(ref.pagesPath)
+      // 索引只对应 .txt，不可套用到保留排版的 MinerU Markdown 上。
+      const { chunks, pages } = pageChunks(body.text, body.source === '.txt' ? readPages(ref.pagesPath) : null)
       const hits = searchChunks(chunks, pages, question, MAX_HITS_PER_PAPER)
       if (hits.length === 0) {
         // 检索无命中：给开头一段作代表（显式标注），否则模型对这篇一无所知。

@@ -4,6 +4,7 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import { registerTools, type PluginConfig } from './tools.ts'
+import { citationInstructions } from './citations.ts'
 import { registerRoutes } from './host.ts'
 
 export const name = 'dsh-paper-reader'
@@ -14,6 +15,13 @@ export const inject = ['tools']
 export function apply(ctx: Context, config: PluginConfig = {}) {
   registerTools(ctx, config)
   console.log(`[dsh-paper-reader] registered tools: list_papers, transcribe_pdf, search_paper, study_progress, study_update`)
+
+  // dsh 0.2 / 0.3 的提示词服务是可选能力。自定义完整 persona 仍由宿主优先处理。
+  ctx.inject(['systemPrompt'], scope => {
+    scope.systemPrompt.section({
+      name: 'paper-reader:citations', order: 900, interpolate: false, text: citationInstructions,
+    })
+  })
 
   // webServer 是可选服务（web profile 有，headless 没有）：出现时再挂路由。
   // connection/sessionController/workspaceController/workspaceRegistry 同属 web profile（cordis 要求访问前先声明 inject）。

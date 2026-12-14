@@ -1,0 +1,57 @@
+/* 沿用阅读器的亮暗配色。目录与书签按需打开。 */
+#bar #desk-nav { color: var(--accent); }
+#desk-panel {
+  position: fixed; inset: 42px auto auto 10px; margin: 0; padding: 0; overflow: hidden;
+  width: min(354px, 100vw - 20px); max-width: none; max-height: min(65vh, 620px);
+  color: var(--text); background: var(--panel); border: 1px solid var(--border); border-radius: 13px;
+  box-shadow: 0 3px 8px #14233d10, 0 14px 48px #14233d26; font-size: 13px;
+}
+#desk-panel[open] { display: flex; flex-direction: column; }
+#desk-panel::backdrop { background: #162b4a12; }
+#desk-panel header { display: flex; align-items: center; justify-content: space-between; }
+#desk-panel header { padding: 8px 10px 8px 16px; border-bottom: 1px solid var(--border); }
+#desk-close { border: 0; color: var(--text-2); }
+#desk-close:hover { background: var(--bg); }
+#desk-nav-tools { padding: 10px 12px; border-bottom: 1px solid var(--border); overflow: auto; max-height: 20vh; flex: none; }
+#desk-mark { width: 100%; background: var(--accent-soft); color: var(--accent); border: 0; font-size: 12px; }
+#desk-mark:hover { box-shadow: inset 0 0 0 1px var(--accent); }
+#desk-bookmarks:not(:empty) { display: flex; flex-wrap: wrap; gap: 4px; padding-top: 8px; }
+#desk-rows { min-height: 0; overflow: auto; padding: 5px; }
+#desk-panel .desk-row {
+  display: flex; width: 100%; gap: 10px; justify-content: space-between; align-items: baseline;
+  border: 0; border-radius: 7px; padding: 8px 12px; font: inherit; line-height: 1.45;
+  color: var(--text); background: transparent; text-align: left; overflow-wrap: anywhere;
+}
+#desk-panel button.desk-row { cursor: pointer; }
+#desk-panel button.desk-row:disabled { color: var(--text-2); cursor: default; }
+#desk-panel button.desk-row:enabled:hover { background: var(--bg); }
+#desk-panel button.desk-row[aria-current] { color: var(--accent); background: var(--accent-soft); }
+#desk-panel .desk-row span + span { flex: none; color: var(--text-2); font-variant-numeric: tabular-nums; font-size: 12px; }
+#desk-panel #desk-bookmarks button { background: var(--bg); width: auto; font-size: 12px; }
+#desk-panel #desk-bookmarks button:hover { color: var(--accent); }
+#desk-panel .desk-hint { font-size: 12px; line-height: 1.65; color: var(--text-2); padding: 7px 11px; }
+#desk-panel .desk-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(48px, 1fr)); gap: 4px; }
+#desk-panel .desk-grid button { justify-content: center; font-variant-numeric: tabular-nums; }
+#pager [hidden], #desk-panel [hidden] { display: none; }
+#pager :is(#desk-back,#desk-forward) { color: var(--accent); }
+#main { --dock-width: clamp(304px, 30vw, 340px); }
+#main #note-window.docked {
+  position: relative; inset: auto !important; flex: 0 0 var(--dock-width); width: var(--dock-width) !important;
+  height: auto !important; min-height: 0; border: 0; border-left: 1px solid var(--border);
+  border-radius: 0; box-shadow: none;
+}
+#note-window.docked #note-head { cursor: default; }
+#note-window.docked [id^="note-grip"] { display: none; }
+#note-head { gap: 3px; }
+#note-head .tbtn { min-width: 26px; padding: 0; }
+#note-head :is(#note-dock[aria-pressed=true],#note-dock[aria-pressed=true]:hover) { color: var(--accent); background: var(--accent-soft); }
+#note-headcount { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+#note-editor { overflow-y: auto; }
+@media (max-width: 360px) {
+  #note-head { padding-inline: 6px; }
+}
+#bar:not(.focused) #focus-notes { display: none; }
+#bar.focused.mac-inset { padding-left: 84px; }
+#bar.focused #focus-toggle { margin-left: 4px; }
+#bar.focused .bar-info { gap: 5px; }
+#bar.focused #status { font-weight: 550; }

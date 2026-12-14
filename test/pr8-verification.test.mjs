@@ -536,7 +536,8 @@ test('VER-E3b /migrate 对在飞译文有 busy 门（409 busy 点名论文）', 
   putPaper(data, 'VerE3B', 'BusyPaper', 'ver-busy-body')
   const TR = await import(pathToFileURL(dist('translate.js')).href)
   const ref = L.resolvePaper(data, { topic: 'VerE3B', name: 'BusyPaper' })
-  const started = await TR.startTranslation(ref, data, { baseUrl: 'http://127.0.0.1:9/v1', apiKey: 'ver-key', model: 'ver-model' })
+  const finished = Promise.withResolvers()
+  const started = await TR.startTranslation(ref, data, { baseUrl: 'http://127.0.0.1:9/v1', apiKey: 'ver-key', model: 'ver-model' }, { onFinish: finished.resolve })
   let busy = false
   for (let i = 0; i < 100 && !busy; i++) {
     busy = TR.zhStatus(ref).busy
@@ -551,7 +552,15 @@ test('VER-E3b /migrate 对在飞译文有 busy 门（409 busy 点名论文）', 
     assert.equal(r.status, 409, `有译文在飞时 /migrate 必须 409：实际 ${r.status} ${r.txt}`)
     assert.equal(r.body?.code, 'busy', `机器码 busy：${r.txt}`)
     assert.ok((r.body?.papers ?? []).some((x) => String(x).includes('BusyPaper')), `必须点名在飞论文：${r.txt}`)
-  } finally { s.close(); rmSync(root, { recursive: true, force: true }) }
+  } finally {
+    s.close()
+    // 等模拟引擎的 --version 自检退出再清理，避免启动期间删掉程序触发真实安装。
+    if (started.started && process.platform !== 'win32') {
+      TR.cancelTranslation(ref)
+      await finished.promise
+    }
+    rmSync(root, { recursive: true, force: true })
+  }
 })
 
 // ═════════════════════════════════════════════════════════════════════════════

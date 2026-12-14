@@ -325,7 +325,7 @@ test('S3 三条入口都把「没带页码」如实传到 openPaper：原地切�
   assert.match(READER, /queuedOpenRequest = \{ topic, name, page, q \};/)
   assert.match(READER, /openPaper\(req\.topic, req\.name, \{ page: req\.page \|\| undefined, q: req\.q \|\| undefined \}\)/)
   // 首屏 bootstrap：URL 没带 page 时同样是「不带页码」
-  assert.match(READER, /await openPaper\(target\.topic, target\.name, \{ page: pPage, q: pQ \}\);/)
+  assert.match(READER, /await openPaper\(target\.topic, target\.name, \{ page: pPage, q: pQ, doc: pDoc \}\);/)
 })
 
 test('S4 页码一变（翻页 / 滚动跨页 / 跳转）都会经过 updatePager ⇒ 在那里顺手落盘', () => {
@@ -365,6 +365,7 @@ function migrateLsKeys(store) {
 test('M1 论文改名 / 专题改名：dpr.page. 键与语言版本、会话序号一起搬家；全局键不动', () => {
   const store = new Map([
     ['dpr.page.T1/P1', '{"p":7,"r":0.4}'], ['dpr.variant.T1/P1', 'zh'], ['dpr.sessionN.T1/P1', '2'],
+    ['dpr.bookmarks.T1/P1', '[{"page":3,"variant":"orig"}]'], ['dpr.askScope.T1/P1', 'topic'],
     ['dpr.page.T1X/P9', '{"p":2,"r":0}'], ['dpr.syncScroll', '0'],
   ])
   const migrate = migrateLsKeys(store)
@@ -375,6 +376,8 @@ test('M1 论文改名 / 专题改名：dpr.page. 键与语言版本、会话序�
   migrate('T2', 'X/T2', null, null)
   assert.equal(store.get('dpr.page.X/T2/P2'), '{"p":7,"r":0.4}', '专题改名：整棵前缀的阅读位置一起搬')
   assert.equal(store.has('dpr.page.T2/P2'), false)
+  assert.equal(store.get('dpr.bookmarks.X/T2/P2'), '[{"page":3,"variant":"orig"}]')
+  assert.equal(store.get('dpr.askScope.X/T2/P2'), 'topic')
   assert.equal(store.get('dpr.page.T1X/P9'), '{"p":2,"r":0}', '同前缀的别的专题（T1X）不得被误伤')
   assert.equal(store.get('dpr.syncScroll'), '0', '全局键不动')
 })

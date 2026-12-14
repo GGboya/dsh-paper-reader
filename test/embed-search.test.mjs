@@ -1017,3 +1017,24 @@ test('J6 工具层：重排失败退回融合序 top-k（不再按文档序截�
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('J7 只配重排而服务失败时，论文后半部的强关键词命中也要保留，结果与普通关键词检索相同', async () => {
+  const dir = tempDir()
+  const old = process.env.TYPESAFE_API_KEY
+  delete process.env.TYPESAFE_API_KEY
+  try {
+    const text = [1, 2, 3, 4, 5, 6].map(n => 'seconds '.repeat(n) + 'other '.repeat(180) +
+      (n === 5 ? 'A measurement took 1283 seconds.' : '')).join('\n\n')
+    const pdf = seedPaper(dir, text, 'pdfjs')
+    const args = { path: pdf, query: '1283 seconds', k: 2 }
+    const base = await makeSearchTool(dir, {}).execute(args, {})
+    assert.deepEqual(base.hits.map(h => h.chunk), [5, 6])
+    const tool = makeSearchTool(dir, { typesafe: { apiKey: 'test-key', baseUrl: 'http://127.0.0.1:1', deadlineMs: 100 } })
+    const result = await tool.execute(args, {})
+    assert.equal(result.reranked, false)
+    assert.deepEqual(result.hits, base.hits)
+  } finally {
+    if (old !== undefined) process.env.TYPESAFE_API_KEY = old
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

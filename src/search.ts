@@ -87,7 +87,10 @@ export interface SearchHit {
 
 /** 关键词检索：按词项出现频次 × 词长打分，top-k 后按原文顺序返回（移植 pdfqa）。 */
 export function searchChunks(chunks: Chunk[], pages: PageSpan[] | null, query: string, k = 5): SearchHit[] {
-  const terms = query.toLowerCase().split(/\s+/).filter(Boolean)
+  const phrase = query.toLowerCase().trim().replace(/\s+/g, ' ')
+  const terms = phrase.split(' ').filter(Boolean)
+  // 每个词的频次乘词长至多等于片段长度。完整短语加分高于任一片段的词频分。
+  const bonus = terms.length > 1 ? 1 + terms.length * chunks.reduce((max, c) => Math.max(max, c.text.length), 0) : 0
   const hits: SearchHit[] = []
   for (const chunk of chunks) {
     const lc = chunk.text.toLowerCase()
@@ -95,6 +98,8 @@ export function searchChunks(chunks: Chunk[], pages: PageSpan[] | null, query: s
     for (const t of terms) {
       score += countOccurrences(lc, t) * t.length // 长词权重高
     }
+    // 多词短语的完整命中优先于只重复出现某个常见词的页面（如 1283 seconds）。
+    if (terms.length > 1 && lc.replace(/\s+/g, ' ').includes(phrase)) score += bonus
     if (score > 0) hits.push({ chunk, score, page: pageForOffset(pages, chunk.start) })
   }
   hits.sort((a, b) => b.score - a.score)
@@ -115,13 +120,14 @@ function countOccurrences(haystack: string, needle: string): number {
 }
 
 /** 格式化检索结果给模型消费（带页码 + 片段编号）。 */
-export function formatHits(hits: SearchHit[], totalChunks: number, query: string): string {
+export function formatHits(hits: (SearchHit & { citation?: string | undefined; quote?: string | undefined })[], totalChunks: number, query: string): string {
   if (hits.length === 0) {
     return `没有找到与 "${query}" 相关的片段，请换关键词（建议用英文术语或章节号）`
   }
   const parts = [`共 ${totalChunks} 个片段，以下按原文顺序返回最相关的 ${hits.length} 个：\n`]
   for (const h of hits) {
     const where = h.page != null ? `（第 ${h.page} 页）` : ''
+    if (h.citation) parts.push('可引用 ' + h.citation + (h.quote ? ' 对应原句「' + h.quote + '」' : '（仅定位到页）'))
     parts.push(`=== 片段 ${h.chunk.index}/${totalChunks}${where} ===\n${h.chunk.text}\n`)
   }
   return parts.join('\n')

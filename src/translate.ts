@@ -9,6 +9,7 @@
 import { execFile, spawn } from 'node:child_process';
 import { existsSync, closeSync, fstatSync, openSync, readSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import { collectAlignment } from './translation-alignment.js';
 import { listTranslationVersions, publishTranslationVersion, translationVariantPath } from './translation-versions.js';
 import { join, dirname, basename, extname, isAbsolute } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
@@ -702,6 +703,7 @@ async function launch(ref: TranslatePaperRef, dataDir: string, endpoint: Transla
                         provider: metadata.provider ?? null,
                         endpointId: metadata.endpointId ?? null,
                         files: outputs,
+                        alignment: await collectAlignment(workParent, outputStem),
                     });
                     if (!version.variants.zh && !version.variants.dual) throw new Error('译文版本发布失败：没有可用变体');
                     // 发布完成才回收本次工作目录，失败时保留现场和日志。

@@ -11,8 +11,9 @@
 // 锚点约定与笔记完全一致：`anchor = {page, start, end, doc?}` 是「该页文本层拼接串」里的字符区间，
 // 由阅读器在划词时算出来，这里只当不透明数据校验范围（复用 notes.ts 的 normalizeAnchor）。
 
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
-import { dirname } from 'node:path';
+import {
+    checkRevision, loadAnnotations, nextRevision, protectOriginal, serializeAnnotation, writeAnnotations, type ReportProblem,
+} from './annotation-store.ts';
 import { randomUUID } from 'node:crypto';
 import { normalizeAnchor, type NoteAnchor } from './notes.ts';
 
@@ -62,24 +63,19 @@ export function isHighlightError(err: unknown): err is HighlightError {
     return err instanceof HighlightError;
 }
 
-function emptyFile(): HighlightsFile {
-    return { v: 1, updated: null, highlights: [] };
-}
-
 function isColor(v: unknown): v is HighlightColor {
     return (HIGHLIGHT_COLORS as readonly string[]).includes(v as string);
 }
 
 /** 只保留形状正确的条目（坏数据不连累整份文件）：没有合法锚点 / 颜色的条目丢弃。 */
-function normalizeHighlight(raw: unknown): PaperHighlight | null {
+function normalizeHighlight(raw: unknown, fallbackTime: string): PaperHighlight | null {
     if (!raw || typeof raw !== 'object') return null;
     const o = raw as Record<string, unknown>;
     if (typeof o.id !== 'string' || !o.id || o.id.length > 80) return null;
     if (!isColor(o.color)) return null;
     const anchor = normalizeAnchor(o.anchor);
     if (!anchor) return null;
-    const now = new Date().toISOString();
-    const created = typeof o.created === 'string' && o.created ? o.created : now;
+    const created = typeof o.created === 'string' && o.created ? o.created : fallbackTime;
     return {
         id: o.id,
         quote: typeof o.quote === 'string' ? o.quote.slice(0, MAX_QUOTE) : '',
@@ -91,44 +87,15 @@ function normalizeHighlight(raw: unknown): PaperHighlight | null {
     };
 }
 
-/** 读：文件不存在 → 空文件；坏 JSON → 空文件（高亮坏了也别让阅读器打不开论文）。 */
-export async function readHighlights(pdfPath: string): Promise<HighlightsFile> {
-    const path = highlightsPathFor(pdfPath);
-    let raw: string;
-    try {
-        raw = await readFile(path, 'utf8');
-    } catch {
-        return emptyFile();
-    }
-    let parsed: unknown;
-    try {
-        parsed = JSON.parse(raw);
-    } catch {
-        return emptyFile();
-    }
-    const o = (parsed && typeof parsed === 'object' ? parsed : {}) as Record<string, unknown>;
-    const list = Array.isArray(o.highlights) ? o.highlights : [];
-    const highlights: PaperHighlight[] = [];
-    for (const item of list) {
-        const h = normalizeHighlight(item);
-        if (h) highlights.push(h);
-    }
-    return {
-        v: 1,
-        updated: typeof o.updated === 'string' ? o.updated : null,
-        highlights: highlights.slice(0, MAX_HIGHLIGHTS_PER_PAPER),
-    };
+export async function readHighlights(pdfPath: string, report?: ReportProblem): Promise<HighlightsFile> {
+    const { updated, items } = await loadAnnotations(
+        highlightsPathFor(pdfPath), 'highlights', normalizeHighlight, MAX_HIGHLIGHTS_PER_PAPER, report,
+    );
+    return { v: 1, updated, highlights: items };
 }
 
-/** 写：先写同目录临时文件再 rename（半截文件永远不会被读到）。
- *  临时名必须是 `${path}.tmp-<pid>-<hex>`：library-manage.ts 的 TMP_RE 只认这种形态，
- *  中断残留才会被 listArtifacts / 删除 / 改名当作这篇文献的临时产物一并处理。 */
 export async function writeHighlights(pdfPath: string, file: HighlightsFile): Promise<void> {
-    const path = highlightsPathFor(pdfPath);
-    await mkdir(dirname(path), { recursive: true });
-    const tmp = `${path}.tmp-${process.pid}-${randomUUID().slice(0, 8)}`;
-    await writeFile(tmp, JSON.stringify(file, null, 2) + '\n', 'utf8');
-    await rename(tmp, path);
+    await writeAnnotations(highlightsPathFor(pdfPath), file);
 }
 
 /** 校验「用户提交的一条高亮」：id 可空（新建由服务端发）；锚点与颜色必填，批注可空。 */
@@ -150,36 +117,39 @@ export function validateHighlightInput(raw: unknown): PaperHighlight {
     };
 }
 
-/** 新建或更新一条（按 id 判重）；返回整份文件，客户端整体替换即可。
- *  已知限制与 notes.ts 相同：整文件 read-modify-write、无跨进程锁（单用户插件，接受）。 */
-export async function upsertHighlight(pdfPath: string, input: unknown): Promise<HighlightsFile> {
+export async function upsertHighlight(pdfPath: string, input: unknown, expectedUpdated?: unknown): Promise<HighlightsFile> {
     const incoming = validateHighlightInput(input);
-    const file = await readHighlights(pdfPath);
-    const i = file.highlights.findIndex((h) => h.id === incoming.id);
-    if (i >= 0) {
-        // 已经存在的高亮：created 保持第一次的时间，updated 用这次的时间
-        const old = file.highlights[i] as PaperHighlight;
-        file.highlights[i] = { ...incoming, created: old.created, updated: new Date().toISOString() };
-    } else {
-        if (file.highlights.length >= MAX_HIGHLIGHTS_PER_PAPER) {
-            throw new HighlightError(`高亮太多了（上限 ${MAX_HIGHLIGHTS_PER_PAPER} 条）`, 'too-many-highlights');
+    return serializeAnnotation(highlightsPathFor(pdfPath), async () => {
+        const file = await readHighlights(pdfPath, protectOriginal);
+        const i = file.highlights.findIndex((h) => h.id === incoming.id);
+        checkRevision(expectedUpdated, file.highlights[i]);
+        if (i >= 0) {
+            // 已经存在的高亮：created 保持第一次的时间，updated 用这次的时间
+            const old = file.highlights[i] as PaperHighlight;
+            file.highlights[i] = { ...incoming, created: old.created, updated: nextRevision(old.updated) };
+        } else {
+            if (file.highlights.length >= MAX_HIGHLIGHTS_PER_PAPER) {
+                throw new HighlightError(`高亮太多了（上限 ${MAX_HIGHLIGHTS_PER_PAPER} 条）`, 'too-many-highlights');
+            }
+            file.highlights.push(incoming);
         }
-        file.highlights.push(incoming);
-    }
-    file.updated = new Date().toISOString();
-    await writeHighlights(pdfPath, file);
-    return file;
+        file.updated = nextRevision(file.updated);
+        await writeHighlights(pdfPath, file);
+        return file;
+    });
 }
 
-/** 删除一条；找不到就当作已删除（幂等）。 */
-export async function deleteHighlight(pdfPath: string, id: unknown): Promise<HighlightsFile> {
+export async function deleteHighlight(pdfPath: string, id: unknown, expectedUpdated?: unknown): Promise<HighlightsFile> {
     const key = typeof id === 'string' ? id.trim() : '';
     if (!key) throw new HighlightError('缺少要删除的高亮 id');
-    const file = await readHighlights(pdfPath);
-    const before = file.highlights.length;
-    file.highlights = file.highlights.filter((h) => h.id !== key);
-    if (file.highlights.length === before) return file;
-    file.updated = new Date().toISOString();
-    await writeHighlights(pdfPath, file);
-    return file;
+    return serializeAnnotation(highlightsPathFor(pdfPath), async () => {
+        const file = await readHighlights(pdfPath, protectOriginal);
+        checkRevision(expectedUpdated, file.highlights.find(item => item.id === key));
+        const before = file.highlights.length;
+        file.highlights = file.highlights.filter((h) => h.id !== key);
+        if (file.highlights.length === before) return file;
+        file.updated = nextRevision(file.updated);
+        await writeHighlights(pdfPath, file);
+        return file;
+    });
 }

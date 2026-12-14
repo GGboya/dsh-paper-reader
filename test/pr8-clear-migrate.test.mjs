@@ -11,6 +11,7 @@
 //
 // 约定：只 import dist/*.js（跑前 build）；破坏性实验一律 mkdtemp 临时库；不碰真实文献库。
 
+import { waitForFakeBabeldoc } from './wait-for-fake-babeldoc.mjs'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
@@ -190,6 +191,7 @@ test('D3 /topic/clear：子专题里有生成中译文 → 409 translation-busy�
     const ref = L.resolvePaper(data, { topic: 'T/Sub', name: 'P2' })
     const started = await startTranslation(ref, data, { baseUrl: 'http://127.0.0.1:9/v1', apiKey: 'k', model: 'm' })
     assert.equal(started.started, true, JSON.stringify(started))
+    await waitForFakeBabeldoc(fake.pidFile)
     assert.equal(zhStatus(ref).busy, true, '前置：翻译必须处于真实 busy 状态')
     const before = snap(join(data, 'T'))
     const r = await post('/api/library/topic/clear', { topic: 'T', confirmName: 'T' })
@@ -368,6 +370,7 @@ test('E3b /migrate 的 busy 门：有生成中译文 → 409 busy 且不执行�
     const ref = L.resolvePaper(data, { topic: 'T', name: 'P' })
     const started = await startTranslation(ref, data, { baseUrl: 'http://127.0.0.1:9/v1', apiKey: 'k', model: 'm' })
     assert.equal(started.started, true, JSON.stringify(started))
+    await waitForFakeBabeldoc(fake.pidFile)
     // 只对论文专题目录做快照：翻译流水线会惰性创建 `.pdf2zh-tmp` 之类的草稿目录（与迁移无关）。
     const before = snap(join(data, 'T'))
     const r = await post('/api/library/migrate', { confirm: 'migrate-library' })

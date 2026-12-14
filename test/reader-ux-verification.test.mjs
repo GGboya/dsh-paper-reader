@@ -9,6 +9,7 @@
 // 所有破坏性用例都在 mkdtempSync 造的临时文献库里跑；真实文献库只读（复制样本，不改一个字节）。
 // 只 import dist/*.js（跑前 npm run build）。
 
+import { waitForFakeBabeldoc } from './wait-for-fake-babeldoc.mjs'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
@@ -1555,6 +1556,7 @@ test('VB8[B10] 翻译进行中 → 409 translation-busy（用假 babeldoc 造真
     const ref = resolvePaper(dataDir, { topic: 'tx', name: 'paper' })
     const started = await startTranslation(ref, dataDir, { baseUrl: 'http://127.0.0.1:9/v1', apiKey: 'k', model: 'm' })
     assert.equal(started.started, true, JSON.stringify(started))
+    await waitForFakeBabeldoc(pidFile)
     assert.equal(zhStatus(ref).busy, true, '启动后必须处于 busy（契约 S8 的前置）')
 
     const plan = await fetch(`${base}/api/library/paper/delete-plan?topic=tx&name=paper`).then((r) => r.json())

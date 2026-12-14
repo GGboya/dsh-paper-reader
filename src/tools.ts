@@ -6,7 +6,8 @@ import { listPapers, listTopics, resolvePaper, type PaperRef } from './library.t
 import { ensurePaperPdf } from './zotero.ts'
 import { ensureLibraryDir, parsePaperSessionId, resolveLibraryDir } from './storage-config.ts'
 import { transcribePaper, readTranscript, type SourceArg } from './transcribe.ts'
-import { chunkText, queryVariantsFor, searchChunksMulti, formatHits } from './search.ts'
+import { citationLink, chunkQuote, pageChunks } from './citations.ts'
+import { queryVariantsFor, searchChunksMulti, formatHits } from './search.ts'
 import { readTranscriptMeta } from './transcribe.ts'
 import { EMBED_DEFAULTS, embeddingsPathFor, embeddingRecallFor, fuseHybridCandidates, type EmbedConfig } from './embed.ts'
 import { resolveEmbedConfig } from './embed-config.ts'
@@ -87,7 +88,7 @@ const readerUrlSchema = {
   oneOf: [{ type: 'string' }, { type: 'null' }],
   required: true,
   description:
-    '阅读器链接基址。引用页码时在末尾拼 &page=N 生成跳转链接；要定位到具体段落再拼 &q=<该段落原文短引文，3~8个词，URL编码>，点击会高亮对应片段。为 null 时本次不带链接。',
+    '阅读器链接基址。优先照抄 search_paper 返回的 citation。只有页码时可在基址末尾拼 &page=N。为 null 时本次不带链接。',
 } as const
 
 /** render 文本尾部统一带出的链接基址行（preset 规定了用法，这里只暴露值）。 */
@@ -257,7 +258,7 @@ export function registerTools(ctx: Context, config: PluginConfig) {
     name: 'search_paper',
     description:
       '在论文全文中按关键词检索相关片段，返回带页码的原文片段。' +
-      '当需要论文的具体内容（定义、算法步骤、章节细节、数据）时使用，基于检索到的原文回答并注明页码。' +
+      '当需要论文的具体内容（定义、算法步骤、章节细节、数据）时使用，核对原文后在事实旁原样引用对应的 Markdown 页码链接。' +
       '关键词建议：用论文中的英文术语、章节号（如 "Section 3.1"）或概念名，不要用完整长句；找不到时换同义词或更短的词重试。' +
       '论文未转录时会自动先转录。' +
       '（配置了嵌入端点时额外做语义召回；未配置则纯关键词，与改造前一致）',
@@ -306,9 +307,11 @@ export function registerTools(ctx: Context, config: PluginConfig) {
                 page: {
                   oneOf: [{ type: 'integer' }, { type: 'null' }],
                   required: true,
-                  description: '片段起始页码；无页码索引时为 null。',
+                  description: '片段所在的原 PDF 页码；无可靠索引时为 null。',
                 },
                 text: { type: 'string', required: true },
+                citation: { type: 'string', description: '可直接复制的 Markdown 引用，跟随阅读语言。' },
+                quote: { type: 'string', description: '链接定位的原文短句。无可靠短句时仅定位到页。' },
               },
               additionalProperties: false,
             },
@@ -317,6 +320,13 @@ export function registerTools(ctx: Context, config: PluginConfig) {
         },
         additionalProperties: false,
       },
+      // dsh 将 presentationMeta 与本次工具结果一起回放。只记实际命中页，正文、引文和地址都不重复保存。
+      presentationMeta: (_args, value) => ({
+        dprSearch: {
+          paper: value.paper,
+          pages: [...new Set(value.hits.flatMap(h => h.page === null ? [] : [h.page]))],
+        },
+      }),
       render: (_args, value) => {
         const notes: string[] = []
         if (value.compactQuery) {
@@ -336,12 +346,13 @@ export function registerTools(ctx: Context, config: PluginConfig) {
                   chunk: { index: h.chunk, start: 0, end: 0, text: h.text },
                   score: 0,
                   page: h.page,
+                  citation: h.citation, quote: h.quote,
                 })),
                 value.totalChunks,
                 value.query,
               ) +
               (notes.length ? '\n' + notes.join('\n') : '') +
-              readerUrlLine(value.readerUrl),
+              (value.hits.some(h => h.citation) ? '' : readerUrlLine(value.readerUrl)),
           },
         ]
       },
@@ -356,7 +367,7 @@ export function registerTools(ctx: Context, config: PluginConfig) {
         cached = await readTranscript(ref)
       }
       if (!cached) throw new Error('转录失败，无法检索')
-      const chunks = chunkText(cached.text, 1500)
+      const { chunks, pages } = pageChunks(cached.text, cached.pages)
       const k = Math.max(1, Math.min(args.k ?? 5, 8))
       // 折叠项 1（查询侧 LaTeX 归一化）：投影侧只对 MinerU 产物做紧凑写法归一化，
       // 因此查询侧的同名变体也**只对 MinerU 来源的论文**追加；原查询永远保留 →
@@ -370,13 +381,13 @@ export function registerTools(ctx: Context, config: PluginConfig) {
       const embedCfg = await resolveEmbedConfig(config.embed)
       const wideRecall = Boolean(rerankClient) || embedCfg.enabled
       const recallSize = wideRecall ? Math.max(k, shortlistSize) : k
-      let hits = searchChunksMulti(chunks, cached.pages, variants, recallSize)
+      let hits = searchChunksMulti(chunks, pages, variants, recallSize)
       // 嵌入召回：惰性（首次检索该论文才算）+ 缓存（<论文>.embeddings.json）；失败只影响本次召回。
       const embedding = await embeddingRecallFor({
         configured: embedCfg.enabled,
         cachePath: embeddingsPathFor(ref.txtPath),
         chunks,
-        pages: cached.pages,
+        pages,
         query: args.query,
         chunkSize: 1500,
         limit: embedCfg.cfg.candidateSize ?? EMBED_DEFAULTS.candidateSize,
@@ -396,7 +407,6 @@ export function registerTools(ctx: Context, config: PluginConfig) {
       // 融合层若先按原文排序，下面 slice(0, k) 会按文档位置截取，把最相关的片段挤出去）。
       const fused = embedding.hits.length > 0
       if (fused) hits = fuseHybridCandidates(hits, embedding.hits, recallSize)
-      if (!wideRecall) hits = hits.slice(0, k)
       if (embedding.degraded) {
         console.warn('[dsh-paper-reader] 嵌入检索降级为纯关键词:', embedding.degraded)
       }
@@ -406,20 +416,28 @@ export function registerTools(ctx: Context, config: PluginConfig) {
           hits = await rerankHits(rerankClient, args.query, hits, k, config.typesafe?.deadlineMs ?? 1500)
           reranked = true
         } catch (e) {
-          // 超预算/网络/鉴权任何失败都退回关键词 top-k（结果已算好，零成本降级）
-          console.warn('[dsh-paper-reader] 检索重排失败，退回关键词排序:', e)
-          hits = hits.slice(0, k)
+          console.warn('[dsh-paper-reader] 检索重排失败，退回本地排序:', e)
         }
       }
-      if (!reranked) hits = hits.slice(0, k)
-      // 展示序：融合路径在**选定 top-k 之后**恢复原文顺序（重排成功路径在 rerankHits 内部已做）；
-      // 纯关键词路径维持相关性序不变（既有行为，未配置嵌入/重排时逐字节一致）。
-      if (fused && !reranked) hits = hits.slice().sort((a, b) => a.chunk.index - b.chunk.index)
+      if (!reranked && hits.length > k) {
+        // 关键词的宽召回已按页序排列。重排或嵌入不可用时先恢复相关性，避免截掉靠后的强命中。
+        // 融合候选已是 RRF 相关性序，不能按单路的 score 重排。
+        if (!fused) hits.sort((a, b) => b.score - a.score || a.chunk.index - b.chunk.index)
+        hits = hits.slice(0, k)
+      }
+      if (!reranked && wideRecall) hits.sort((a, b) => a.chunk.index - b.chunk.index)
+      const base = readerUrl(ref)
       return {
         paper: `${ref.topic}/${ref.name}`,
         query: args.query,
         totalChunks: chunks.length,
-        hits: hits.map((h) => ({ chunk: h.chunk.index, page: h.page, text: h.chunk.text })),
+        hits: hits.map(({ chunk, page }) => {
+          const hit = { chunk: chunk.index, page, text: chunk.text }
+          if (!base || page === null) return hit
+          const span = pages?.find(p => p.page === page)
+          const quote = span ? chunkQuote(cached.text, chunk, span, args.query) : ''
+          return { ...hit, citation: citationLink(base, page, quote), ...(quote ? { quote } : {}) }
+        }),
         reranked,
         compactQuery: compact,
         embedding: {
@@ -428,7 +446,7 @@ export function registerTools(ctx: Context, config: PluginConfig) {
           fromCache: embedding.fromCache,
           degraded: embedding.degraded,
         },
-        readerUrl: readerUrl(ref),
+        readerUrl: base,
       }
     },
   }))

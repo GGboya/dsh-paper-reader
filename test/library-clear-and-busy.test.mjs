@@ -10,6 +10,7 @@
 //
 // 只 import dist/*.js（跑前 `npm run build`）；破坏性实验一律在 mkdtemp 临时库，绝不碰真实文献库。
 
+import { waitForFakeBabeldoc } from './wait-for-fake-babeldoc.mjs'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
@@ -419,6 +420,7 @@ test('B5 clear 的翻译前置：正在生成译文 → 409 translation-busy（p
     const ref = resolvePaper(dataDir, { topic, name: 'paper' })
     const started = await startTranslation(ref, dataDir, { baseUrl: 'http://127.0.0.1:9/v1', apiKey: 'k', model: 'm' })
     assert.equal(started.started, true, JSON.stringify(started))
+    await waitForFakeBabeldoc(pidFile)
     // 只对**专题目录**做逐字节快照：翻译草稿目录 `.pdf2zh-tmp` 是那个假 babeldoc 进程自己
     // 惰性创建的，与本次清空请求无关（不把它算进不变量）。
     const before = snap(join(dataDir, topic))

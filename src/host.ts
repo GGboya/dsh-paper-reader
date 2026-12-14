@@ -74,6 +74,7 @@ import {
   type ZoteroImportPlanSkip,
   type ZoteroImportResult,
 } from './zotero.ts'
+import { alignmentPage } from './translation-alignment.ts'
 import { activateTranslationVersion, deleteTranslationVersion, listTranslationVersions } from './translation-versions.ts'
 import {
   clearTranslateConfig,
@@ -131,6 +132,7 @@ import {
   runMigrationAsync,
 } from './migrate.ts'
 import { noteOrigin } from './origin.ts'
+import { AnnotationError } from './annotation-store.ts'
 import { deleteNote, isNoteError, readNotes, upsertNote } from './notes.ts'
 import { deleteHighlight, isHighlightError, readHighlights, upsertHighlight } from './highlights.ts'
 import {
@@ -507,9 +509,17 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
    * `busy` 更短且与既有 `translation-busy`/`session-running` 的短词风格一致；前端 errText 已按 `busy` 对齐。
    */
   const inflight = new Set<string>()
+  // 多个标注写入可排队；从入队到落盘全程阻止受影响的改名、移动、删除和搬迁。
+  const annotationWrites = new Map<string, number>()
   const withInflight = async (key: string, res: Res, fn: () => Promise<void>): Promise<void> => {
     if (zoteroImport.running && key === 'migrate\u0000library') {
       json(res, 409, { error: '请等待 Zotero 导入完成后再迁移文献库', code: 'busy' })
+      return
+    }
+    const [kind, ...segments] = key.split('\u0000')
+    const subject = segments.join('/')
+    if ([...annotationWrites.keys()].some(p => kind === 'migrate' || p === subject || p.startsWith(subject + '/'))) {
+      json(res, 409, { error: '正在保存标注，请稍后重试', code: 'busy' })
       return
     }
     if (inflight.has(key)) {
@@ -588,6 +598,25 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
       if (subject === scopePath || subject.startsWith(scopePath + '/') || scopePath.startsWith(subject + '/')) return true
     }
     return false
+  }
+
+  const saveAnnotation = async (ref: PaperRef, res: Res, save: () => Promise<unknown>) => {
+    const key = `${ref.topic}/${ref.name}`
+    if (scopeBusy(key)) {
+      json(res, 409, { error: '文献正在移动或删除，请稍后再保存标注', code: 'busy' })
+      return
+    }
+    annotationWrites.set(key, (annotationWrites.get(key) ?? 0) + 1)
+    try {
+      json(res, 200, await save())
+    } catch (err) {
+      if (!(err instanceof AnnotationError)) throw err
+      json(res, 409, { error: err.message, code: err.code })
+    } finally {
+      const remaining = (annotationWrites.get(key) ?? 1) - 1
+      if (remaining) annotationWrites.set(key, remaining)
+      else annotationWrites.delete(key)
+    }
   }
 
   /** 全库在飞译文（评审 E3 的 busy 门）：迁移会搬走这些论文的产物，必须等它们完成。 */
@@ -673,6 +702,17 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
         'cache-control': 'no-cache',
       })
       res.end(html)
+      return
+    }
+
+    // 仅暴露阅读器模块，不把静态路由扩展到整个插件目录。
+    if (['/desk.js', '/desk.css', '/evidence.js'].includes(sub) && req.method === 'GET') {
+      const asset = await readFile(new URL('.' + sub, readerHtml))
+      res.writeHead(200, {
+        'content-type': sub.endsWith('.js') ? 'text/javascript; charset=utf-8' : 'text/css; charset=utf-8',
+        'cache-control': 'no-cache',
+      })
+      res.end(asset)
       return
     }
 
@@ -1484,7 +1524,9 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
       const u = new URL(url)
       u.searchParams.delete('path')
       const ref = locate(u)
-      json(res, 200, await readNotes(ref.pdfPath))
+      let warning: string | undefined
+      const file = await readNotes(ref.pdfPath, message => { warning = message })
+      json(res, 200, { ...file, warning })
       return
     }
     if (sub === '/api/notes' && req.method === 'POST') {
@@ -1499,6 +1541,7 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
         action?: string
         id?: string
         note?: unknown
+        expectedUpdated?: unknown
         path?: unknown
       }
       try {
@@ -1509,10 +1552,9 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
         // 写路径只认 topic + name：显式拒绝 path（与删除/重命名路由同一形态）
         if (rejectWritePath(body, res)) return
         const ref = locateForWrite({ topic: body.topic, name: body.name })
-        const file = body.action === 'delete'
-          ? await deleteNote(ref.pdfPath, body.id)
-          : await upsertNote(ref.pdfPath, body.note)
-        json(res, 200, file)
+        await saveAnnotation(ref, res, () => body.action === 'delete'
+          ? deleteNote(ref.pdfPath, body.id, body.expectedUpdated)
+          : upsertNote(ref.pdfPath, body.note, body.expectedUpdated))
       } catch (err) {
         if (isNoteError(err)) {
           json(res, 400, { error: err.message, code: err.code })
@@ -1533,7 +1575,9 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
       const u = new URL(url)
       u.searchParams.delete('path')
       const ref = locate(u)
-      json(res, 200, await readHighlights(ref.pdfPath))
+      let warning: string | undefined
+      const file = await readHighlights(ref.pdfPath, message => { warning = message })
+      json(res, 200, { ...file, warning })
       return
     }
     if (sub === '/api/highlights' && req.method === 'POST') {
@@ -1548,6 +1592,7 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
         action?: string
         id?: string
         highlight?: unknown
+        expectedUpdated?: unknown
         path?: unknown
       }
       try {
@@ -1557,10 +1602,9 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
         }
         if (rejectWritePath(body, res)) return
         const ref = locateForWrite({ topic: body.topic, name: body.name })
-        const file = body.action === 'delete'
-          ? await deleteHighlight(ref.pdfPath, body.id)
-          : await upsertHighlight(ref.pdfPath, body.highlight)
-        json(res, 200, file)
+        await saveAnnotation(ref, res, () => body.action === 'delete'
+          ? deleteHighlight(ref.pdfPath, body.id, body.expectedUpdated)
+          : upsertHighlight(ref.pdfPath, body.highlight, body.expectedUpdated))
       } catch (err) {
         if (isHighlightError(err)) {
           json(res, 400, { error: err.message, code: err.code })
@@ -1904,6 +1948,14 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
         apiKeyHint: source === 'harness' ? '由 Harness 管理' : endpoint.apiKey ? maskApiKey(endpoint.apiKey) : null,
         endpointSource: source,
       })
+      return
+    }
+
+    if (sub === '/api/zh/alignment' && req.method === 'GET') {
+      const ref = locate(url)
+      const version = url.searchParams.get('version') || ''
+      const pairs = await alignmentPage(ref, version, Number(url.searchParams.get('page')), Number(url.searchParams.get('total')))
+      json(res, 200, { pairs })
       return
     }
 
