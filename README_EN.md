@@ -35,6 +35,7 @@ A [DeepSeek Harness (dsh)](https://github.com/deepseek-ai/deepseek-harness) plug
 - 🌙 **PDF dark mode**: follows the dsh theme with four strength presets (whole-page inversion, so photos desaturate and shift — a known cost, one click to turn off)
 - 🖍️ **Selection highlights**: select text and click a color dot to highlight it (yellow / green / blue / pink, optional comment), in the original, Chinese and bilingual views alike; listed together with notes in one window, as plain files next to the paper that travel with it
 - 💾 **Configurable storage directory**: the library defaults to the system drive; move it to another disk under Settings → Paper Reader → Storage directory — effective on save, existing papers can come along (the old directory is not deleted automatically)
+- 📥 **Import from Zotero**: collections map to topics, items map to papers and are named by title; import mode is selectable — **Reference only (default, no PDF copy) / Copy on first use / Copy on import** — read-only for Zotero (requires Zotero running with its local API enabled)
 
 > Prerequisites, costs, and known limits of every feature live in [docs/features_EN.md](docs/features_EN.md); read the relevant section before configuring MinerU, embeddings, or translation endpoints.
 
@@ -82,7 +83,7 @@ dsh plugin --profile web add @ggboy123/dsh-paper-reader@latest   # same command 
 ## Data & safety
 
 - Everything is a local file: the library defaults to `~/.dsh-paper-reader/data` (if the system drive is tight on space, change it under **Settings → Paper Reader → Storage directory** — takes effect on save and can move existing papers; also configurable in the profile); the plugin's own endpoint credentials live in `$DSH_HOME/.dsh-paper-reader/` (mode 0600, masked in the UI)
-- Deletion = **moved to trash** `data/.trash/` (with a manifest; the trash button at the top of the sidebar restores entries or deletes them forever); it handles every artifact of the paper: `<paper>.pdf`, `.txt`, `.pages.json`, `.transcript.json`, `.mineru.md`, `.mineru.json`, `.embeddings.json`, `.study.json`, `.notes.json`, `.highlights.json`, plus translation variants `<paper>-en.pdf` / `-zh.pdf` / `-dual.pdf` (including leftover `.tmp-*`); chat history is not deleted
+- Deletion = **moved to trash** `data/.trash/` (with a manifest; the trash button at the top of the sidebar restores entries or deletes them forever); it handles every artifact of the paper: `<paper>.pdf`, `.txt`, `.pages.json`, `.transcript.json`, `.mineru.md`, `.mineru.json`, `.embeddings.json`, `.study.json`, `.notes.json`, `.highlights.json`, `.zotero.json` (Zotero import provenance), plus translation variants `<paper>-en.pdf` / `-zh.pdf` / `-dual.pdf` (including leftover `.tmp-*`); chat history is not deleted
 - Papers with a running session or an in-flight translation are refused up front; path traversal is rejected and mid-way failures roll back
 
 ## Contributing

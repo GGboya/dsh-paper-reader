@@ -3,6 +3,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { listPapers, listTopics, resolvePaper, type PaperRef } from './library.ts'
+import { ensurePaperPdf } from './zotero.ts'
 import { ensureLibraryDir, parsePaperSessionId, resolveLibraryDir } from './storage-config.ts'
 import { transcribePaper, readTranscript, type SourceArg } from './transcribe.ts'
 import { chunkText, queryVariantsFor, searchChunksMulti, formatHits } from './search.ts'
@@ -235,6 +236,8 @@ export function registerTools(ctx: Context, config: PluginConfig) {
     execute: async (args, exec) => {
       const ref = locate(args, exec)
       const mineru = await resolveMineruConfig(config.mineru)
+      // 引用模式：转录读 Zotero 里的 PDF（产物仍落文献库）
+      ref.pdfSource = await ensurePaperPdf(ref)
       const t = await transcribePaper(ref, { force: args.force === true, source: sourceArg(args.source), mineru })
       return {
         paper: `${ref.topic}/${ref.name}`,
@@ -348,6 +351,7 @@ export function registerTools(ctx: Context, config: PluginConfig) {
       let cached = await readTranscript(ref)
       if (!cached) {
         const mineru = await resolveMineruConfig(config.mineru)
+        ref.pdfSource = await ensurePaperPdf(ref)
         await transcribePaper(ref, { source: 'auto', mineru })
         cached = await readTranscript(ref)
       }

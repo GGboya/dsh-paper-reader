@@ -63,6 +63,17 @@ import {
 import { MineruError, sanitizeDetail } from './mineru.ts'
 import { readTranscript, transcribePaper, ScannedPdfError, ShortTextError, type SourceArg } from './transcribe.ts'
 import { cancelTranslation, pdfVariantPath, restartTranslation, startTranslation, zhStatus } from './translate.ts'
+import {
+  ensurePaperPdf,
+  importFromZotero,
+  listCollections,
+  probeZotero,
+  readZoteroConfig,
+  writeZoteroConfig,
+  ZoteroError,
+  type ZoteroImportPlanSkip,
+  type ZoteroImportResult,
+} from './zotero.ts'
 import { activateTranslationVersion, deleteTranslationVersion, listTranslationVersions } from './translation-versions.ts'
 import {
   clearTranslateConfig,
@@ -497,6 +508,10 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
    */
   const inflight = new Set<string>()
   const withInflight = async (key: string, res: Res, fn: () => Promise<void>): Promise<void> => {
+    if (zoteroImport.running && key === 'migrate\u0000library') {
+      json(res, 409, { error: '请等待 Zotero 导入完成后再迁移文献库', code: 'busy' })
+      return
+    }
     if (inflight.has(key)) {
       json(res, 409, { error: '同一篇文献的另一个删除/重命名操作正在进行，请稍后重试', code: 'busy' })
       return
@@ -511,6 +526,27 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
 
   /** 正在转录的文献（`topic\u0000name`）：/migrate 的 busy 门用（评审 E3）。 */
   const activeTranscribes = new Set<string>()
+
+  /**
+   * Zotero 导入的单任务状态：同一时间只允许一次导入（复制 PDF + 写溯源文件不是原子的，
+   * 两个任务交错会互相看到半成品目录）。UI 用 GET /api/zotero/import 轮询。
+   * 只在用户显式点「导入」后才置 running —— 本插件不在后台探测 Zotero。
+   */
+  type ZoteroImportState = {
+    running: boolean
+    phase?: 'collect' | 'copy' | 'done' | 'error' | undefined
+    total?: number | undefined
+    done?: number | undefined
+    current?: string | undefined
+    imported?: number | undefined
+    skipped?: ZoteroImportPlanSkip[] | undefined
+    errors?: ZoteroImportResult['errors'] | undefined
+    error?: string | undefined
+    code?: string | undefined
+    startedAt?: number | undefined
+    finishedAt?: number | undefined
+  }
+  let zoteroImport: ZoteroImportState = { running: false }
 
   /** 换到 `to` 之后会有多少个伴读会话与新位置脱钩（会话 id 按存储位置区分，见 sessionPrefixFor）。
    *  只数当前库里论文名下的会话；会话服务不可用时返回 null（不假装是 0，前端据此不报数字）。 */
@@ -1270,6 +1306,10 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
       return
     }
     if (sub === '/api/storage' && req.method === 'DELETE') {
+      if (zoteroImport.running || inflight.has('migrate\u0000library')) {
+        json(res, 409, { error: '导入或迁移期间不能切换文献库', code: 'busy' })
+        return
+      }
       await clearStorageConfig()
       workspaceCache.clear() // 目录换了：工作区缓存里的键全是旧位置的绝对路径
       json(res, 200, { ok: true, ...(await storagePayload()) })
@@ -1669,11 +1709,13 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
     if (sub === '/api/paper' && req.method === 'GET') {
       const ref = locate(url)
       const t = await readTranscript(ref)
-      const st = await stat(ref.pdfPath)
+      // 引用模式：PDF 在 Zotero 里，按需解析（惰性模式第一次会顺手复制进库）
+      const physical = await ensurePaperPdf(ref)
+      const st = await stat(physical)
       json(res, 200, {
         topic: ref.topic,
         name: ref.name,
-        pdfPath: ref.pdfPath,
+        pdfPath: physical,
         pdfBytes: st.size,
         hasTranscript: t !== null,
         chars: t?.text.length ?? 0,
@@ -1689,8 +1731,10 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
       const requestedVersion = url.searchParams.get('version')
       let pdfPath: string
       try {
-        pdfPath = pdfVariantPath(ref, variant, requestedVersion)
+        // 原文走引用解析（Zotero 里的真实文件 / 惰性落地）；译文变体永远在文献库里
+        pdfPath = variant ? pdfVariantPath(ref, variant, requestedVersion) : await ensurePaperPdf(ref)
       } catch (err) {
+        if (!variant) throw err
         json(res, 404, { error: err instanceof Error ? err.message : String(err), code: 'version-not-found' })
         return
       }
@@ -1723,6 +1767,128 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
       res.writeHead(200, headers)
       // pipeline：读流出错（stat 之后文件被删/不可读）时销毁响应，而不是抛出未捕获的 error 事件。
       pipeline(createReadStream(pdfPath), res, () => {})
+      return
+    }
+
+    // ── Zotero 文献目录（只读本地 API）─────────────────────────────────
+    // 只在用户显式操作时发请求（打开设置卡片不探测）：本插件默认不碰 Zotero。
+    // 导入方式配置：reference（默认，只引用不复制）/ lazy（首次打开复制）/ copy（导入即复制）
+    if (sub === '/api/zotero/config' && req.method === 'GET') {
+      json(res, 200, await readZoteroConfig())
+      return
+    }
+    if (sub === '/api/zotero/config' && req.method === 'POST') {
+      try {
+        const body = (await readBody(req)) as { importMode?: unknown }
+        const cfg = await writeZoteroConfig(body)
+        json(res, 200, { ok: true, config: cfg })
+      } catch (err) {
+        json(res, 400, { error: err instanceof Error ? err.message : String(err) })
+      }
+      return
+    }
+    if (sub === '/api/zotero/status' && req.method === 'GET') {
+      json(res, 200, await probeZotero())
+      return
+    }
+    if (sub === '/api/zotero/collections' && req.method === 'GET') {
+      try {
+        const status = await probeZotero()
+        if (!status.available) {
+          // 403 = 本地 API 开关没开（可操作提示在 error 里）；其余 = Zotero 没开/异常
+          json(res, status.code === 'local-api-disabled' ? 403 : 503, status)
+          return
+        }
+        json(res, 200, { version: status.version, collections: await listCollections() })
+      } catch (err) {
+        const code = err instanceof ZoteroError ? err.code : 'http-error'
+        json(res, err instanceof ZoteroError && err.status === 403 ? 403 : 502, {
+          error: err instanceof Error ? err.message : String(err),
+          code,
+        })
+      }
+      return
+    }
+    if (sub === '/api/zotero/import' && req.method === 'GET') {
+      json(res, 200, zoteroImport)
+      return
+    }
+    if (sub === '/api/zotero/import' && req.method === 'POST') {
+      const body = (await readBody(req)) as { collections?: unknown; includeUnfiled?: unknown } | null
+      // 读取请求体会让出执行权，必须在它之后检查并立即占用任务槽。
+      if (zoteroImport.running) {
+        json(res, 409, { error: '已有 Zotero 导入任务在进行中', code: 'busy' })
+        return
+      }
+      if (!body || !Array.isArray(body.collections) || body.collections.some((k) => typeof k !== 'string' || !k.trim()) ||
+          (!body.collections.length && body.includeUnfiled !== true)) {
+        json(res, 400, { error: '请至少选择一个 Zotero 集合或勾选未分类条目', code: 'bad-request' })
+        return
+      }
+      const collections = body.collections as string[]
+      const includeUnfiled = body.includeUnfiled === true
+      if (inflight.has('migrate\u0000library')) {
+        json(res, 409, { error: '请等待文献库迁移完成后再导入', code: 'busy' })
+        return
+      }
+      const location = resolveLibraryDir(config.dataDir)
+      const available = ensureLibraryDir(location)
+      if (!available.ok) {
+        json(res, 409, { error: available.error, code: 'storage-unavailable' })
+        return
+      }
+      const root = location.dir
+      // 判重与 upload 同口径：同名论文目录 / 同层旧平铺 PDF 都算「已存在」。
+      const existsPaper = (topicPath: string, paperName: string): boolean => {
+        const topicDir = join(root, ...topicPath.split('/').filter(Boolean))
+        return existsSync(join(topicDir, paperName)) || existsSync(join(topicDir, `${paperName}.pdf`))
+      }
+      const initial: ZoteroImportState = { running: true, phase: 'collect', total: 0, done: 0, startedAt: Date.now() }
+      zoteroImport = initial
+      void (async () => {
+        try {
+          const cfg = await readZoteroConfig()
+          const result = await importFromZotero({
+            rootDir: root,
+            // 导入方式来自设置（默认 reference：只引用 Zotero 文件，不复制）
+            mode: cfg.importMode,
+            collections,
+            includeUnfiled,
+            existsPaper,
+            onProgress: (p) => {
+              zoteroImport = {
+                ...zoteroImport,
+                phase: p.phase,
+                total: p.total,
+                done: p.done,
+                ...(p.current ? { current: p.current } : {}),
+              }
+            },
+          })
+          zoteroImport = {
+            running: false,
+            phase: 'done',
+            total: result.imported.length + result.skipped.length + result.errors.length,
+            done: result.imported.length + result.skipped.length + result.errors.length,
+            imported: result.imported.length,
+            skipped: result.skipped,
+            errors: result.errors,
+            finishedAt: Date.now(),
+          }
+        } catch (err) {
+          zoteroImport = {
+            running: false,
+            phase: 'error',
+            code: err instanceof ZoteroError ? err.code : 'http-error',
+            error: err instanceof Error ? err.message : String(err),
+            imported: 0,
+            skipped: [],
+            errors: [],
+            finishedAt: Date.now(),
+          }
+        }
+      })()
+      json(res, 200, { started: true, job: initial })
       return
     }
 
@@ -1797,6 +1963,9 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
       const hooks = bridge ? { onFinish: bridge.close } : {}
       const runOptions = (await readTranslateEndpointStore()).options
       try {
+        // 引用模式：babeldoc 的输入是 Zotero 里的真实 PDF（产物仍写文献库）。
+        // 惰性模式在这里完成首次复制 —— 用户点「翻译」也算首次真正使用。
+        ref.pdfSource = await ensurePaperPdf(ref)
         // 整篇 PDF 在任务开始时固定 provider/model；运行期间换 Harness 模型不会把任务切成两套模型。
         const versionMeta = {
           provider: followed?.providerName ?? (source === 'harness' ? 'Harness' : null),
@@ -2235,6 +2404,8 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
       activeTranscribes.add(transcribeKey)
       let t
       try {
+        // 引用模式：转录读 Zotero 里的 PDF；产物仍写文献库（ref.pdfPath 派生）
+        ref.pdfSource = await ensurePaperPdf(ref)
         t = await transcribePaper(ref, { force: body.force === true, source, mineru })
       } finally {
         activeTranscribes.delete(transcribeKey)
@@ -2422,6 +2593,12 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
         const url = new URL(req.url ?? '/', 'http://x')
         dispatch(req, res, url).catch((err) => {
           if (res.headersSent) { res.end(); return }
+          if (err instanceof ZoteroError) {
+            const status = err.code === 'file-missing' ? 404
+              : err.code === 'local-api-disabled' ? 403 : err.code === 'not-running' ? 503 : 502
+            json(res, status, { error: stripAbsPaths(err.message), code: err.code })
+            return
+          }
           // ① 域内可识别错误（ManageError）：用它的状态码/机器码/结构化字段
           if (isManageError(err)) {
             json(res, err.status, { error: err.message, code: err.code, ...err.extra })

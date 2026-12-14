@@ -46,6 +46,7 @@ src/
   storage-config.ts 纯函数：存储目录（设置页 > profile dataDir > 环境变量 > 默认，同步解析带 mtime 缓存）、目标校验（根/系统目录/用户目录或其上级一律拒）、
                 整库搬迁（复制到临时目录 → 逐文件核对 → 改名 → 才切配置；**原目录绝不自动删**）、伴读会话 id 按位置区分（老位置 `dpr-<b64>`，设置页指到别处 `dps-<位置12位>-<b64>`）
   library-manage.ts 纯函数：删除/重命名/跨专题移动（回收站、精确 stem、路径穿越防护、批量清空）；嵌套专题边界（boundaryOnly 不查长度上限）、碰撞预检（论文目录祖先/平铺产物/大小写变体）；
+                Zotero 引用论文用常规 `.zotero.json` 侧车识别，改名/移动/清空/回收与恢复不要求本地 PDF，也不访问 Zotero；
                 文末「回收站」一节 = 列表/恢复/彻底删除/清空（条目只认 id 并重新读盘；恢复 = 整个论文目录 rename 回原专题，不覆盖、不跟随符号链接）
   migrate.ts    纯函数：旧平铺布局 → 按论文分文件夹迁移（干跑报告/先复制后删/幂等可复跑/按日志回滚；CLI 默认 dry-run、退出码契约、坏日志逐行显式报错）
   theme-config.ts 纯函数：PDF 深色模式配置（follow/off/light/dark + 四档强度 + brightness/contrast 滑杆，0600）
@@ -63,6 +64,10 @@ src/
   harness-translate.ts Harness 当前模型的只读适配：agentDefaultModel + llm；临时 127.0.0.1 OpenAI 端点供 BabelDOC，任务结束即关闭，不读写 Harness 凭据
   babeldoc-install.ts 纯函数：无 Python 环境时自动安装 babeldoc（uv → 托管 Python → venv）；版面检测选 dml/auto 时按需补装 onnxruntime-directml（uv 两段式 → pip 自举兜底，失败如实回落 CPU）
   translate-selection.ts 纯函数：划词翻译（公式保留——行内公式与 MinerU 块文本对齐还原、提示词契约、逐公式保全校验、内存 LRU）
+  zotero.ts     Zotero 本地 API（127.0.0.1:23119，只读）客户端 + 映射：集合树→专题、条目→论文、主 PDF 选择（跳过 -zh/-en/-dual 变体）、file:// 302 路径解析；
+                支持独立 PDF 附件；导入拒绝专题链接及布局碰撞，附件查询失败与无原文 PDF 分开报告；
+                导入方式 reference（默认，只引用不复制）/ lazy（首次使用复制）/ copy（导入即复制），配置落 `.dsh-paper-reader/zotero.json`；
+                `ensurePaperPdf()` 解析引用论文的物理 PDF（lastPath 缓存 → 附件 key 现解析），产物一律落文献库，绝不写回 Zotero
   rerank.ts     纯函数：search_paper 语义重排（TypeSafe/Jev，无凭据时退回关键词排序）
   notes.ts      纯函数：文献级笔记（`<论文>.notes.json` 读写、anchor 只当不透明区间校验）
   highlights.ts 纯函数：文献级高亮（`<论文>.highlights.json` 读写；与笔记分文件存——旧版读 notes.json 会把无正文条目当坏数据丢掉；四色 yellow/green/blue/pink，批注可空）
@@ -74,6 +79,7 @@ reader/index.html      阅读器页面（pdf.js，独立于 React 宿主，ifram
                       笔记窗口把笔记与高亮合成一份列表；锚点带 `doc`（orig/zh/dual，归页节点的 `data-variant` 管），只画回自己那份文档——中文版里划的必须能画回中文版；铺之前 `dprAnchorRange` 核对引文，对不上不画；点列表条目时文档不在屏上先切视图（noteShowDoc）
                       （{p 恢复用顶端页, r 页内比例, d 展示用当前页（滚到底为末页）, n 总页数, u 最后阅读时间}；换文献时存、首帧画完后恢复；带页码的打开 = 引文跳转，以跳转为准）
 lib/client.js          浏览器半边：文献库树(sidebar.workspaces 接管) + PDF 页签 + 主面板 + 回收站面板（入口 = 侧栏头部按钮）+ 设置面板 StorageCard（存储目录）；
+                      Zotero 导入窗口由侧栏和设置页共用；显示所用模式、导入进度和完整结果，导入成功即刷新文献树；
                       论文行可拖到别的专题（HTML5 拖拽，只带 `application/x-dpr-paper`；dragover 读不到数据 ⇒ 只认类型，drop 时 dprCanDropPaper 校验；专题不拖拽）
                       每篇论文的阅读进度复用 dpr.page（当前页/总页数，24px 紧凑行、行尾百分比，**无悬停弹窗**）；
                       专题→论文用 VSCode 式浅灰层级竖线 + 论文图标/名字右移（当前论文只用背景选中）；侧栏树的可用高度是量出来的（顶层纯函数 dprTreeAvailableHeight：从插件根往上找裁切边界 → 给套在树外的容器限高 → 树自己滚、头部固定）
@@ -108,7 +114,7 @@ lib/client.js          浏览器半边：文献库树(sidebar.workspaces 接管)
 
 - 文献库默认 `~/.dsh-paper-reader/data`，可在 profile 的 `cordis.patch.yml` 改（可直指 pdfqa 的 `data/` 复用缓存）；用户也可在「设置 → 论文伴读 → 存储目录」改（`$DSH_HOME/.dsh-paper-reader/storage.json`，**优先于 profile**，立即生效不用重启；可把已有论文一起搬走，原目录保留不删）。host/tools 里的库目录一律用 `libDir()` / `resolveLibraryDir()` **每次现算**，不要再 `const dataDir = …` 一次性解析。存储目录不可用时（磁盘没接上）侧栏与 `list_papers` 都要如实报「不可用」，不能显示成「文献库为空」。
 - 布局：专题可嵌套（`<专题>/<子专题>/…`，上限 16 层）；每篇论文的全部产物收进 `<专题>/<论文>/` 一个文件夹。旧平铺库**兼容读**（`listPapers` 带 `legacy: true`，同名时文件夹优先），新写入一律落论文文件夹；旧库由迁移工具收纳（`npm run migrate`，默认 dry-run）。
-- 文献产物命名：`<文献>.pdf/.txt/.pages.json/.transcript.json/.mineru.md/.mineru.json/.embeddings.json/.study.json/.notes.json/.highlights.json`，译文变体 `<文献>-en.pdf/-zh.pdf/-dual.pdf`（中断残留 `.tmp-*`）。译文版本目录：新布局 `<论文>/.translations/`（旧平铺为 `.<文献>.translations/`），旧 `-zh/-dual` 作为 v1，新版本为 `vN/zh.pdf|dual.pdf` + `index.json`，全部成功版本不自动清理。
+- 文献产物命名：`<文献>.pdf/.txt/.pages.json/.transcript.json/.mineru.md/.mineru.json/.embeddings.json/.study.json/.notes.json/.highlights.json/.zotero.json`，译文变体 `<文献>-en.pdf/-zh.pdf/-dual.pdf`（中断残留 `.tmp-*`）。译文版本目录：新布局 `<论文>/.translations/`（旧平铺为 `.<文献>.translations/`），旧 `-zh/-dual` 作为 v1，新版本为 `vN/zh.pdf|dual.pdf` + `index.json`，全部成功版本不自动清理。`.zotero.json` 是 Zotero 导入溯源（itemKey/DOI/附件 key），只读 Zotero、不写回。
 - 删除 = 移入 `data/.trash/<时间戳>/`（带 manifest，可手工恢复）；路径穿越（`..`/绝对路径/符号链接逃逸）一律拒绝；中途失败自动回滚。
 - 回收站有界面入口：侧栏头部按钮 → 列表 / 恢复 / 彻底删除 / 清空（`/paper-reader/api/library/trash*`，实现全在 `library-manage.ts`）。恢复只认条目 id、服务端重新读盘；回收站不自动清理。
 

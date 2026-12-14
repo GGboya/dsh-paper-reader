@@ -196,6 +196,15 @@ printf '%%PDF-fake' > "$out/$stem.zh-CN.mono.pdf"
     assert.equal(existsSync(TR.pdfVariantPath(ref, 'zh')), true, '首个版本发布后 activeId 指向可读的 v1')
     assert.match(TR.pdfVariantPath(ref, 'zh'), /\.translations[\\/]v1[\\/]zh\.pdf$/)
     assert.equal(TR.zhStatus(ref).busy, false)
+    // Zotero 的附件名与论文标题不同，不能漏掉输出，也不能发布上次残留的同名产物。
+    const linked = { topic: 'tx', name: 'Title', pdfPath: join(dataDir, 'Title.pdf'), pdfSource: join(root, 'fulltext.pdf') }
+    writeFileSync(linked.pdfSource, '%PDF-original')
+    writeFileSync(join(dataDir, '.pdf2zh-tmp', 'fulltext.zh-CN.mono.pdf'), '%PDF-stale')
+    const run = await TR.startTranslation(linked, dataDir, { baseUrl: 'http://127.0.0.1:9/v1', apiKey: 'k', model: 'm' }, { onFinish: () => { finished += 1 } })
+    assert.equal(run.started, true)
+    await until(() => finished === 2)
+    assert.equal(readFileSync(TR.pdfVariantPath(linked, 'zh'), 'utf8'), '%PDF-fake')
+    assert.equal(readFileSync(linked.pdfSource, 'utf8'), '%PDF-original')
   } finally {
     if (oldEnsure === undefined) delete process.env.DPR_SKIP_ENGINE_ENSURE
     else process.env.DPR_SKIP_ENGINE_ENSURE = oldEnsure

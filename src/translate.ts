@@ -8,7 +8,7 @@
 // 直接把这两行 import 换成本地类型即可（形状是兼容子集）。
 import { execFile, spawn } from 'node:child_process';
 import { existsSync, closeSync, fstatSync, openSync, readSync } from 'node:fs';
-import { mkdir, readFile, readdir } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import { listTranslationVersions, publishTranslationVersion, translationVariantPath } from './translation-versions.js';
 import { join, dirname, basename, extname, isAbsolute } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
@@ -24,6 +24,8 @@ export interface TranslatePaperRef {
     topic?: string;
     name?: string;
     pdfPath: string;
+    /** Zotero 引用模式：真实 PDF 的物理路径（产物仍按 pdfPath 落文献库）。 */
+    pdfSource?: string;
 }
 
 /** OpenAI 兼容翻译端点（baseUrl + key + 模型名）。 */
@@ -453,8 +455,12 @@ function resolveDriverPython(bin: string | null): string | null {
 async function launch(ref: TranslatePaperRef, dataDir: string, endpoint: TranslateEndpoint, bin: string, task: TranslationTask, options: TranslationRunOptions, metadata: TranslationVersionMetadata): Promise<void> {
     // 走到这里之前 precheck 已保证三项齐全；收窄一次，后续按 string 用
     const ep = endpoint as Required<TranslateEndpoint>;
-    const tmpDir = join(dataDir, '.pdf2zh-tmp');
-    await mkdir(tmpDir, { recursive: true });
+    // Zotero 附件常重名（如 fulltext.pdf）。每次调用独占输出目录，避免取到另一篇或上次失败的产物。
+    const scratch = join(dataDir, '.pdf2zh-tmp');
+    await mkdir(scratch, { recursive: true });
+    const tmpDir = await mkdtemp(join(scratch, 'job-'));
+    const source = ref.pdfSource ?? ref.pdfPath;
+    const outputStem = basename(source, extname(source));
     setTaskBusy(ref, task, { phase: '翻译进行中（等待引擎进度…）' }); // 清掉安装阶段说明；无驱动事件时也如实保持不确定进度
     const stem = basename(ref.pdfPath, extname(ref.pdfPath));
     // OpenCode Go：整篇翻译是一个「会话」，同一篇论文（含之后的划词翻译）共用一个稳定 ID，
@@ -481,7 +487,7 @@ async function launch(ref: TranslatePaperRef, dataDir: string, endpoint: Transla
     if (workParent)
         await mkdir(workParent, { recursive: true });
     const babelArgs = [
-        '--files', ref.pdfPath,
+        '--files', source,
         '--lang-in', 'en', '--lang-out', 'zh-CN',
         '--openai', '--openai-model', ep.model,
         '--openai-base-url', ep.baseUrl, '--openai-api-key', ep.apiKey,
@@ -510,7 +516,7 @@ async function launch(ref: TranslatePaperRef, dataDir: string, endpoint: Transla
         let settled = false;
         // 子进程输出写文件而不是管道：①DSH 沙箱里 node 拿不到子进程管道（spawn EPERM）
         // ②翻译跑十几分钟，留一份完整日志比留 400 字符的尾巴好排查
-        const logPath = join(tmpDir, `${stem}.babeldoc.log`);
+        const logPath = join(scratch, `${stem}.babeldoc.log`);
         let spawnError: Error | null = null;
         let logFd = -1;
         try {
@@ -663,8 +669,8 @@ async function launch(ref: TranslatePaperRef, dataDir: string, endpoint: Transla
                     const files = await readdir(tmpDir);
                     // issue #31-3：发布前抽检中文含量——段落全败时 babeldoc 退出码 0、产物是纯英文，
                     // 绝不能当成功发布；产物留在 tmp 供排查，日志路径一并给出
-                    const mono = files.find((f) => f.startsWith(stem) && f.endsWith('.zh-CN.mono.pdf'));
-                    const dual = mono ? null : files.find((f) => f.startsWith(stem) && f.endsWith('.zh-CN.dual.pdf'));
+                    const mono = files.find((f) => f.startsWith(outputStem) && f.endsWith('.zh-CN.mono.pdf'));
+                    const dual = mono ? null : files.find((f) => f.startsWith(outputStem) && f.endsWith('.zh-CN.dual.pdf'));
                     const probe = mono ?? dual ? join(tmpDir, (mono ?? dual)!) : null;
                     if (probe) {
                         // -1 = 抽检自身失败(产物连解析都过不去,交给既有产物校验),绝不拦截发布
@@ -681,8 +687,8 @@ async function launch(ref: TranslatePaperRef, dataDir: string, endpoint: Transla
                     }
                     const outputs: Array<{ source: string; variant: 'zh' | 'dual' }> = [];
                     for (const f of files) {
-                        if (f.startsWith(stem) && f.endsWith('.zh-CN.mono.pdf')) outputs.push({ source: join(tmpDir, f), variant: 'zh' });
-                        if (f.startsWith(stem) && f.endsWith('.zh-CN.dual.pdf')) outputs.push({ source: join(tmpDir, f), variant: 'dual' });
+                        if (f.startsWith(outputStem) && f.endsWith('.zh-CN.mono.pdf')) outputs.push({ source: join(tmpDir, f), variant: 'zh' });
+                        if (f.startsWith(outputStem) && f.endsWith('.zh-CN.dual.pdf')) outputs.push({ source: join(tmpDir, f), variant: 'dual' });
                     }
                     if (!outputs.length) {
                         const why = tail.trim().split('\n').pop() ?? '';
@@ -698,6 +704,8 @@ async function launch(ref: TranslatePaperRef, dataDir: string, endpoint: Transla
                         files: outputs,
                     });
                     if (!version.variants.zh && !version.variants.dual) throw new Error('译文版本发布失败：没有可用变体');
+                    // 发布完成才回收本次工作目录，失败时保留现场和日志。
+                    await rm(tmpDir, { recursive: true, force: true }).catch(() => {});
                     if (paraErrs > 0)
                         console.warn(`[dsh-paper-reader] babeldoc done（含 ${paraErrs} 个段落失败，对应段落保留原文）: ${ref.name}，日志：${logPath}`);
                     if (tasks.get(ref.pdfPath) === task) busy.delete(ref.pdfPath);

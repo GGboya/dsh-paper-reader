@@ -5,7 +5,7 @@
 //   <dataDir>/<专题路径>/<论文名>/<论文名>.txt          转录缓存（清洗后的全文文本）
 //   <dataDir>/<专题路径>/<论文名>/<论文名>.pages.json   页码偏移表（转录时生成，检索映射页码用）
 // 其中 <专题路径> = `A` / `A/B` / `A/B/C`（**目录即层级**，不引入元数据文件）。
-// 结构不变量（唯一权威）：目录内存在名为 `<basename(dir)>.pdf` 的**常规文件** ⇒ 该目录是**论文目录**，
+// 结构不变量：存在同名常规 PDF 或有效的 Zotero 引用侧车 ⇒ 该目录是**论文目录**，
 // 遍历到此为止（绝不递归进论文目录 —— 否则复跑迁移会产生 X/X/X.pdf 套娃）。
 // pdf2zh 的产物（-en / -zh / -dual）不算用户文献。
 // （问答不落盘存档——会话持久化交给 dsh 自己；pdfqa 时代的 -qa/ 目录不再读写。）
@@ -13,8 +13,8 @@
 // ⚠️ 旧布局（<dataDir>/<专题>/<文献>.pdf 平铺）运行期**不再认**（方案 §B1.4 明确「不双读」）：
 // 升级后需跑一次幂等迁移（src/migrate.ts）把平铺产物收进论文文件夹。
 
-import { readdirSync, existsSync, mkdirSync, statSync, realpathSync, lstatSync, type Dirent } from 'node:fs'
-import { join, resolve, extname, basename, dirname, sep } from 'node:path'
+import { readdirSync, existsSync, mkdirSync, statSync, realpathSync, lstatSync, readFileSync, openSync, closeSync, readSync, type Dirent } from 'node:fs'
+import { isAbsolute, join, resolve, extname, basename, dirname, sep } from 'node:path'
 import { homedir } from 'node:os'
 // 破坏性原语与回收站实现（我们的加固层）：适配器只做「复用 #4 边界层 + 翻译签名/返回形状」，
 // 真正的删除/改名永远只有 library-manage 一份实现。
@@ -27,6 +27,12 @@ export interface PaperRef {
   name: string
   /** PDF 绝对路径 */
   pdfPath: string
+  /**
+   * Zotero 引用模式下的**真实 PDF 路径**（PDF 不在文献库里，只读引用）。
+   * 产物路径仍全部从 `pdfPath`（文献库内的虚拟路径）派生 —— 转录/译文/笔记落在库里，
+   * 绝不写进 Zotero 的 storage。复制/惰性模式落地后该字段为空（PDF 已在库里）。
+   */
+  pdfSource?: string
   /** 转录缓存路径 */
   txtPath: string
   /** 页码偏移表路径 */
@@ -135,16 +141,14 @@ export function paperDir(dataDir: string, topic: string, name: string): string {
 }
 
 /**
- * 结构不变量（方案 §B1.1 规则 3）：目录内存在名为 `<basename(dir)>.pdf` 的**常规文件** ⇒ 论文目录。
- * 符号链接的 `.pdf` **不**算（与 listPapers 旧的「只看常规文件」口径一致）。
+ * 论文目录：常规 PDF 或有效的 Zotero 引用侧车；符号链接不算。
  */
 export function isPaperDir(dir: string): boolean {
+  const stem = basename(dir)
   try {
-    const st = lstatSync(join(dir, basename(dir) + '.pdf'))
-    return st.isFile()
-  } catch {
-    return false
-  }
+    if (lstatSync(join(dir, stem + '.pdf')).isFile()) return true
+  } catch { /* 引用/惰性模式可以没有本地 PDF */ }
+  return hasZoteroReference(dir, stem)
 }
 
 // ── 写侧布局碰撞预检（评审 B/C：绝不让写操作把已有条目遮蔽成「不可见 / 不可删」） ─────────────
@@ -275,6 +279,70 @@ export function paperPdfPath(dataDir: string, topic: string, name: string): stri
   return inFolder   // 两者都不存在：按**新**布局返回（后续会以 404 落地）
 }
 
+/** Zotero 导入方式：引用（不复制，默认）/ 惰性复制（首次打开时才复制）/ 直接复制。 */
+export type ZoteroImportMode = 'reference' | 'lazy' | 'copy'
+
+/** `<论文>.zotero.json` 的内容（Zotero 导入溯源 + 引用模式解析所需）。 */
+export interface ZoteroSidecar {
+  /** reference=只引用 Zotero 里的文件；lazy=首次打开时复制；copy=导入时已复制。 */
+  mode: ZoteroImportMode
+  itemKey: string
+  attachmentKey?: string
+  /** 上次解析到的真实 PDF 路径（引用/惰性模式；Zotero 没开时也能靠它直接读）。 */
+  lastPath?: string
+}
+
+/** 侧车文件名：`<论文名>.zotero.json`（与 PAPER_STEM_SUFFIXES 的 `.zotero.json` 对齐）。 */
+export function zoteroSidecarAt(dir: string, stem: string): string {
+  return join(dir, stem + '.zotero.json')
+}
+
+/** 读论文目录里的 Zotero 侧车；不存在/损坏/不是 Zotero 来源 → null（绝不抛）。 */
+export function readZoteroSidecarAt(dir: string, stem: string): ZoteroSidecar | null {
+  try {
+    const path = zoteroSidecarAt(dir, stem)
+    if (!lstatSync(path).isFile()) return null
+    const raw = JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>
+    if (!raw || raw.source !== 'zotero' || typeof raw.itemKey !== 'string') return null
+    const mode: ZoteroImportMode =
+      raw.mode === 'reference' || raw.mode === 'lazy' || raw.mode === 'copy'
+        ? raw.mode
+        : 'copy' // 兼容旧版导入的溯源文件（当时只有「复制」一种方式）
+    return {
+      mode,
+      itemKey: raw.itemKey,
+      ...(typeof raw.attachmentKey === 'string' ? { attachmentKey: raw.attachmentKey } : {}),
+      ...(typeof raw.lastPath === 'string' && raw.lastPath ? { lastPath: raw.lastPath } : {}),
+    }
+  } catch {
+    return null
+  }
+}
+
+/** 引用的生命周期跟随侧车；检查时不需要连接 Zotero 或打开附件。 */
+export function hasZoteroReference(dir: string, stem: string): boolean {
+  const info = readZoteroSidecarAt(dir, stem)
+  return info !== null && info.mode !== 'copy'
+}
+
+/** 外部附件不能只信侧车中的路径或扩展名。只读文件头，不将整篇 PDF 载入内存。 */
+export function validZoteroPdf(path: string): boolean {
+  if (!isAbsolute(path) || extname(path).toLowerCase() !== '.pdf') return false
+  try {
+    if (!lstatSync(path).isFile()) return false
+    const fd = openSync(path, 'r')
+    try {
+      const header = Buffer.alloc(5)
+      return readSync(fd, header, 0, 5, 0) === 5 && header.toString('latin1') === '%PDF-'
+    } finally { closeSync(fd) }
+  } catch { return false }
+}
+
+/** 读 PDF 的**物理路径**：复制/惰性落地后就是 pdfPath；引用模式是 Zotero 里的真实文件。 */
+export function refPdfFile(ref: PaperRef): string {
+  return ref.pdfSource ?? ref.pdfPath
+}
+
 export interface TopicTreeNode {
   name: string
   /** 相对 dataDir 的专题路径（`A/B`） */
@@ -300,7 +368,7 @@ export function librarySnapshot(dataDir: string) {
 
 function refFor(topic: string, name: string, pdfPath: string): PaperRef {
   const base = pdfPath.slice(0, -extname(pdfPath).length)
-  return {
+  const ref: PaperRef = {
     topic,
     name,
     pdfPath,
@@ -310,6 +378,12 @@ function refFor(topic: string, name: string, pdfPath: string): PaperRef {
     mineruMdPath: base + '.mineru.md',
     mineruJsonPath: base + '.mineru.json',
   }
+  // 引用模式：PDF 不在库里 → 从侧车补出「真实文件」（Zotero 没开时靠上次解析的路径也能读）
+  if (!existsSync(pdfPath)) {
+    const info = readZoteroSidecarAt(dirname(pdfPath), basename(pdfPath, '.pdf'))
+    if (info && info.mode !== 'copy' && info.lastPath && validZoteroPdf(info.lastPath)) ref.pdfSource = info.lastPath
+  }
+  return ref
 }
 
 /** 一段路径是否落在 root 之内（或等于 root）。 */
@@ -493,18 +567,7 @@ export function resolveUploadTopic(dataDir: string, topic: string): string {
 
 /** 构造文献引用（不做存在性校验；给只按路径判定的调用方用，如翻译 busy 检查）。 */
 export function paperRefFor(dataDir: string, topic: string, name: string): PaperRef {
-  const pdfPath = paperPdfPath(dataDir, topic, name)
-  const base = pdfPath.slice(0, -'.pdf'.length)
-  return {
-    topic,
-    name,
-    pdfPath,
-    txtPath: base + '.txt',
-    pagesPath: base + '.pages.json',
-    transcriptPath: base + '.transcript.json',
-    mineruMdPath: base + '.mineru.md',
-    mineruJsonPath: base + '.mineru.json',
-  }
+  return refFor(topic, name, paperPdfPath(dataDir, topic, name))
 }
 
 // ═══════════════════════════════════════════════════════════════════════════

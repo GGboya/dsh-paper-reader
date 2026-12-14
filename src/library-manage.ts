@@ -26,6 +26,7 @@ import {
   assertInside as assertInsideShared,
   existingEntryName,
   flatArtifactNames,
+  hasZoteroReference,
   isPaperDir,
   isPaperPDF,
   listPapers,
@@ -303,7 +304,7 @@ export function resolveExistingTopicDir(dataDir: string, topic: unknown): string
 // 改名后笔记留在旧名下（阅读器读不到）、删除不回收、残留的 `P.notes.json` 让删专题 409
 // 而界面里已无可删文献。放在这里与 `.study.json` 同组，改名/删除自然连带。
 // `.highlights.json` = 阅读器划词高亮（src/highlights.ts），同理。
-export const PAPER_STEM_SUFFIXES = ['.pdf', '.txt', '.pages.json', '.transcript.json', '.mineru.md', '.mineru.json', '.embeddings.json', '.study.json', '.notes.json', '.highlights.json'] as const
+export const PAPER_STEM_SUFFIXES = ['.pdf', '.txt', '.pages.json', '.transcript.json', '.mineru.md', '.mineru.json', '.embeddings.json', '.study.json', '.notes.json', '.highlights.json', '.zotero.json'] as const
 export const PDF2ZH_VARIANT_SUFFIXES = ['-en', '-zh', '-dual'] as const
 /** atomicTempPath(): `${path}.tmp-${pid}-${uuid.slice(0,8)}`（src/transcribe.ts）。 */
 const TMP_RE = /\.tmp-\d+-[0-9a-f]{8}$/
@@ -570,9 +571,9 @@ export function planPaperDelete(dataDir: string, topic: unknown, name: unknown):
   const paperDirAbs = resolveExistingPaperDir(dataDir, topicName, paperName)
   const files = withTranslationStore(paperDirAbs, paperName, listArtifacts(paperDirAbs, paperName))
   assertArtifactsContained(dataDir, paperDirAbs, files)
-  // `.pdf` 必须是**常规文件**：符号链接不是文献（listPapers 只看常规文件，故 resolvePaper 找不到它，
-  // 以前会以「文献库中找不到」的普通 Error 冒泡成 500）。这里判 404，与「合法名 + 不存在文献」一致。
-  if (!files.some((f) => f.kind === 'pdf' && !f.symlink)) {
+  // 新布局也可能只有 Zotero 引用侧车；管理文献时无需读取 Zotero 的原始 PDF。
+  if (!files.some((f) => f.kind === 'pdf' && !f.symlink) &&
+      !(layout === 'folder' && hasZoteroReference(paperDirAbs, paperName))) {
     throw new ManageError('not-found', 404, `文献不存在：${paperName}.pdf`)
   }
   return {
@@ -851,8 +852,6 @@ function planClearUnit(dataDir: string, topicPath: string, rel: string): TopicCl
     if (isPaperDir(childAbs)) {
       const files = withTranslationStore(childAbs, e.name, listArtifacts(childAbs, e.name))
       assertArtifactsContained(dataDir, childAbs, files)
-      // 与 planPaperDelete 同口径：`.pdf` 必须是常规文件（符号链接不是文献）
-      if (!files.some((f) => f.kind === 'pdf' && !f.symlink)) continue
       papers.push({ name: e.name, topic: topicPath, rel: e.name, files, totalBytes: files.reduce((n, f) => n + f.bytes, 0) })
     } else {
       subtopics.push(planClearUnit(dataDir, `${topicPath}/${e.name}`, rel ? `${rel}/${e.name}` : e.name))
@@ -1284,11 +1283,10 @@ function topicBlock(dataDir: string, topic: string): TrashBlock | null {
   return null
 }
 
-function paperBlock(dataDir: string, topic: string, name: string, pdf: string): TrashBlock | null {
+function paperBlock(dataDir: string, topic: string, name: string, dir: string, allowReference: boolean): TrashBlock | null {
   try { validateEntryBoundary(name, 'paper') } catch { return 'bad-name' }
   if (topicBlock(dataDir, topic) !== null) return 'bad-topic'
-  // 缺 PDF 的目录恢复回去不会被认成论文（会变成一个「子专题」）⇒ 不恢复，如实说
-  return isRegularFile(pdf) ? null : 'incomplete'
+  return isRegularFile(join(dir, name + '.pdf')) || (allowReference && hasZoteroReference(dir, name)) ? null : 'incomplete'
 }
 
 /** 读一个包，拆成条目。包读不了（竞态 / 权限）⇒ 当空包。 */
@@ -1328,7 +1326,7 @@ function scanBundle(dataDir: string, trashRoot: string, bundle: string): TrashEn
     out.push({
       item: {
         kind: 'paper', id: `${bundle}/${p.dir}`, topic: p.topic, name: p.name, target: `${p.topic}/${p.name}`,
-        deletedAt: p.deletedAt, files, totalBytes, blocked: paperBlock(dataDir, p.topic, p.name, join(subAbs, p.name + '.pdf')),
+        deletedAt: p.deletedAt, files, totalBytes, blocked: paperBlock(dataDir, p.topic, p.name, subAbs, true),
       },
       bundle, sub: subAbs, sources: [subAbs], ownManifest: hasOwn ? ownManifest : null,
     })
@@ -1350,7 +1348,7 @@ function scanBundle(dataDir: string, trashRoot: string, bundle: string): TrashEn
     out.push({
       item: {
         kind: 'paper', id: bundle, topic, name, target: `${topic}/${name}`, deletedAt, files, totalBytes,
-        blocked: paperBlock(dataDir, topic, name, join(bundleAbs, name + '.pdf')),
+        blocked: paperBlock(dataDir, topic, name, bundleAbs, false),
       },
       bundle, sub: null, sources, ownManifest: null,
     })
@@ -1437,7 +1435,7 @@ function blockedError(item: TrashItem): ManageError {
   const reason: TrashBlock = item.blocked ?? 'no-manifest'
   const what = item.kind === 'paper' ? `「${item.name}」` : '该条目'
   const message = reason === 'no-manifest' ? '该条目没有清单，无法确定原来的位置，不能一键恢复（可以彻底删除，或到回收站目录手动处理）'
-    : reason === 'incomplete' ? `回收站里的${what}缺少 PDF，恢复后不会被识别为文献`
+    : reason === 'incomplete' ? `回收站里的${what}缺少 PDF 或有效的 Zotero 引用，恢复后不会被识别为文献`
     : reason === 'bad-name' ? `${what}的名字不合法，不能一键恢复`
     : `原专题「${item.topic ?? ''}」的位置不合法或已删除且无法重建，不能一键恢复`
   return new ManageError('restore-blocked', 409, message, { id: item.id, reason })
@@ -1704,7 +1702,7 @@ export function renamePaper(dataDir: string, topic: unknown, name: unknown, newN
   const paperDirAbs = resolveExistingPaperDir(dataDir, topicName, paperName)
   const files = withTranslationStore(paperDirAbs, paperName, listArtifacts(paperDirAbs, paperName))
   assertArtifactsContained(dataDir, paperDirAbs, files)
-  if (!files.some((f) => f.kind === 'pdf')) throw new ManageError('not-found', 404, `文献不存在：${paperName}.pdf`)
+  if (!isPaperDir(paperDirAbs)) throw new ManageError('not-found', 404, `文献不存在：${paperName}.pdf`)
 
   const targetDir = join(topicDir, newName)
   if (existsSync(targetDir)) {
