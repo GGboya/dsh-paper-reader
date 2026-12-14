@@ -131,7 +131,6 @@ import {
   rollbackMigration,
   runMigrationAsync,
 } from './migrate.ts'
-import { noteOrigin } from './origin.ts'
 import { AnnotationError } from './annotation-store.ts'
 import { deleteNote, isNoteError, readNotes, upsertNote } from './notes.ts'
 import { deleteHighlight, isHighlightError, readHighlights, upsertHighlight } from './highlights.ts'
@@ -2559,7 +2558,7 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
       const isEquation = body.kind === 'equation'
       const where = hasQuote && body.page ? `（选中于第 ${body.page} 页）` : ''
       const lines = [
-        `[论文伴读] 文献：${ref.topic}/${ref.name}（同目录下，search_paper 可直接检索；回答注明页码）`,
+        `[论文伴读] 文献：${ref.topic}/${ref.name}（同目录下，search_paper 可直接检索；在结论旁保留检索返回的引文标记）`,
       ]
       if (hasQuote) {
         lines.push(
@@ -2640,8 +2639,6 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
           })
           return
         }
-        // 借浏览器请求的 Host 头记录服务 origin（工具结果里的 readerUrl 链接基址靠它拼）
-        noteOrigin(req.headers.host)
         const url = new URL(req.url ?? '/', 'http://x')
         dispatch(req, res, url).catch((err) => {
           if (res.headersSent) { res.end(); return }

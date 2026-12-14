@@ -15,7 +15,7 @@ A [DeepSeek Harness (dsh)](https://github.com/deepseek-ai/deepseek-harness) plug
 
 1. **A growing paper library gets messy fast.** Organize papers into topics and subtopics, with each paper's PDF, translations, notes, and study progress kept together. Rename, move, or delete papers from one place, and restore deleted ones from the trash in the sidebar.
 2. **Translation should not interrupt reading.** No copying paragraphs into another app: Chinese is generated directly on the original PDF layout — Chinese-only, bilingual, split-view, and selection translation, formulas included.
-3. **AI answers need verifiable evidence.** In dsh paper mode, even plain references such as “page 10” become links when searches in that turn returned the page and covered only the current paper. Hover for a preview in your reading language, or click to check the passage in the PDF. If the passage is uncertain, the reader opens the cited page. Checking citations keeps your previous reading position.
+3. **AI answers need verifiable evidence.** In dsh paper mode, click the book icon beside a claim or quotation to check its source in the PDF tab. Hover to see the paper name, page number and evidence in your reading language. If the passage is uncertain, the reader opens the cited page. Checking citations keeps your previous reading position.
 
 ![Current demo: library management → select to ask (selection translation / notes) → page citations → highlighted source → Chinese view](docs/demo.gif)
 

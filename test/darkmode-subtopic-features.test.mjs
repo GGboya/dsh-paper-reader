@@ -808,7 +808,7 @@ test('E4 路由：不传 scope 时提示词与改造前逐字一致；传 topic 
     assert.equal(plain.status, 200, plain.txt)
     const p0 = prompted.at(-1)
     assert.equal(p0,
-      '[论文伴读] 文献：A/P1（同目录下，search_paper 可直接检索；回答注明页码）\n用户的问题：这张图说明了什么？',
+      '[论文伴读] 文献：A/P1（同目录下，search_paper 可直接检索；在结论旁保留检索返回的引文标记）\n用户的问题：这张图说明了什么？',
       '不传 scope ⇒ 与改造前**逐字一致**（回归项 C2）')
     assert.equal(plain.body.scope, undefined, '不传 scope 时响应里不该多出 scope 字段')
     const scoped = await ask({ topic: 'A', name: 'P1', question: 'child-paper-token 讲了什么？', scope: { kind: 'topic', topic: 'A' } })

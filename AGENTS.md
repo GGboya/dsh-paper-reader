@@ -55,7 +55,7 @@ src/
   transcribe.ts 纯函数：pdf.js 提取 + 页码偏移表 + MinerU 后端选择与缓存来源语义
   mineru.ts     纯函数：MinerU 客户端（本地 /tasks 轮询；mineru.net v4 云端 + 最小 ZIP 读取器）
   mineru-config.ts / embed-config.ts / translate-config.ts / typesafe-config.ts 纯函数：各端点配置读写（0600）+ 预检；翻译空配置默认跟随 Harness，显式 file/profile 为翻译专用覆盖
-  citations.ts  仅给论文会话追加检索和引用规则（systemPrompt 可选服务）。按页切分、选取短引文，search_paper 直接返回 Markdown 页码链接。没有可靠索引时只检索，不猜页码
+  citations.ts  仅给论文会话追加检索和引用规则（systemPrompt 可选服务）。按页切分、选取短引文，search_paper 返回〔引文 N〕和可选原句，N 为片段编号。presentationMeta 标识论文及片段到页号的映射；工具不给模型提供本机阅读器网址。没有可靠索引时只检索，不猜页码
   search.ts     纯函数：分段 + 关键词打分 + 公式查询归一化 + 嵌入混合召回
   embed.ts      纯函数：/embeddings 客户端 + 分块向量缓存
   formulas.ts   纯函数：MinerU 公式索引（LaTeX + bbox → 阅读器热区/面板）
@@ -75,10 +75,9 @@ src/
   annotation-store.ts 标注文件进程内排队、按条 expectedUpdated 冲突检测、损坏时保留原件并拒绝覆盖。host 在入队前登记在途，阻止同路径迁移/移动/删除
   notes.ts      纯函数：文献级笔记（`<论文>.notes.json` 读写、anchor 只当不透明区间校验）
   highlights.ts 纯函数：文献级高亮（`<论文>.highlights.json` 读写；与笔记分文件存——旧版读 notes.json 会把无正文条目当坏数据丢掉；四色 yellow/green/blue/pink，批注可空）
-  origin.ts     纯函数：从插件路由的 Host 头捕获 dsh web 服务外部地址（工具输出链接基址）
   opencode.ts   纯函数：OpenCode Go 端点识别 + x-opencode-session 稳定会话 ID（0600 secret 派生，scope 明文不落盘；非 opencode.ai 端点零行为变化）
 cordis.patch.yml      bundle 声明插件本体 + 可选「论文伴读」agent preset（dsh-agent-preset；persona 完整提示词 + compaction）
-reader/evidence.js  伴读引用只带 page 和可选 q，不带 doc，跟随点击时的语言。原文唯一匹配，译文按版本段落对核验，旧译文按同栏位置和数字、术语、子图编号或相邻句估计。无 q 的同篇链接在本地比对图表编号、明确引语、数值和单位或两处措辞，尽量定位完整句子。回答正文不写入链接、存档或提交服务端。无法核对时只跳页或近似位置，临时色带与用户标注隔离
+reader/evidence.js  伴读引用只带 page 和可选 q，不带 doc，跟随点击时的语言。原文唯一匹配，译文按版本段落对核验，旧译文按同栏位置和数字、术语、子图编号或相邻句估计，长引文还可按首行缩进和多处标点位置估计并明示。无 q 的同篇链接在本地比对图表编号、明确引语、数值和单位或两处措辞，尽量定位完整句子。回答正文不写入链接、存档或提交服务端。无法核对时只跳页或近似位置，临时色带与用户标注隔离
 reader/desk.js + desk.css 目录和页书签、同篇返回/前进、标注停靠与 Markdown 导出（页链接带 doc 指定标注所在语言，不改视图偏好）。host 仅对白名单文件提供静态路由。专注时通过 dpr:focus 请求宿主临时展开当前 iframe
 reader/index.html      阅读器页面（pdf.js，独立于 React 宿主，iframe 承载）；按篇记住阅读位置 `dpr.page.<专题>/<论文名>`
                       专注阅读只收起工具行，不得隐藏翻译进度或取消入口。适宽与手动缩放共用 clampZoom（10%–300%）。
@@ -88,7 +87,7 @@ reader/index.html      阅读器页面（pdf.js，独立于 React 宿主，ifram
                       笔记窗口把笔记与高亮合成一份列表；锚点带 `doc`（orig/zh/dual，归页节点的 `data-variant` 管），只画回自己那份文档——中文版里划的必须能画回中文版；铺之前 `dprAnchorRange` 核对引文，对不上不画；点列表条目时文档不在屏上先切视图（noteShowDoc）
                       （{p 恢复用顶端页, r 页内比例, d 展示用当前页（滚到底为末页）, n 总页数, u 最后阅读时间}；换文献时存、首帧画完后恢复；带页码的打开 = 引文跳转，以跳转为准）。连续查证复用同一出发位置，查证期间不覆盖 dpr.page，主动翻页、另选位置或手动滚读约四分之三屏后恢复记录
 lib/client.js          浏览器半边：文献库树(sidebar.workspaces 接管) + PDF 页签 + 主面板 + 回收站面板（入口 = 侧栏头部按钮）+ 设置面板 StorageCard（存储目录）；
-                      仅在伴读模式挂 conversation.chat.turnTail。按 useChat 本轮已完成的检索结果为最终回答正文和表格补页码链接，跨篇/来源不明不处理，旧记录严格核对检索结果头。只改显示，卸载恢复，不回写会话。本轮检索片段只在内存中按回答和页号关联。悬停或键盘聚焦与点击共用阅读器定位逻辑，预览不滚动、不更改进度、不调用模型
+                      仅在伴读模式挂 conversation.chat.turnTail。按 useChat 本轮已完成的检索结果为最终回答正文和表格生成无 href 的行内出处按钮，页码放在预览及无障碍标签内。兼容旧页码与链接，只有本轮检索确认的片段编号才能转为按钮，跨篇或来源不明不自动补。旧记录严格核对检索结果头，已有阅读器链接在应用内打开，跨本机端口只允许当前论文。只改显示，卸载恢复，不回写会话。本轮检索片段只在内存中按回答、页号和片段编号关联。页码另起一段时优先核对紧邻的单段引文，只给该段首个页码使用，不按页复用句子。悬停或键盘聚焦与点击共用阅读器定位逻辑，预览不滚动、不更改进度、不调用模型
                       文献库用 dprFilterPapers 按名称、路径、阅读状态筛选，临时展开命中路径，不写回 dpr.treeClosed。设置按文献库、阅读、翻译、转录与检索分组，切换时保留表单。
                       Zotero 导入窗口由侧栏和设置页共用；显示所用模式、导入进度和完整结果，导入成功即刷新文献树；
                       论文行可拖到别的专题（HTML5 拖拽，只带 `application/x-dpr-paper`；dragover 读不到数据 ⇒ 只认类型，drop 时 dprCanDropPaper 校验；专题不拖拽）

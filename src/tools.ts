@@ -6,14 +6,13 @@ import { listPapers, listTopics, resolvePaper, type PaperRef } from './library.t
 import { ensurePaperPdf } from './zotero.ts'
 import { ensureLibraryDir, parsePaperSessionId, resolveLibraryDir } from './storage-config.ts'
 import { transcribePaper, readTranscript, type SourceArg } from './transcribe.ts'
-import { citationLink, chunkQuote, pageChunks } from './citations.ts'
+import { chunkQuote, pageChunks } from './citations.ts'
 import { queryVariantsFor, searchChunksMulti, formatHits } from './search.ts'
 import { readTranscriptMeta } from './transcribe.ts'
 import { EMBED_DEFAULTS, embeddingsPathFor, embeddingRecallFor, fuseHybridCandidates, type EmbedConfig } from './embed.ts'
 import { resolveEmbedConfig } from './embed-config.ts'
 import { resolveRerankClient, resolveShortlistSize, rerankHits, type RerankConfig } from './rerank.ts'
 import { completeStep, formatStudy, readStudy, recordQuiz, setPlan } from './study.ts'
-import { readerOrigin } from './origin.ts'
 import { resolveMineruConfig, type MineruConfig } from './mineru-config.ts'
 
 export interface PluginConfig {
@@ -75,24 +74,6 @@ function locateIn(dataDir: string, args: LocateArgs, exec?: { agent?: { id?: str
 export function paperFromSessionId(sessionId: string | undefined): { topic: string; name: string } | null {
   return parsePaperSessionId(sessionId)
 }
-
-/** 某篇论文的阅读器链接基址（拼 &page=N 即跳转链接）；origin 未捕获到时为 null。 */
-function readerUrl(ref: PaperRef): string | null {
-  const o = readerOrigin()
-  if (!o) return null
-  return `${o}/paper-reader/?topic=${encodeURIComponent(ref.topic)}&name=${encodeURIComponent(ref.name)}`
-}
-
-/** 输出 schema 里的 readerUrl 字段声明（nullable：没有任何浏览器请求过时尚未捕获 origin）。 */
-const readerUrlSchema = {
-  oneOf: [{ type: 'string' }, { type: 'null' }],
-  required: true,
-  description:
-    '阅读器链接基址。优先照抄 search_paper 返回的 citation。只有页码时可在基址末尾拼 &page=N。为 null 时本次不带链接。',
-} as const
-
-/** render 文本尾部统一带出的链接基址行（preset 规定了用法，这里只暴露值）。 */
-const readerUrlLine = (url: string | null) => (url ? `\n阅读器链接基址：${url}` : '')
 
 /** 4 个 source 值的文案（§10.1：不得把 MinerU 结果误报成「本地提取」）。 */
 function sourceLabel(source: string): string {
@@ -216,7 +197,6 @@ export function registerTools(ctx: Context, config: PluginConfig) {
             required: true,
             description: '实际 MinerU backend（本地）或 modelVersion（云端）；非 MinerU 为 null。',
           },
-          readerUrl: readerUrlSchema,
         },
         additionalProperties: false,
       },
@@ -229,8 +209,7 @@ export function registerTools(ctx: Context, config: PluginConfig) {
             (value.source !== 'cache' && value.producer !== 'pdfjs' && value.producer !== 'legacy'
               ? ` 引擎：${producerLabel(value.producer)}${value.backend ? `（${value.backend}）` : ''}。`
               : '') +
-            `接下来可用 search_paper 检索具体内容。` +
-            readerUrlLine(value.readerUrl),
+            `接下来可用 search_paper 检索具体内容。`,
         },
       ],
     },
@@ -249,7 +228,6 @@ export function registerTools(ctx: Context, config: PluginConfig) {
         source: t.source,
         producer: t.producer,
         backend: t.backend,
-        readerUrl: readerUrl(ref),
       }
     },
   }))
@@ -258,7 +236,7 @@ export function registerTools(ctx: Context, config: PluginConfig) {
     name: 'search_paper',
     description:
       '在论文全文中按关键词检索相关片段，返回带页码的原文片段。' +
-      '当需要论文的具体内容（定义、算法步骤、章节细节、数据）时使用，核对原文后在事实旁原样引用对应的 Markdown 页码链接。' +
+      '当需要论文的具体内容（定义、算法步骤、章节细节、数据）时使用，需要定位出处或跳转时也用此工具。把工具给出的〔引文 N〕标记紧贴在对应结论或引语末尾，由阅读器显示出处。N 是片段编号，不是页码。不要生成网址或文件路径。' +
       '关键词建议：用论文中的英文术语、章节号（如 "Section 3.1"）或概念名，不要用完整长句；找不到时换同义词或更短的词重试。' +
       '论文未转录时会自动先转录。' +
       '（配置了嵌入端点时额外做语义召回；未配置则纯关键词，与改造前一致）',
@@ -310,21 +288,21 @@ export function registerTools(ctx: Context, config: PluginConfig) {
                   description: '片段所在的原 PDF 页码；无可靠索引时为 null。',
                 },
                 text: { type: 'string', required: true },
-                citation: { type: 'string', description: '可直接复制的 Markdown 引用，跟随阅读语言。' },
-                quote: { type: 'string', description: '链接定位的原文短句。无可靠短句时仅定位到页。' },
+                citation: { type: 'string', description: '原样保留此引文标记，应用按本轮检索结果跳转。' },
+                quote: { type: 'string', description: '定位用的原文短句。无可靠短句时仅定位到页。' },
               },
               additionalProperties: false,
             },
           },
-          readerUrl: readerUrlSchema,
         },
         additionalProperties: false,
       },
-      // dsh 将 presentationMeta 与本次工具结果一起回放。只记实际命中页，正文、引文和地址都不重复保存。
+      // dsh 将 presentationMeta 与本次工具结果一起回放。只记实际命中的片段编号与页号，正文、引文和地址都不重复保存。
       presentationMeta: (_args, value) => ({
         dprSearch: {
           paper: value.paper,
           pages: [...new Set(value.hits.flatMap(h => h.page === null ? [] : [h.page]))],
+          refs: value.hits.flatMap(h => h.page === null ? [] : [[h.chunk, h.page]]),
         },
       }),
       render: (_args, value) => {
@@ -351,8 +329,7 @@ export function registerTools(ctx: Context, config: PluginConfig) {
                 value.totalChunks,
                 value.query,
               ) +
-              (notes.length ? '\n' + notes.join('\n') : '') +
-              (value.hits.some(h => h.citation) ? '' : readerUrlLine(value.readerUrl)),
+              (notes.length ? '\n' + notes.join('\n') : ''),
           },
         ]
       },
@@ -426,17 +403,16 @@ export function registerTools(ctx: Context, config: PluginConfig) {
         hits = hits.slice(0, k)
       }
       if (!reranked && wideRecall) hits.sort((a, b) => a.chunk.index - b.chunk.index)
-      const base = readerUrl(ref)
       return {
         paper: `${ref.topic}/${ref.name}`,
         query: args.query,
         totalChunks: chunks.length,
         hits: hits.map(({ chunk, page }) => {
           const hit = { chunk: chunk.index, page, text: chunk.text }
-          if (!base || page === null) return hit
+          if (page === null) return hit
           const span = pages?.find(p => p.page === page)
           const quote = span ? chunkQuote(cached.text, chunk, span, args.query) : ''
-          return { ...hit, citation: citationLink(base, page, quote), ...(quote ? { quote } : {}) }
+          return { ...hit, citation: `〔引文 ${chunk.index}〕`, ...(quote ? { quote } : {}) }
         }),
         reranked,
         compactQuery: compact,
@@ -446,7 +422,6 @@ export function registerTools(ctx: Context, config: PluginConfig) {
           fromCache: embedding.fromCache,
           degraded: embedding.degraded,
         },
-        readerUrl: base,
       }
     },
   }))
@@ -491,7 +466,6 @@ export function registerTools(ctx: Context, config: PluginConfig) {
               additionalProperties: false,
             },
           },
-          readerUrl: readerUrlSchema,
         },
         additionalProperties: false,
       },
@@ -500,7 +474,7 @@ export function registerTools(ctx: Context, config: PluginConfig) {
           type: 'text',
           text: `《${value.paper}》学习档案：\n` + formatStudy(
             value.hasRecord ? { paper: value.paper, plan: value.plan, quizzes: value.quizzes } : null,
-          ) + readerUrlLine(value.readerUrl),
+          ),
         },
       ],
     },
@@ -512,7 +486,6 @@ export function registerTools(ctx: Context, config: PluginConfig) {
         hasRecord: record !== null,
         plan: record?.plan ?? [],
         quizzes: record?.quizzes ?? [],
-        readerUrl: readerUrl(ref),
       }
     },
   }))

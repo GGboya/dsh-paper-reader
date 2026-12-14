@@ -910,7 +910,7 @@ test('VA11[A6/A11] /api/ask 文案：kind=equation 分支正确；kind 缺省时
     assert.ok(prompts[1].includes('用户在阅读器里选中了一段文字：'), `无页码时必须不带「选中于」：${prompts[1]}`)
     assert.ok(!prompts[1].includes('选中于'), prompts[1])
     assert.ok(prompts[1].includes('"""another quote"""'))
-    assert.ok(prompts[0].includes('[论文伴读] 文献：lib/plain（同目录下，search_paper 可直接检索；回答注明页码）'))
+    assert.ok(prompts[0].includes('[论文伴读] 文献：lib/plain（同目录下，search_paper 可直接检索；在结论旁保留检索返回的引文标记）'))
     assert.ok(prompts[0].includes('用户的问题：这段在说什么？'))
     // 公式文案
     assert.ok(prompts[2].includes('用户在阅读器里引用了第 2 页的一个公式（LaTeX 源，来自 MinerU 版面解析）：'), prompts[2])

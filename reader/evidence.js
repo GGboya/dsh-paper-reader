@@ -1,6 +1,6 @@
 // 只读的临时引文定位。所有坐标相对单页，不缓存译文或写入用户的标注。
 (() => {
-  const clean = s => s.normalize('NFKC').toLowerCase().replace(/[\s\u00ad]/gu, '')
+  const clean = s => s.normalize('NFKC').toLowerCase().replace(/[\s\u00ad]/gu, '').replace(/[‘’]/g, "'")
   function index(rows, keepSpaces = false) {
     let text = ''
     const offsets = []
@@ -116,7 +116,8 @@
     const text = hit.rows.map((r, i) => {
       const s = r.str.slice(r === hit.first.row ? hit.first.offset : 0, r === hit.last.row ? hit.last.end : undefined)
       const prev = hit.rows[i - 1]
-      return prev && Math.abs(prev.y - r.y) > .006 && /[A-Za-z0-9]$/.test(prev.str) && /^[a-zA-Z0-9]/.test(s) ? ' ' + s : s
+      const gap = prev && (Math.abs(prev.y - r.y) > .006 || r.x - prev.x - prev.w > .001)
+      return gap && /[A-Za-z0-9]$/.test(prev.str) && /^[a-zA-Z0-9]/.test(s) ? ' ' + s : s
     // 部分 PDF 将汉字编码为康熙部首。只规整部首和拉丁合字，保留科学记号里的上下标。
     }).join('').normalize('NFC').replace(/[\u2f00-\u2fd5\ufb00-\ufb06]/gu, ch => ch.normalize('NFKC')).replace(/\s+/gu, ' ').trim()
     return text.length > 360 ? text.slice(0, 359) + '…' : text
@@ -275,6 +276,51 @@
     }
   }
 
+  // 旧译本里没有保留下来的术语时，少数长引文仍可由同栏首行缩进和标点位置推测。
+  // 至少两处标点须分别落在相近的行，不能按句子序号平分段落或仅按高度挑最近的句子。
+  function alignedPassage(rows, source) {
+    const lines = source.rows.filter(r => r.str.trim())
+    const { first, last, x, right } = source
+    const width = right - x
+    const text = hitText(source).trim()
+    if (lines.length < 4 || lines.length > 12 || width <= 0 || text.length < 100 ||
+        !text.endsWith('.') || !/^[a-zA-Z]/.test(text) || !indented(lines)) return null
+    const before = first.row.str.slice(0, first.offset).trim()
+    if (before && !/^[^.,]+[.,]$/.test(before)) return null
+    const stops = []
+    for (const line of lines) {
+      const s = line === last.row ? line.str.slice(0, last.end) : line.str
+      for (const _ of s.matchAll(/\./g)) stops.push(line.y)
+    }
+    if ((stops.length < 2 && !before.endsWith(',')) || stops.length > 3) return null
+
+    // 仅接受独立、等宽的正文行。多栏、拆成多个文本块、跨段或两种排版相差过大时放弃。
+    function indented(block) {
+      const left = block[1].x
+      const indent = (block[0].x - left) / width
+      return indent > .02 && indent < .16 && block.slice(0, -1).every(r => r.w > width * .7 && r.w < width * 1.2) &&
+        block.slice(1).every((r, i) =>
+        Math.abs(r.x - left) < width * .025 && r.y - block[i].y > .006 && r.y - block[i].y < .03)
+    }
+    const region = rows.filter(r => r.str.trim() && r.x < right && r.x + r.w > x &&
+      r.y >= first.row.y - .008 && r.y <= last.row.y + .018)
+    if (region.length < 3 || region.length > 12 || Math.abs(region[0].y - first.row.y) > .008 ||
+        Math.abs(region[1].x - x) > width * .025 || !indented(region)) return null
+    const zh = index(region)
+    const ends = [...zh.text.matchAll(/。/g)].map(m => m.index)
+    if (ends.length !== stops.length || ends.some((end, i) => Math.abs(zh.offsets[end].row.y - stops[i]) > .018)) return null
+    const offset = before.endsWith('.') ? zh.text.indexOf('。') : before ? zh.text.indexOf(',') : -1
+    if (before && (offset < 0 || zh.offsets[offset].row !== region[0] ||
+        Math.abs(first.offset / first.row.str.length - (offset + 1) / region[0].str.length) > .22)) return null
+    const end = ends.at(-1)
+    const passage = zh.text.slice(offset + 1, end)
+    if (passage.length < 20 || !/\p{Script=Han}/u.test(passage) || /\d/.test(passage)) return null
+    const hit = span(zh, offset + 1, end + 1)
+    const endX = mark => (mark.row.w / width) * mark.end / mark.row.str.length
+    if (Math.abs(endX(last) - endX(hit.last)) > .22) return null
+    return hit
+  }
+
   function translated(rows, source, quote, original) {
     const label = captionKey(quote)
     if (label) return caption(rows, label, source)
@@ -322,7 +368,8 @@
     }
     checkBlock()
     const matches = candidates.length ? candidates : inferred
-    return matches.length === 1 ? matches[0] : null
+    if (matches.length) return matches.length === 1 ? matches[0] : null
+    return original && !anchored && !numbers.length ? alignedPassage(rows, source) : null
   }
 
   function visible(div) {

@@ -4,8 +4,12 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { runInNewContext } from 'node:vm'
-import { citationInstructions, citationLink, chunkQuote, evidenceQuote, pageChunks } from '../dist/citations.js'
+import { citationInstructions, chunkQuote, evidenceQuote, pageChunks } from '../dist/citations.js'
 import { searchChunks } from '../dist/search.js'
+
+// 历史聊天中的已存格式。新工具不再发出网址。
+const citationLink = (base, page, q) => '[第 ' + page + ' 页](' +
+  (base + '&page=' + page + (q ? '&q=' + encodeURIComponent(q) : '')).replaceAll('(', '%28').replaceAll(')', '%29') + ')'
 
 const sandbox = {}
 runInNewContext(readFileSync(new URL('../reader/evidence.js', import.meta.url), 'utf8'), sandbox)
@@ -20,6 +24,9 @@ test('普通论文会话追加引用说明，其他对话无新增内容，提�
   for (const context of [{ agent: { id } }, { session: { id: 'dps-123456789012-' + encoded } }]) {
     const guide = citationInstructions(context)
     assert.match(guide, /search_paper/)
+    assert.match(guide, /〔引文 N〕/)
+    assert.match(guide, /除非用户明确问页码/)
+    assert.doesNotMatch(guide, /&page=|&q=|https?:/)
     assert.ok(!guide.includes(name))
   }
   assert.equal(citationInstructions({}), '')
@@ -47,19 +54,13 @@ test('检索片段不跨页，跳过空页，全局序号、UTF-16 边界及偏�
   }
 })
 
-test('原句保留数字、大小写与标点。页面链接不指定阅读语言，未找到相关句子时不传 q', () => {
+test('原句保留数字、大小写与标点，不匹配错误数值', () => {
   assert.equal(evidenceQuote('Prior text. ' + quote + ' Last.', '1283 seconds'), quote)
   assert.equal(evidenceQuote(quote, 'unrelated'), '')
   assert.equal(evidenceQuote('It took 11283 seconds.', '1283 seconds'), '')
   assert.equal(evidenceQuote('It took a few seconds.', '1283 seconds'), '')
   assert.equal(evidenceQuote('It uses 144% more memory.', '44%'), '')
   assert.equal(evidenceQuote('耗时 45 秒。耗时下降了 3.8%。', '3.8%'), '耗时下降了 3.8%。')
-  const base = 'http://localhost/paper-reader/?topic=A&name=(B)'
-  const link = citationLink(base, 8, 'a (test) 4% & #?')
-  const u = new URL(link.slice(link.indexOf('](') + 2, -1))
-  assert.equal(u.searchParams.get('q'), 'a (test) 4% & #?')
-  assert.equal(u.searchParams.get('name'), '(B)')
-  assert.equal(citationLink(base, 8, ''), '[第 8 页](http://localhost/paper-reader/?topic=A&name=%28B%29&page=8)')
 })
 
 test('按页补齐分块边缘的完整句子，不能借用邻页、相邻分块的无关结果或章节标题', () => {
@@ -100,14 +101,13 @@ test('图表检索定位标题，保留编号、图区和表区，不把正文�
   assert.equal(evidenceQuote(text, 'Figure 3 1283'), '')
 })
 
-test('真实 search_paper 输出提供可复制的定位链接，未接入 Web 或无页码时不编造链接', async t => {
+test('真实工具输出不带本地网址，无需访问网页即可从 dsh 元数据和本轮检索定位', async t => {
   const root = mkdtempSync(join(tmpdir(), 'dpr-cite-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   process.env.DSH_HOME = join(root, 'home')
   delete process.env.TYPESAFE_API_KEY
   delete process.env.DSH_EMBED_API_KEY
   const { apply } = await import('../dist/index.js')
-  const { noteOrigin } = await import('../dist/origin.js')
   const dir = join(root, 'A', 'B', name)
   mkdirSync(dir, { recursive: true })
   const stem = join(dir, name)
@@ -126,8 +126,6 @@ test('真实 search_paper 输出提供可复制的定位链接，未接入 Web �
   assert.match(section.text({ session: { id } }), /search_paper/)
   const args = { query: '1283 seconds', k: 1 }
   const search = () => tools.search_paper.execute(args, { agent: { id } })
-  assert.equal((await search()).readerUrl, null)
-  noteOrigin('127.0.0.1:3476')
   assert.equal((await search()).hits[0].citation, undefined)
   writeFileSync(stem + '.pages.json', JSON.stringify({ pages: [
     { page: 3, start: 0, end: prior.length }, { page: 4, start: prior.length + 2, end: text.length },
@@ -137,12 +135,25 @@ test('真实 search_paper 输出提供可复制的定位链接，未接入 Web �
   assert.equal(hit.page, 4)
   assert.equal(hit.text, quote)
   assert.equal(hit.quote, quote)
-  assert.ok(tools.search_paper.output.render(args, result)[0].text.includes(hit.citation))
+  assert.equal(hit.citation, '〔引文 2〕')
+  const content = tools.search_paper.output.render(args, result)
+  assert.ok(content[0].text.includes('可引用 〔引文 2〕 对应原句「' + quote + '」'))
+  assert.doesNotMatch(JSON.stringify({ result, content }), /https?:|readerUrl|阅读器链接基址|&page=/)
+  for (const name of ['search_paper', 'study_progress', 'transcribe_pdf']) {
+    assert.ok(!('readerUrl' in tools[name].output.schema.properties))
+  }
   const meta = tools.search_paper.output.presentationMeta(args,
     { ...result, hits: [hit, hit, { ...hit, page: null }] })
-  assert.deepEqual(meta, { dprSearch: { paper: 'A/B/' + name, pages: [4] } })
-  const u = new URL(hit.citation.split('](')[1].slice(0, -1))
-  assert.deepEqual(Object.fromEntries(u.searchParams), { topic: 'A/B', name, page: '4', q: quote })
+  assert.deepEqual(meta, { dprSearch: { paper: 'A/B/' + name, pages: [4], refs: [[2, 4], [2, 4]] } })
+  const evidence = new Map(), refs = new Map()
+  const native = { kind: 'tool-result', isError: false, name: 'search_paper', seq: 10, meta, content }
+  const paper = { topic: 'A/B', name }
+  assert.deepEqual([...chat.dprTurnPages([{ root: native }], 5, 15, paper, evidence, refs)], [4])
+  assert.equal(refs.get(2), 4)
+  assert.equal(evidence.get(4)[0].chunk, 2)
+  assert.equal(chat.dprSearchPages([{ type: 'text', text: content[0].text.replace('引文 2', '引文 9') }], paper, [], true), null)
+  assert.equal(evidence.get(4)[0].quote, quote)
+  assert.equal(chat.dprTurnPages([{ root: { ...native, meta: undefined } }], 5, 15, paper), null)
 })
 
 const clientScript = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
@@ -164,6 +175,10 @@ test('dsh 的普通页码只使用本轮、最终回答之前成功返回的同�
   const foreign = { ...result, meta: { dprSearch: { paper: 'Another/' + name, pages: [4] } } }
   assert.equal(select(result, foreign), null)
   assert.equal(select({ ...nested, isError: true }), null)
+  for (const refs of [[[1, 9]], [[2, 4], [2, 6]], [[0, 4]], [['1', 4]], ['broken']]) {
+    const root = { ...result, meta: { dprSearch: { ...meta.dprSearch, refs } } }
+    assert.equal(chat.dprTurnPages([{ root }], 5, 20, ref, new Map(), new Map()), null)
+  }
 })
 
 test('dsh 旧会话只认本工具成套的结果头与页码链接，不从普通文本、混入的正文或损坏记录补页码', async () => {
@@ -175,7 +190,7 @@ test('dsh 旧会话只认本工具成套的结果头与页码链接，不从普�
     page, citation: citationLink(base, page, quote), quote,
   }))
   const text = formatHits(hits, 8, 'seconds')
-  const parse = t => chat.dprLegacySearchPages([{ type: 'text', text: t }], ref)
+  const parse = t => chat.dprSearchPages([{ type: 'text', text: t }], ref)
   assert.deepEqual([...parse(text)], [4, 6])
   for (const bad of [hits[0].citation, text.replace('page=4', 'page=2'), text.replace('name=', 'name=X'),
     text.replace('4 页）', '3 页）'), text.replace('2 个：', '3 个：'), text + '\n=== 片段 7/8（第 7 页） ===']) {
@@ -232,6 +247,92 @@ test('表格引用只从同一行提取数值，有多个来源时不跨单元�
   assert.deepEqual(contexts, ['1283 秒 44%', '1100 秒', '增加 27%'])
 })
 
+test('dsh 引用块下单列的页码逐条匹配原句，同页和长引文互不串用（Chromium）', {
+  skip: process.env.DPR_BROWSER ? false : '需要 DPR_BROWSER=chrome 和 playwright-core',
+}, async t => {
+  const { createRequire } = await import('node:module')
+  const { chromium } = createRequire(import.meta.url)('playwright-core')
+  const browser = await chromium.launch({ channel: process.env.DPR_BROWSER })
+  t.after(() => browser.close())
+  const page = await browser.newPage()
+  const a = 'The library handles partitioning and distribution of the input.'
+  const b = 'The program runs on ordinary machines. ' + 'The scheduler redistributes unfinished work. '.repeat(10).trim()
+  const cite = '<p>——<strong>第 1 页</strong>（摘要）</p>'
+  const block = text => '<blockquote>\n<p>“' + text + '”</p>\n</blockquote>\n'
+  await page.setContent('<div id="answer">' + block(a) + cite +
+    block(b) + '<p>——<strong>第 1 页</strong>（摘要）；第 2 页有定义</p>' +
+    '<blockquote><p>' + quote + '</p></blockquote>' + cite +
+    '<p>「' + a + '」</p><p>出处：第 1 页</p>' +
+    block(a) + '<h3>另一节</h3>' + cite + block(b) + '<p>无关结论见第 1 页</p>' +
+    '<blockquote><p>' + a + '</p><p>' + b + '</p></blockquote>' + cite +
+    block(a + '”和“' + b) + cite + block('<code>' + a + '</code>') + cite +
+    block(a) + '<p>——第 3 页</p></div>')
+  await page.evaluate(() => { window.__ModuleLoader__ = { load() {} } })
+  await page.addScriptTag({ content: clientScript })
+  const quotes = await page.evaluate(() => {
+    const row = document.getElementById('answer')
+    const remove = dprLinkPageText(row, new Set([1, 2]), { topic: 'T', name: 'P' }, new WeakMap())
+    const result = Array.from(row.querySelectorAll('button'), el => dprCitationHints(dprCitationContext(el)).quote || null)
+    remove()
+    return result
+  })
+  assert.deepEqual(quotes, [a, b, null, quote, a, null, null, null, null, null])
+  const rows = [line(a), line(b, .35)]
+  assert.equal(exact(rows, quotes[0]).first.row, rows[0])
+  assert.equal(exact(rows, quotes[1]).first.row, rows[1])
+  assert.equal(exact([...rows, line(b)], quotes[1]), null)
+})
+
+test('出处入口隐藏片段编号，保留章节名、同页不同引文、键盘操作和原始节点（Chromium）', {
+  skip: process.env.DPR_BROWSER ? false : '需要 DPR_BROWSER=chrome 和 playwright-core',
+}, async t => {
+  const { createRequire } = await import('node:module')
+  const { chromium } = createRequire(import.meta.url)('playwright-core')
+  const browser = await chromium.launch({ channel: process.env.DPR_BROWSER })
+  t.after(() => browser.close())
+  const page = await browser.newPage()
+  await page.setContent('<div data-chat-flow><div id="answer">' +
+    '<p>定义。〔引文 5〕实现。〔引文 6〕</p>' +
+    '<blockquote><p>“' + quote + '”</p></blockquote><p>——<strong>第 1 页</strong>（引言）</p>' +
+    '<blockquote><p>“' + quote + '”</p></blockquote><p>——<strong>第 1 页</strong>（摘要）；第 2 页第 2 节介绍定义。</p>' +
+    '<p>总结（第 1 页）。</p><p>在第 2 页。</p>' +
+    '<p>〔引文 8〕<code>〔引文 5〕</code><a href="https://example.org">〔引文 6〕</a></p></div></div>')
+  await page.evaluate(() => { window.__ModuleLoader__ = { load() {} } })
+  await page.addScriptTag({ content: clientScript })
+  const labels = await page.evaluate(() => {
+    const row = document.querySelector('#answer')
+    const orig = row.innerHTML, first = row.firstChild.firstChild
+    const targets = new WeakMap()
+    const remove = dprLinkPageText(row, new Set([1, 2]), { topic: 'T', name: 'A' }, targets, new Map([[5, 1], [6, 1]]))
+    const reset = dprStyleSources(row, targets, key => key === 'citeJump' ? '查看出处 {n}' : '第 {p} 页')
+    window.cleanup = () => {
+      reset()
+      remove()
+      return row.innerHTML === orig && first === row.firstChild.firstChild
+    }
+    const buttons = [...row.querySelectorAll('button[data-dpr-source]')]
+    window.activated = []
+    row.addEventListener('click', e => window.activated.push(targets.get(e.target).chunk))
+    return {
+      titles: buttons.map(el => el.dataset.dprSource), first: buttons[0].getAttribute('aria-label'),
+      quotes: buttons.filter(b => b.closest('blockquote')).map(b => dprCitationHints(dprCitationContext(b)).quote),
+      text: row.innerText, untouched: !row.querySelector('a button,code button,button[href]'),
+    }
+  })
+  assert.deepEqual(labels.titles, ['', '', '引言', '摘要', '第 2 节', ''])
+  assert.equal(labels.first, '查看出处 1 · 第 1 页')
+  assert.deepEqual(labels.quotes, [quote, quote])
+  assert.ok(labels.untouched)
+  assert.doesNotMatch(labels.text, /第 1 页|——|（摘要）/)
+  assert.match(labels.text, /定义。实现。/)
+  assert.match(labels.text, /总结。/)
+  assert.match(labels.text, /在第 2 页。/)
+  assert.match(labels.text, /〔引文 8〕/)
+  for (const key of ['Tab', 'Enter', 'Tab', 'Space']) await page.keyboard.press(key)
+  assert.deepEqual(await page.evaluate(() => window.activated), [5, 6])
+  assert.ok(await page.evaluate(() => window.cleanup()))
+})
+
 test('表格和正文补链接，保留原有链接和代码，卸载恢复原节点（Chromium）', {
   skip: process.env.DPR_BROWSER ? false : '需要 DPR_BROWSER=chrome 和 playwright-core',
 }, async t => {
@@ -248,16 +349,73 @@ test('表格和正文补链接，保留原有链接和代码，卸载恢复原�
   const actual = await page.evaluate(() => {
     const row = document.querySelector('#answer')
     const original = row.innerHTML, content = row.textContent, first = row.querySelector('p').firstChild
-    const add = () => dprLinkPageText(row, new Set([4, 6]), { topic: 'A/B', name: 'M&D' }, 'http://localhost/base/paper-reader')
+    const targets = new WeakMap()
+    const add = () => dprLinkPageText(row, new Set([4, 6]), { topic: 'A/B', name: 'M&D' }, targets)
     const remove = add(), second = add()
-    const links = Array.from(row.querySelectorAll('a[data-dpr-citation]'), a => a.href)
+    const links = Array.from(row.querySelectorAll('button[data-dpr-citation]'), el => [el.hasAttribute('href'), targets.get(el)])
     const same = content === row.textContent && !row.querySelector('a a,code a,button a,[data-variant="think"] a')
     second()
     remove()
     return { links, same, restored: original === row.innerHTML && row.querySelector('p').firstChild === first }
   })
   assert.ok(actual.same && actual.restored)
-  assert.deepEqual(actual.links, [4, 6, 4, 6].map(n => 'http://localhost/base/paper-reader/?topic=A%2FB&name=M%26D&page=' + n))
+  assert.deepEqual(actual.links, [4, 6, 4, 6].map(page => [false, { topic: 'A/B', name: 'M&D', page, q: '' }]))
+})
+
+test('桌面旧地址只允许本篇跨本机端口，兼容转义的 &、无页号、子路径和引文', () => {
+  const base = 'http://127.0.0.1:58952/paper-reader'
+  const ref = { topic: '分布式系统', name: 'mapreduce' }
+  const old = 'http://127.0.0.1:3080/paper-reader/?topic=' + encodeURIComponent(ref.topic)
+  const desktop = 'dsh-app://app/paper-reader'
+  assert.equal(chat.dprReaderTarget(old + '&name=mapreduce&page=1', desktop, ref).page, 1)
+  assert.equal(chat.dprReaderTarget(old + '&name=other', desktop, ref), null)
+  assert.equal(chat.dprReaderTarget(old.replace('127.0.0.1', 'example.org') + '&name=mapreduce', desktop, ref), null)
+  assert.equal(chat.dprReaderTarget(old + '&name=mapreduce', 'dsh-app://other/paper-reader', ref), null)
+  for (const sep of ['&', '\\&', '%5C&', '&amp;']) {
+    const target = chat.dprReaderTarget(old + sep + 'name=mapreduce', base, ref)
+    assert.deepEqual({ ...target }, { ...ref, page: 0, q: '' })
+  }
+  const src = base + '?topic=A%2FB&name=Test%26Case&page=5&q=a%26b'
+  assert.equal(chat.dprReaderTarget(src, base).q, 'a&b')
+  assert.equal(chat.dprReaderTarget(src.replace(base, base + '/app/paper-reader'), base + '/app/paper-reader').page, 5)
+  for (const href of [src.replace('58952', '7777'), src.replace('127.0.0.1', 'example.org'),
+    src.replace('/paper-reader', '/paper-reader/api'), src + '&page=4', src.replace('page=5', 'page=-1'),
+    src.replace('page=5', 'page=2.4'), old + '&name=other']) {
+    assert.equal(chat.dprReaderTarget(href, base, ref), null)
+  }
+})
+
+test('MapReduce 旧回答里的整篇链接在无检索的追问中仍可应用内打开，明确且唯一的第 1 页可直接定位（Chromium）', {
+  skip: process.env.DPR_BROWSER ? false : '需要 DPR_BROWSER=chrome 和 playwright-core',
+}, async t => {
+  const { createRequire } = await import('node:module')
+  const { chromium } = createRequire(import.meta.url)('playwright-core')
+  const browser = await chromium.launch({ channel: process.env.DPR_BROWSER })
+  t.after(() => browser.close())
+  const page = await browser.newPage()
+  await page.setContent('<div id="answer"><p><a target="_blank" href="http://127.0.0.1:58952/paper-reader/?topic=分布式系统\\&name=mapreduce">' +
+    '<strong>📄 打开 MapReduce 论文（阅读器）</strong></a></p><p>前面那两句精髓都在<strong>第 1 页</strong>。翻到第 1 页即可。</p>' +
+    '<p><code>第 3 页</code><a href="https://example.com/">其他网页</a></p></div>')
+  await page.evaluate(() => { window.__ModuleLoader__ = { load() {} } })
+  await page.addScriptTag({ content: clientScript })
+  const actual = await page.evaluate(() => {
+    const row = document.querySelector('#answer'), link = row.querySelector('a')
+    const paper = { topic: '分布式系统', name: 'mapreduce' }
+    const targets = new WeakMap()
+    const bind = () => dprBindOldLinks(row, paper, 'dsh-app://app/paper-reader', targets)
+    const remove = bind()
+    const first = targets.get(link)
+    const native = !link.hasAttribute('href') && !link.hasAttribute('target') && link.tabIndex === 0 &&
+      row.querySelectorAll('a[href]').length === 1 && row.querySelector('a[href]').hostname === 'example.com'
+    remove()
+    const restored = !targets.has(link) && link.hasAttribute('href') && link.target === '_blank'
+    row.querySelectorAll('p')[1].append('还有第 2 页。')
+    bind()
+    return { first, native, restored, multiple: targets.get(link).page }
+  })
+  assert.ok(actual.native && actual.restored)
+  assert.deepEqual(actual.first, { topic: '分布式系统', name: 'mapreduce', page: 1, q: '' })
+  assert.equal(actual.multiple, 0)
 })
 
 test('原句要唯一，允许跨行、软连字符和合字，不把负数当作正数', () => {
@@ -266,6 +424,29 @@ test('原句要唯一，允许跨行、软连字符和合字，不把负数当�
   assert.ok(exact([line('A\u00adB')], 'AB'))
   assert.equal(exact([line('x=-20')], 'x=20'), null)
   assert.equal(exact([line('duplicate duplicate')], 'duplicate'), null)
+  assert.ok(exact([line('The program’s execution.')], "The program's execution."))
+  assert.equal(exact([line("worker’s worker's")], "worker's"), null)
+})
+
+test('旧译本长引文的估计须核对同栏缩进和多处标点，错位、跨栏或证据不足不画', () => {
+  const src = [line('From this observation, we designed', .30, .116),
+    line('a system which lets the programmer', .315),
+    line('express a computation without managing', .33),
+    line('its distribution across many machines.', .345)]
+  const q = src.map(r => r.str).join(' ').split(', ')[1]
+  const hit = exact(src, q)
+  const zh = [line('基于这一观察，我们设计了一套', .301, .13),
+    line('让程序员可以描述计算过程，而无需', .32), line('管理如何将计算分发到许多机器的系统。', .34)]
+  const find = rows => translated(rows, hit, q, src)
+  assert.equal(sandbox.dprEvidence.hitText(find(zh)), '我们设计了一套让程序员可以描述计算过程，而无需管理如何将计算分发到许多机器的系统。')
+  assert.equal(translated(zh, hit, q), null)
+  for (const wrong of [
+    zh.map(r => ({ ...r, x: r.x + .4 })), zh.map(r => ({ ...r, x: .1 })),
+    zh.map(r => ({ ...r, y: r.y + .03 })), zh.concat(zh),
+    zh.map(r => ({ ...r, str: r.str.replace('，', '。') })),
+    zh.map(r => ({ ...r, str: r.str.replace('许多', '100') })),
+    [zh[0], zh[1], { ...zh[2], str: '系统。其他无关内容出现在这里' }],
+  ]) assert.equal(find(wrong), null)
 })
 
 test('中译句定位要求原句证据、版面与唯一候选三者一致。仅标注命中句，排除错误的栏、数字和相邻句拼接', () => {
