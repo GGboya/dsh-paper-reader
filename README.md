@@ -17,7 +17,7 @@
 
 ## 安装
 
-当前版本 **[v1.20.1](https://www.npmjs.com/package/@ggboy123/dsh-paper-reader)**。支持 dsh 0.2.x（从 0.2.0-rc.2 起）与 0.3.x（从 0.3.0-rc.1 起）。
+当前版本 **[v1.20.2](https://www.npmjs.com/package/@ggboy123/dsh-paper-reader)**。支持 dsh 0.2.x（从 0.2.0-rc.2 起）与 0.3.x（从 0.3.0-rc.1 起）。
 
 1. 登录 [DeepSeek 桌面端](https://www.deepseek.com/download/)，打开侧栏的 **插件 → 添加插件**，粘贴下面的包名。
 
