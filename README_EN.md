@@ -93,6 +93,7 @@ Questions and translations send relevant content to your chosen model. Third-par
 - **Back up the library** by copying its entire directory. Back up referenced Zotero originals separately. Reading positions and bookmarks stay on the current client. dsh manages chat history, and moving the library does not automatically attach past chats to its new location.
 - **Each paper** can have `<paper>.pdf`, `.txt`, `.pages.json`, `.transcript.json`, `.mineru.md`, `.mineru.json`, `.embeddings.json`, `.study.json`, `.notes.json`, `.highlights.json`, `.zotero.json`, the translation variants `<paper>-en.pdf`, `-zh.pdf`, `-dual.pdf` and a `.translations/` directory. The exact files depend on the features used.
 - **Deleting a paper** moves its files into `.trash/` and preserves chat history. Finish active sessions and translation jobs first.
+- **Deleting a topic** leaves scripts, images and other extra files in their original folders by default. The sidebar hides those folders. Select the option to include other files to move the whole topic to Trash and restore it in one step.
 - **Plugin endpoint credentials** are stored under `$DSH_HOME/.dsh-paper-reader/` with file permissions `0600`. The UI masks their values.
 
 </details>

@@ -93,6 +93,7 @@ dsh plugin --profile web add @ggboy123/dsh-paper-reader@latest
 - **备份文献库**时复制整个数据目录。只引用的 Zotero 原件需另行备份。阅读位置与书签保存在当前客户端，聊天历史由 dsh 管理，切换存储位置后旧对话不会自动关联到新位置。
 - **每篇论文的文件**包括 `<文献>.pdf`、`.txt`、`.pages.json`、`.transcript.json`、`.mineru.md`、`.mineru.json`、`.embeddings.json`、`.study.json`、`.notes.json`、`.highlights.json`、`.zotero.json`，以及译文变体 `<文献>-en.pdf`、`-zh.pdf`、`-dual.pdf` 和译文版本目录 `.translations/`。实际文件取决于使用过的功能。
 - **删除论文**会将相关文件一起移入库内的 `.trash/`，保留聊天历史。运行中会话或翻译任务占用论文时，请先等任务结束。
+- **删除专题**时，脚本、图片等其他文件默认留在原目录，侧栏会隐藏这些目录。勾选「同时将其他文件移入回收站」后，可从回收站一次恢复整个专题。
 - **插件端点凭据**保存在 `$DSH_HOME/.dsh-paper-reader/`，文件权限为 `0600`，界面只显示掩码。
 
 </details>

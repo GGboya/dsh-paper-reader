@@ -12,8 +12,10 @@ import {
   caseVariantCollisions,
   existingEntryName,
   flatArtifactNames,
+  hasTopicMarker,
   isPaperDir,
   librarySnapshot,
+  TOPIC_MARKER,
   listPapers,
   paperDirAncestor,
   paperRefFor,
@@ -28,7 +30,7 @@ import {
   archiveTopic,
   assertInside,
   clearTopic,
-  planTopicArchive,
+  planTopicContents,
   planTopicClear,
   deletePaper,
   deleteTopic,
@@ -809,6 +811,11 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
         if (existsSync(dir)) resolveTopicDir(libDir(), name)
         else assertInside(root, dir)
         await mkdir(dir, { recursive: true })
+        const target = resolveTopicDir(root, name)
+        try { await mkdir(join(target, TOPIC_MARKER), { mode: 0o700 }) } catch (err) {
+          if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err
+          if (!hasTopicMarker(target)) throw new ManageError('target-exists', 409, '专题标记位置被占用，请先检查目录')
+        }
         json(res, 200, { ok: true, topic: name })
       } catch (err) {
         if (!manageFail(res, err)) throw err
@@ -1074,7 +1081,7 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
     //   · 没给也照走全部前置——**空专题免确认**（上游契约，没有数据可毁），
     //     非空专题一律 409 topic-not-empty（我们的加固，比上游「一点递归删光」保守）。
     if ((sub === '/api/library/delete-topic' || sub === '/api/library/topic/delete') && req.method === 'POST') {
-      const body = (await readBody(req)) as { name?: string; topic?: string; confirmName?: string; path?: string }
+      const body = (await readBody(req)) as { name?: string; topic?: string; confirmName?: string; path?: string; contentsToken?: string }
       const rawName = typeof body.topic === 'string' && body.topic ? body.topic : body.name
       if (typeof rawName !== 'string' || rawName.length === 0) { badEntry(res, rawName); return }
       const topicPath = badTopicPath(res, rawName, true)
@@ -1101,6 +1108,12 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
             if (zhStatus(resolveLibraryPaper(p.topic, p.name)).busy) busy++
           }
           if (busy > 0) throw new ManageError('translation-busy', 409, '该专题有正在生成译文的文献，请等待完成后再删除', {})
+          if (body.contentsToken !== undefined) {
+            const current = planTopicContents(libDir(), planTopicClear(libDir(), plan.name))
+            if (current.token !== body.contentsToken || current.files || current.folders) {
+              throw new ManageError('confirm-mismatch', 409, '专题内容已变化，请重新核对清单')
+            }
+          }
           const r = deleteTopic(libDir(), plan.name)
           dropWorkspaceCache(plan.name)  // 清掉指向已删目录（含子树）的工作区缓存
           json(res, 200, { ...r, archivedSessionsNote: true })
@@ -1172,6 +1185,8 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
         // D（评审 D2）：确认框必须逐篇列出**整棵子树**的论文。旧实现只遍历根层 `plan.papers`
         // ⇒ 子专题里的论文不在「将删除什么」清单里，而 `papersCount` 却包含子树（两个数字自相矛盾，
         // 用户在确认框里根本看不到要删的子专题论文）。
+        const contents = planTopicContents(libDir(), plan)
+        const extras = contents.files || contents.folders ? contents : null
         const allPapers = flattenClearPapers(plan)
         const papers = []
         for (const p of allPapers) {
@@ -1192,7 +1207,9 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
           papers,
           // 与清单严格一致（清单已含子树；两者相等，任一处漂移都会让确认框说谎）
           papersCount: allPapers.length,
-          archive: allPapers.length ? null : planTopicArchive(libDir(), topic),
+          contentsToken: contents.token,
+          extras,
+          archive: allPapers.length ? null : extras, // 兼容旧版的无论文目录确认框
           filesCount: plan.filesCount,
           totalBytes: plan.totalBytes,
           hidden: plan.hidden,
@@ -1213,7 +1230,7 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
     // 前置：全部校验完（存在性 / 非空 / 逐篇会话 / 逐篇翻译）才动一个字节；
     // 执行：withInflight（同一专题并发只放一个）+ library-manage.clearTopic（非递归 rmdir）。
     if (sub === '/api/library/topic/clear' && req.method === 'POST') {
-      const body = (await readBody(req)) as { topic?: string; name?: string; confirmName?: string; path?: string; archiveToken?: string }
+      const body = (await readBody(req)) as { topic?: string; name?: string; confirmName?: string; path?: string; archiveToken?: string; contentsToken?: string; includeExtras?: boolean }
       const rawTopic = typeof body.topic === 'string' && body.topic ? body.topic : body.name
       if (typeof rawTopic !== 'string' || rawTopic.length === 0) { badEntry(res, rawTopic); return }
       const topicPath = badTopicPath(res, rawTopic, true)
@@ -1226,6 +1243,10 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
       await withInflight(`topic\u0000${topicPath}`, res, async () => {
         try {
           // 指定了目录清单时，文件有变化（包括新增论文）就拒绝，绝不降级成逐篇清空。
+          if ((body.includeExtras !== undefined && (typeof body.includeExtras !== 'boolean' || !body.contentsToken))
+            || (body.archiveToken !== undefined && body.contentsToken !== undefined)) {
+            throw new ManageError('bad-request', 400, '请重新查看删除清单')
+          }
           if (body.archiveToken !== undefined) {
             const r = archiveTopic(libDir(), topicPath, body.archiveToken)
             dropWorkspaceCache(topicPath)
@@ -1233,7 +1254,7 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
             return
           }
           const plan = planTopicClear(libDir(), topicPath)   // 存在性 404 / 越界 400 / 符号链接专题 400
-          if (plan.papersCount === 0) {
+          if (plan.papersCount === 0 && body.contentsToken === undefined) {
             requireEmptyTopic(planTopicDelete(libDir(), topicPath))
             throw new ManageError('bad-request', 400, '专题已为空，请用删除专题', { clearEndpoint: '/api/library/delete-topic' })
           }
@@ -1252,7 +1273,9 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
           if (busyTrans.length > 0) {
             throw new ManageError('translation-busy', 409, `以下文献正在生成译文，请等待完成后再清空：${busyTrans.join('、')}`, { papers: busyTrans })
           }
-          const r = clearTopic(libDir(), plan.topic)
+          const confirmation = body.contentsToken === undefined ? undefined
+            : { token: body.contentsToken, includeExtras: body.includeExtras === true }
+          const r = clearTopic(libDir(), plan.topic, undefined, confirmation)
           dropWorkspaceCache(plan.topic)     // 清掉指向已清空目录（含子树）的工作区缓存
           json(res, 200, { ...r, detachedSessions: detached, archivedSessionsNote: true })
         } catch (err) {

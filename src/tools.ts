@@ -2,7 +2,7 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import { defineTool } from '@deepseek-ai/dsh-tools'
-import { listPapers, listTopics, resolvePaper, type PaperRef } from './library.ts'
+import { librarySnapshot, listPapers, resolvePaper, type PaperRef } from './library.ts'
 import { ensurePaperPdf } from './zotero.ts'
 import { ensureLibraryDir, parsePaperSessionId, resolveLibraryDir } from './storage-config.ts'
 import { transcribePaper, readTranscript, type SourceArg } from './transcribe.ts'
@@ -150,11 +150,12 @@ export function registerTools(ctx: Context, config: PluginConfig) {
       const loc = location()
       const avail = ensureLibraryDir(loc)
       if (!avail.ok) return { dataDir: loc.dir, storageError: avail.error, topics: [], papers: [] }
+      const snapshot = librarySnapshot(loc.dir)
       return {
         dataDir: loc.dir,
         storageError: null,
-        topics: listTopics(loc.dir),
-        papers: listPapers(loc.dir, args.topic).map((p) => `${p.topic}/${p.name}`),
+        topics: snapshot.topics,
+        papers: (args.topic ? listPapers(loc.dir, args.topic) : snapshot.papers).map((p) => `${p.topic}/${p.name}`),
       }
     },
   }))

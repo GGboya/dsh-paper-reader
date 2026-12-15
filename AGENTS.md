@@ -126,7 +126,8 @@ lib/client.js          浏览器半边：文献库树(sidebar.workspaces 接管)
 - 布局：专题可嵌套（`<专题>/<子专题>/…`，上限 16 层）；每篇论文的全部产物收进 `<专题>/<论文>/` 一个文件夹。旧平铺库**兼容读**（`listPapers` 带 `legacy: true`，同名时文件夹优先），新写入一律落论文文件夹；旧库由迁移工具收纳（`npm run migrate`，默认 dry-run）。
 - 文献产物命名：`<文献>.pdf/.txt/.pages.json/.transcript.json/.mineru.md/.mineru.json/.embeddings.json/.study.json/.notes.json/.highlights.json/.zotero.json`，译文变体 `<文献>-en.pdf/-zh.pdf/-dual.pdf`（中断残留 `.tmp-*`）。译文版本目录：新布局 `<论文>/.translations/`（旧平铺为 `.<文献>.translations/`），旧 `-zh/-dual` 作为 v1，新版本为 `vN/zh.pdf|dual.pdf` + `index.json`，全部成功版本不自动清理。`.zotero.json` 是 Zotero 导入溯源（itemKey/DOI/附件 key），只读 Zotero、不写回。
 - 删除 = 移入 `data/.trash/<时间戳>/`（带 manifest，可手工恢复）；路径穿越（`..`/绝对路径/符号链接逃逸）一律拒绝；中途失败自动回滚。
-- 没有文献的专题也可能有普通文件。删除前始终取 clear-plan，普通 delete-topic 只删空专题。整目录回收须手输专题路径并重新核对 archiveToken，拒绝文献、链接和特殊文件。topic-folder 包的 contents/ 是用户原目录，恢复不覆盖。标注、学习进度和向量缓存写入不得重建已删目录。
+- 侧栏与 list_papers 隐藏只有普通文件的目录，旧空专题继续兼容。用户主动创建的专题用空目录 `.dpr-topic/` 标记。扫描不回写旧库，标记不计入其他文件，也不单独产生回收站记录。
+- 删除专题始终先取 clear-plan，普通 delete-topic 只删空专题。手输专题路径后，topic/clear 逐篇检查占用并重新核对 contentsToken。默认只回收文献产物，其他文件原地保留。只有显式勾选 includeExtras 才整目录回收，topic-folder 包的 contents/ 是用户原目录，恢复不覆盖。拒绝链接和特殊文件。旧 archiveToken 只接受无文献目录。标注、学习进度和向量缓存写入不得重建已删目录。
 - 回收站有界面入口：侧栏头部按钮 → 列表 / 恢复 / 彻底删除 / 清空（`/paper-reader/api/library/trash*`，实现全在 `library-manage.ts`）。恢复只认条目 id、服务端重新读盘；回收站不自动清理。
 
 ## 功能细节文档

@@ -58,8 +58,8 @@ test('论文已删但留有 56 个条目：预览、二次核对、整目录回�
   mkdirSync(join(dir, '图片'))
   writeFileSync(join(dir, '图片', '线圈.png'), 'plot')
   assert.equal((await api('library/delete-paper', ref)).folderKept, true)
-  const folderNode = async () => (await api('library')).tree.find(x => x.name === ref.topic).children.find(x => x.path === topic)
-  assert.equal((await folderNode()).otherFiles, 56)
+  const folderNode = async () => (await api('library')).tree.find(x => x.name === ref.topic)?.children.find(x => x.path === topic)
+  assert.equal(await folderNode(), undefined)
   const args = { topic, confirmName: topic }
   const error = await api('library/delete-topic', args, 409)
   assert.equal(error.entries.length, 56)
@@ -94,7 +94,160 @@ test('论文已删但留有 56 个条目：预览、二次核对、整目录回�
   await restore(200)
   assert.equal(readFileSync(join(dir, 'manifest.json'), 'utf8'), original)
   assert.equal(readFileSync(join(dir, '图片', '线圈.png'), 'utf8'), 'updated plot')
-  assert.equal((await folderNode()).otherFiles, 56)
+  assert.equal(await folderNode(), undefined)
+})
+
+test('文献树保留主动创建的专题和旧空专题，普通输出目录不冒充专题', async () => {
+  const topic = '实验'
+  const dir = join(dataDir, topic)
+  mkdirSync(join(dir, 'plots', 'empty'), { recursive: true })
+  writeFileSync(join(dir, 'plots', 'image.png'), 'image')
+  mkdirSync(join(dataDir, '历史空专题'))
+  const { listTopics, listTopicTree } = await import('../dist/library.js')
+  assert.ok(!listTopics(dataDir).includes(topic))
+  assert.ok(listTopics(dataDir).includes('历史空专题'))
+  assert.deepEqual(listTopicTree(dataDir, topic), [])
+  // 手动新建同名专题可重新管理这些文件，重启后仍然有效。
+  await api('library/topic', { name: topic })
+  await api('library/topic', { name: topic + '/准备阅读' })
+  assert.deepEqual(listTopicTree(dataDir, topic)[0].children.map(x => x.name), ['准备阅读'])
+  const preview = await api('library/topic/clear-plan?topic=' + encodeURIComponent(topic))
+  assert.equal(preview.papersCount, 0)
+  assert.equal(preview.extras.files, 1)
+  assert.ok(!JSON.stringify(preview).includes('.dpr-topic'))
+  const before = await api('library/trash')
+  const r = await api('library/topic/clear', { topic, confirmName: topic, contentsToken: preview.contentsToken })
+  assert.equal(r.keptFiles, 1)
+  assert.equal(readFileSync(join(dir, 'plots', 'image.png'), 'utf8'), 'image')
+  assert.deepEqual(await api('library/trash'), before)
+  assert.ok(!(await api('library')).topics.includes(topic))
+})
+
+for (const includeExtras of [false, true]) {
+  test('4 篇文献、61 个其他文件，' + (includeExtras ? '整专题回收和恢复' : '默认原地保留输出，论文可单独恢复'), async () => {
+    const topic = includeExtras ? '整包' : '保留'
+    const dir = join(dataDir, topic)
+    await api('library/topic', { name: topic })
+    const base = paper(topic, '原文', 'transcript')
+    writeFileSync(base + '.notes.json', '[]')
+    mkdirSync(join(dir, '原文', '.translations', 'v2'), { recursive: true })
+    writeFileSync(join(dir, '原文', '.translations', 'v2', 'zh.pdf'), 'translation')
+    paper(topic, '第二篇')
+    paper(topic + '/子专题', '第三篇')
+    writeFileSync(join(dir, '旧版.pdf'), 'legacy')
+    writeFileSync(join(dir, '旧版.txt'), 'transcript')
+    const outputs = join(dir, 'coil_discretization')
+    mkdirSync(join(outputs, 'coilfun'), { recursive: true })
+    for (let i = 0; i < 61; i++) writeFileSync(join(outputs, i < 55 ? '' : 'coilfun', i + '.py'), 'abc')
+    const node = (await api('library')).tree.find(n => n.path === topic)
+    assert.deepEqual(node.children.map(x => x.name), ['子专题'])
+    assert.ok(!('otherFiles' in node))
+    const preview = () => api('library/topic/clear-plan?topic=' + encodeURIComponent(topic))
+    const plan = await preview()
+    assert.equal(plan.papersCount, 4)
+    assert.equal(plan.extras.files, 61)
+    assert.equal(plan.extras.totalBytes, 183)
+    assert.ok(plan.extras.entries.includes('coil_discretization/coilfun/60.py'))
+    assert.ok(!JSON.stringify(plan.extras).includes(dataDir))
+    assert.equal(plan.archive, null)
+    const path = 'library/topic/clear'
+    const args = { topic, confirmName: topic, contentsToken: plan.contentsToken, includeExtras }
+    await api(path, { ...args, confirmName: '错' }, 400)
+    await api(path, { ...args, includeExtras: 'false' }, 400)
+    await api(path, { topic, confirmName: topic, includeExtras: true }, 400)
+    await api(path, { topic, confirmName: topic, archiveToken: plan.contentsToken }, 409)
+    // 模拟查询会话期间文件发生变化，检查提交前最后一道校验。
+    sessionCheck = () => { sessionCheck = undefined; writeFileSync(join(outputs, '1.py'), 'changed') }
+    try { assert.equal((await api(path, args, 409)).code, 'confirm-mismatch') } finally { sessionCheck = undefined }
+    assert.ok(existsSync(base + '.pdf'))
+    const result = await api(path, { ...args, contentsToken: (await preview()).contentsToken })
+    assert.equal(result.cleared, 4)
+    assert.equal(existsSync(dir), !includeExtras)
+    assert.ok(!(await api('library')).topics.includes(topic))
+    const items = (await api('library/trash')).items.filter(x => x.topic === topic || x.topic === topic + '/子专题')
+    if (includeExtras) {
+      assert.equal(items.length, 1)
+      assert.equal(items[0].topicFolder, true)
+      assert.equal(result.archivedFolder, true)
+    } else {
+      assert.equal(items.length, 4)
+      assert.ok(items.every(x => x.kind === 'paper'))
+      assert.equal(result.keptFiles, 61)
+      assert.equal(readFileSync(join(outputs, '1.py'), 'utf8'), 'changed')
+    }
+    for (const item of items) await api('library/trash/restore', { id: item.id })
+    assert.equal(readFileSync(join(outputs, 'coilfun', '60.py'), 'utf8'), 'abc')
+    assert.equal(readFileSync(join(outputs, '1.py'), 'utf8'), 'changed')
+    assert.equal(readFileSync(base + '.txt', 'utf8'), 'transcript')
+    assert.equal(readFileSync(join(dir, '原文', '.translations', 'v2', 'zh.pdf'), 'utf8'), 'translation')
+    assert.equal((await preview()).papersCount, 4)
+  })
+}
+
+test('论文目录内的普通文件、点文件和专题里的隐藏文件都受默认保留保护', async () => {
+  const topic = '论文内文件'
+  const base = paper(topic, 'P')
+  const dir = join(dataDir, topic)
+  const names = ['P/run.py', 'P/.env', '.notes', 'P/result.csv']
+  for (const name of names) writeFileSync(join(dir, name), 'kept')
+  const plan = await api('library/topic/clear-plan?topic=' + encodeURIComponent(topic))
+  assert.equal(plan.extras.files, 4)
+  assert.equal(plan.extras.totalBytes, 16)
+  assert.equal(plan.extras.keptPaperDirs, 1)
+  await api('library/topic/clear', { topic, confirmName: topic, contentsToken: plan.contentsToken })
+  assert.ok(!existsSync(base + '.pdf'))
+  for (const name of names) assert.equal(readFileSync(join(dir, name), 'utf8'), 'kept')
+  assert.ok(!(await api('library')).topics.includes(topic))
+})
+
+test('整包删除仍检查子专题的会话、链接和文件占用，失败时内容和回收站不变', async () => {
+  const { clearTopic } = await import('../dist/library-manage.js')
+  const topic = '正在阅读'
+  const dir = join(dataDir, topic)
+  const base = paper(topic + '/下级', 'P')
+  writeFileSync(join(dir, 'plot.py'), 'keep')
+  const preview = () => api('library/topic/clear-plan?topic=' + encodeURIComponent(topic))
+  const { contentsToken } = await preview()
+  const args = { topic, confirmName: topic, contentsToken, includeExtras: true }
+  const before = await api('library/trash')
+  sessionCheck = () => { throw new Error('unavailable') }
+  try {
+    assert.equal((await api('library/topic/clear', args, 503)).code, 'session-unknown')
+  } finally { sessionCheck = undefined }
+  assert.throws(() => clearTopic(dataDir, topic, () => {
+    throw Object.assign(new Error('locked'), { code: 'EBUSY' })
+  }, { token: contentsToken, includeExtras: true }), { code: 'file-busy' })
+  directoryLinkSync(root, join(dir, 'junction'))
+  assert.equal((await api('library/topic/clear', args, 400)).code, 'escape-rejected')
+  assert.deepEqual(await api('library/trash'), before)
+  assert.equal(readFileSync(join(dir, 'plot.py'), 'utf8'), 'keep')
+  assert.ok(existsSync(base + '.pdf'))
+})
+
+test('空专题在确认后出现隐藏文件需重新核对，原有的用户文件不能当成标记', async () => {
+  const topic = '空专题'
+  const dir = join(dataDir, topic)
+  await api('library/topic', { name: topic })
+  const preview = () => api('library/topic/clear-plan?topic=' + encodeURIComponent(topic))
+  const { contentsToken, extras } = await preview()
+  assert.equal(extras, null)
+  writeFileSync(join(dir, '.env'), 'private')
+  const req = { topic, confirmName: topic, contentsToken }
+  assert.equal((await api('library/delete-topic', req, 409)).code, 'confirm-mismatch')
+  assert.equal(readFileSync(join(dir, '.env'), 'utf8'), 'private')
+  const next = await preview()
+  assert.equal(next.extras.files, 1)
+  await api('library/topic/clear', { ...req, contentsToken: next.contentsToken, includeExtras: true })
+  const item = (await api('library/trash')).items.find(x => x.topic === topic)
+  assert.equal(item.files, 1)
+  await api('library/trash/restore', { id: item.id })
+  assert.ok((await api('library')).topics.includes(topic))
+  assert.equal(readFileSync(join(dir, '.env'), 'utf8'), 'private')
+  const other = '同名文件'
+  mkdirSync(join(dataDir, other))
+  writeFileSync(join(dataDir, other, '.dpr-topic'), 'file')
+  await api('library/topic', { name: other }, 409)
+  assert.equal(readFileSync(join(dataDir, other, '.dpr-topic'), 'utf8'), 'file')
 })
 
 test('目录预览拒绝链接，Windows 文件占用时保留原件且不产生空回收记录', async () => {

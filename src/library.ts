@@ -68,8 +68,16 @@ export function resolveDataDir(configured?: string): string {
   return abs
 }
 
-/** 列出专题（一级子目录，跳过隐藏目录）。 */
-export function listTopics(dataDir: string): string[] {
+// 用户主动创建的专题用空目录标记，随专题改名、移动、整目录回收。扫描旧库不写盘。
+export const TOPIC_MARKER = '.dpr-topic'
+
+// 同名文件、链接或非空目录都属于用户，不能把它们当作插件元数据。
+export function hasTopicMarker(dir: string): boolean {
+  const path = join(dir, TOPIC_MARKER)
+  return !!lstatSync(path, { throwIfNoEntry: false })?.isDirectory() && !readdirSync(path).length
+}
+
+function rootDirectories(dataDir: string): string[] {
   if (!existsSync(dataDir)) return []
   return readdirSync(dataDir, { withFileTypes: true })
     .filter((e) => e.isDirectory() && !e.name.startsWith('.'))
@@ -236,42 +244,48 @@ function comparePapers(a: LibraryPaper, b: LibraryPaper) {
 }
 
 /** 同一次目录枚举同时供扁平表和树使用；只要列表时不创建树、不排序子目录。 */
-function scanTopic(dataDir: string, rel: string, visit: (paper: LibraryPaper, pdf: string) => void, tree?: TopicTreeNode[]) {
+function scanTopic(dataDir: string, rel: string, visit: (paper: LibraryPaper, pdf: string) => void, tree?: TopicTreeNode[]): 'topic' | 'empty' | 'ordinary' {
   const dir = join(dataDir, rel)
   const node: TopicTreeNode | undefined = tree && { name: basename(rel), path: rel, papers: [], children: [] }
   const names = new Set<string>()
-  let otherFiles = 0
+  let explicit = false, ordinary = false
   for (const e of dirEntries(dir)) {
     const child = join(dir, e.name)
     if (e.isDirectory()) {
+      if (e.name === TOPIC_MARKER) {
+        try { explicit = hasTopicMarker(dir) || explicit } catch { /* 不可读按普通目录处理 */ }
+        if (!explicit) ordinary = true
+        continue
+      }
       // 先判论文目录再跳过隐藏目录：允许历史 .hidden/.hidden.pdf，但不递归回收站。
       if (isPaperDir(child)) {
         names.add(e.name)
         visit({ topic: rel, name: e.name }, join(child, e.name + '.pdf'))
       } else if (!e.name.startsWith('.')) {
-        scanTopic(dataDir, `${rel}/${e.name}`, visit, node?.children)
-      }
+        const childKind = scanTopic(dataDir, `${rel}/${e.name}`, visit, node?.children)
+        if (childKind === 'topic') explicit = true
+        if (childKind === 'ordinary') ordinary = true
+      } else ordinary = true
     } else if (e.isFile() && isPaperPDF(e.name)) {
       const name = e.name.slice(0, -4)
       if (names.has(name) || existsSync(join(dir, name))) continue
       names.add(name)
       visit({ topic: rel, name, legacy: true }, child)
-    } else if (node && e.isFile() && !e.name.startsWith('.')) {
-      otherFiles++
-    }
+    } else ordinary = true
   }
-  if (node && tree) {
+  // 兼容旧库里的空专题。普通文件夹即使还包含空目录，也不冒充专题。
+  const kind = names.size || explicit ? 'topic' : ordinary ? 'ordinary' : 'empty'
+  if (node && tree && kind !== 'ordinary') {
     node.papers = [...names].sort()
-    otherFiles += node.children.reduce((n, child) => n + (child.otherFiles ?? 0), 0)
-    if (otherFiles && !names.size) node.otherFiles = otherFiles
     node.children.sort((a, b) => a.name.localeCompare(b.name))
     tree.push(node)
   }
+  return kind
 }
 
 export function listPapers(dataDir: string, topic?: string): LibraryPaper[] {
   const out: LibraryPaper[] = []
-  for (const root of topic ? [topic] : listTopics(dataDir)) scanTopic(dataDir, root, p => out.push(p))
+  for (const root of topic ? [topic] : rootDirectories(dataDir)) scanTopic(dataDir, root, p => out.push(p))
   return out.sort(comparePapers)
 }
 
@@ -350,8 +364,6 @@ export function refPdfFile(ref: PaperRef): string {
 
 export interface TopicTreeNode {
   name: string
-  /** 无论文子树的普通可见文件数，供侧栏区分空专题和仍有文件的目录。 */
-  otherFiles?: number
   /** 相对 dataDir 的专题路径（`A/B`） */
   path: string
   papers: string[]
@@ -360,17 +372,20 @@ export interface TopicTreeNode {
 
 export function listTopicTree(dataDir: string, root?: string): TopicTreeNode[] {
   const tree: TopicTreeNode[] = []
-  for (const topic of root ? [root] : listTopics(dataDir)) scanTopic(dataDir, topic, () => {}, tree)
+  for (const topic of root ? [root] : rootDirectories(dataDir)) scanTopic(dataDir, topic, () => {}, tree)
   return tree
+}
+
+export function listTopics(dataDir: string): string[] {
+  return listTopicTree(dataDir).map(t => t.path)
 }
 
 /** 一次扫描的侧栏快照。保留枚举时的实际文件名，不为每篇论文再探测两种布局。 */
 export function librarySnapshot(dataDir: string) {
-  const topics = listTopics(dataDir)
   const tree: TopicTreeNode[] = []
   const papers: Array<LibraryPaper & { pdfPath: string }> = []
-  for (const topic of topics) scanTopic(dataDir, topic, (p, pdfPath) => papers.push({ ...p, pdfPath }), tree)
-  return { topics, papers: papers.sort(comparePapers), tree }
+  for (const topic of rootDirectories(dataDir)) scanTopic(dataDir, topic, (p, pdfPath) => papers.push({ ...p, pdfPath }), tree)
+  return { topics: tree.map(t => t.path), papers: papers.sort(comparePapers), tree }
 }
 
 function refFor(topic: string, name: string, pdfPath: string): PaperRef {
