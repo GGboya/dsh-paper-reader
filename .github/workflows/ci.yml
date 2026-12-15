@@ -39,3 +39,13 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm run typecheck
       - run: npm test
+      - name: Check reader controls below the Windows title bar
+        if: runner.os == 'Windows' && matrix.node == 24
+        shell: pwsh
+        run: |
+          $tools = Join-Path $env:RUNNER_TEMP 'reader-browser'
+          npm install --prefix $tools --no-audit --no-fund --ignore-scripts playwright-core@1.59.1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:NODE_PATH = Join-Path $tools 'node_modules'
+          $env:DPR_BROWSER = 'chrome'
+          node --test --test-name-pattern 'Windows 专注阅读' test/reading-reliability.test.mjs

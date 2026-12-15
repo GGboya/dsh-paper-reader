@@ -1,7 +1,7 @@
 // 笔记和高亮各自存盘。整个读改写过程排队，避免两个请求都从同一份快照开始。
 import { randomUUID } from 'node:crypto'
-import { lstat, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
-import { dirname, resolve } from 'node:path'
+import { lstat, readFile, rename, unlink, writeFile } from 'node:fs/promises'
+import { resolve } from 'node:path'
 
 const tails = new Map<string, Promise<void>>()
 
@@ -90,7 +90,7 @@ export async function loadAnnotations<T extends { id: string; body: string; quot
 
 /** 临时文件名与 library-manage.ts 中的 TMP_RE 一致。 */
 export async function writeAnnotations(path: string, file: object): Promise<void> {
-  await mkdir(dirname(path), { recursive: true })
+  // 只写入已有论文目录，避免异步任务在删除或移动后重新建出同名专题。
   const tmp = path + '.tmp-' + process.pid + '-' + randomUUID().slice(0, 8)
   try {
     await writeFile(tmp, JSON.stringify(file, null, 2) + '\n', { flag: 'wx', mode: 0o600 })

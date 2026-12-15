@@ -2,8 +2,7 @@
 // 每篇论文一个 <文献>.study.json，存在文献旁边：阅读计划（分步状态）+ 历次检验分数。
 // 这是结构化状态（教学进度），不是会话流水——dsh 的会话存储替代不了，agent 经工具读写。
 
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
-import { dirname } from 'node:path'
+import { readFile, writeFile } from 'node:fs/promises'
 import type { PaperRef } from './library.ts'
 
 export interface PlanStep {
@@ -48,7 +47,7 @@ export async function readStudy(ref: PaperRef): Promise<StudyRecord | null> {
 
 async function writeStudy(ref: PaperRef, record: StudyRecord): Promise<string> {
   const file = studyPathFor(ref)
-  await mkdir(dirname(file), { recursive: true })
+  // 只写入已有论文目录，避免异步任务在删除或移动后重新建出同名专题。
   await writeFile(file, JSON.stringify(record, null, 2) + '\n', 'utf8')
   return file
 }

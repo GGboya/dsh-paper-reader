@@ -42,14 +42,7 @@
 }
 #note-window.docked #note-head { cursor: default; }
 #note-window.docked [id^="note-grip"] { display: none; }
-#note-head { gap: 3px; }
-#note-head .tbtn { min-width: 26px; padding: 0; }
 #note-head :is(#note-dock[aria-pressed=true],#note-dock[aria-pressed=true]:hover) { color: var(--accent); background: var(--accent-soft); }
-#note-headcount { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-#note-editor { overflow-y: auto; }
-@media (max-width: 360px) {
-  #note-head { padding-inline: 6px; }
-}
 #bar:not(.focused) #focus-notes { display: none; }
 #bar.focused.mac-inset { padding-left: 84px; }
 #bar.focused #focus-toggle { margin-left: 4px; }

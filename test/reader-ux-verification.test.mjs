@@ -1840,7 +1840,8 @@ test('VC1[C1/C2] 回归：测试文件改动仅限逐条登记的例外、工作
   //   （本条的原始版本只抄了实现轮 scope）。新增轮次/新交付面时先来改这里，别用
   //   「先 commit 让路径从 git status 消失」绕过：那只会让这条守卫变瞎，而不是修正它。
   // DSH 0.3 本地构建：插件管理器通过 package exports 读取图标和双语元数据。
-  const allowed = /^(icon\.svg$|locale\/(?:zh\.json|en\.json)?$|\.probe\/|src\/|lib\/|reader\/|test\/|docs\/|runtime\/|presets\/|\.gitignore$|\.gitattributes$|cordis\.patch\.yml$|TODO\.md$|package-lock\.json$|pnpm-lock\.yaml$|README\.md$|README_EN\.md$|AGENTS\.md$|package\.json$|scripts\/release\.mjs$)/
+  // Windows 专注模式回归使用现有 ci.yml 的 Windows 任务运行 Chrome。
+  const allowed = /^(\.github\/workflows\/ci\.yml$|icon\.svg$|locale\/(?:zh\.json|en\.json)?$|\.probe\/|src\/|lib\/|reader\/|test\/|docs\/|runtime\/|presets\/|\.gitignore$|\.gitattributes$|cordis\.patch\.yml$|TODO\.md$|package-lock\.json$|pnpm-lock\.yaml$|README\.md$|README_EN\.md$|AGENTS\.md$|package\.json$|scripts\/release\.mjs$)/
   for (const p of touched) assert.ok(allowed.test(p), `本轮不应改动：${p}`)
   // 强守卫：把「上游自带的 6 个 library 用例」相对**上游 tip**（ef00a5d = 本分支的 rebase 基点）的差异
   // 与登记清单逐一核对——rebase 轮里「零改动」已不成立（方案 §2.6 类 8 是本轮契约的一部分），

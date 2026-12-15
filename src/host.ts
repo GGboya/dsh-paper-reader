@@ -25,8 +25,10 @@ import {
 } from './library.ts'
 import {
   ManageError,
+  archiveTopic,
   assertInside,
   clearTopic,
+  planTopicArchive,
   planTopicClear,
   deletePaper,
   deleteTopic,
@@ -40,6 +42,7 @@ import {
   realDataDir,
   renamePaper,
   renameTopic,
+  requireEmptyTopic,
   resolveTopicDir,
   restoreTrashItem,
   validateName,
@@ -997,8 +1000,10 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
             throw new ManageError('translation-busy', 409, '该文献正在生成译文，请等待完成后再删除', {})
           }
           const r = deletePaper(libDir(), plan.topic, plan.name)
+          const folderKept = plan.layout === 'folder' && !r.dirRemoved
+          if (plan.layout === 'folder') dropWorkspaceCache(plan.dirRel)
           // `deleted` = 上游字段名（上游用例断言），`moved` = 我们的；同源同义
-          json(res, 200, { ...r, deleted: r.moved, sessions: toWire(sessions) })
+          json(res, 200, { ...r, folderKept, deleted: r.moved, sessions: toWire(sessions) })
         } catch (err) {
           if (!libFail(res, err)) throw err
         }
@@ -1089,15 +1094,7 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
             throw new ManageError('confirm-mismatch', 400, '需要 confirmName 与 name 完全一致才允许删除专题', {})
           }
           const plan = planTopicDelete(libDir(), name)     // 全部前提先校验，再动手
-          if (plan.entries.length > 0) {
-            // clearEndpoint：非空专题的「下一步」——UI 据此进入**批量清空**中间态（上游评论第 10 条）
-            throw new ManageError('topic-not-empty', 409, `专题内还有 ${plan.entries.length} 个条目（${plan.papers.length} 篇文献），请用批量清空或先逐篇删除`, {
-              entries: plan.entries,
-              papers: plan.papers,
-              clearEndpoint: '/api/library/topic/clear',
-              clearPlanEndpoint: '/api/library/topic/clear-plan',
-            })
-          }
+          requireEmptyTopic(plan)
           if (!(await requireTopicSessionsClear(plan.name, res))) return
           let busy = 0
           for (const p of listPapers(libDir(), plan.name)) {
@@ -1195,6 +1192,7 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
           papers,
           // 与清单严格一致（清单已含子树；两者相等，任一处漂移都会让确认框说谎）
           papersCount: allPapers.length,
+          archive: allPapers.length ? null : planTopicArchive(libDir(), topic),
           filesCount: plan.filesCount,
           totalBytes: plan.totalBytes,
           hidden: plan.hidden,
@@ -1215,7 +1213,7 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
     // 前置：全部校验完（存在性 / 非空 / 逐篇会话 / 逐篇翻译）才动一个字节；
     // 执行：withInflight（同一专题并发只放一个）+ library-manage.clearTopic（非递归 rmdir）。
     if (sub === '/api/library/topic/clear' && req.method === 'POST') {
-      const body = (await readBody(req)) as { topic?: string; name?: string; confirmName?: string; path?: string }
+      const body = (await readBody(req)) as { topic?: string; name?: string; confirmName?: string; path?: string; archiveToken?: string }
       const rawTopic = typeof body.topic === 'string' && body.topic ? body.topic : body.name
       if (typeof rawTopic !== 'string' || rawTopic.length === 0) { badEntry(res, rawTopic); return }
       const topicPath = badTopicPath(res, rawTopic, true)
@@ -1227,8 +1225,16 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
       }
       await withInflight(`topic\u0000${topicPath}`, res, async () => {
         try {
+          // 指定了目录清单时，文件有变化（包括新增论文）就拒绝，绝不降级成逐篇清空。
+          if (body.archiveToken !== undefined) {
+            const r = archiveTopic(libDir(), topicPath, body.archiveToken)
+            dropWorkspaceCache(topicPath)
+            json(res, 200, r)
+            return
+          }
           const plan = planTopicClear(libDir(), topicPath)   // 存在性 404 / 越界 400 / 符号链接专题 400
           if (plan.papersCount === 0) {
+            requireEmptyTopic(planTopicDelete(libDir(), topicPath))
             throw new ManageError('bad-request', 400, '专题已为空，请用删除专题', { clearEndpoint: '/api/library/delete-topic' })
           }
           let detached = 0

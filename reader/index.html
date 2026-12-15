@@ -39,9 +39,25 @@
   .language-set { flex-wrap: wrap; max-width: 100%; }
   .bar-jobs { grid-area: jobs; min-width: 0; }
   .bar-jobs:has(#zh-prog:not([hidden])) { padding: 4px 2px; gap: 8px; }
-  #bar.focused .bar-tools { display: none; }
-  #bar.focused { padding-block: 4px; }
+  #bar.focused {
+    padding-block: 4px;
+    grid-template-columns: minmax(0,1fr) auto minmax(max-content,1fr) auto;
+    grid-template-areas: "doc pages zoom options" "jobs jobs jobs jobs";
+  }
+  #bar.focused .bar-tools { display: contents; }
+  #bar.focused .bar-tools > :not(.zoom-set) { display: none; }
+  #bar.focused .zoom-set { grid-area: zoom; justify-self: end; margin-top: 0; }
   #bar.focused .bar-info > :is(#theme-toggle,#cfg-open,#ver) { display: none; }
+  @media (max-width: 800px) {
+    #bar.focused {
+      grid-template-columns: minmax(0,1fr) auto;
+      grid-template-areas: "doc options" "pages zoom" "jobs jobs";
+    }
+  }
+  @media (max-width: 480px) {
+    #bar.focused { grid-template-areas: "doc doc" "pages pages" "zoom options" "jobs jobs"; }
+    #bar.focused .zoom-set { justify-self: start; }
+  }
   @media (min-width: 1060px) {
     #bar:not(.focused) {
       grid-template-columns: minmax(0,1fr) auto auto auto;
@@ -321,53 +337,110 @@
     border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 6px 22px rgba(0,0,0,.18);
     padding: 8px 10px; font-size: 12px; line-height: 1.55; white-space: pre-wrap; word-break: break-word; pointer-events: none; }
   #note-tip .tip-hint { display: block; margin-top: 4px; color: var(--text-2); font-size: 11px; }
-  /* 笔记窗口：与查找窗同一套（可拖动 / 拖边框缩放 / 位置记忆）。列表与编辑器切换显示。 */
-  #note-window { position: fixed; z-index: 46; display: none; flex-direction: column; width: 330px; height: 360px;
-    min-width: 260px; min-height: 200px; background: var(--panel); border: 1px solid var(--border);
-    border-radius: 10px; box-shadow: 0 10px 30px rgba(0,0,0,.18); overflow: hidden; }
+  /* 浮动与停靠共用一份笔记列表，紧凑布局取决于面板宽度。 */
+  #note-window {
+    --note-tint: color-mix(in srgb, var(--text) 4%, var(--panel));
+    --note-rule: color-mix(in srgb, var(--text) 10%, transparent);
+    --note-danger: color-mix(in srgb, #e53b4f 82%, var(--text));
+    container: notebook / inline-size;
+    position: fixed; z-index: 46; display: none; flex-direction: column;
+    width: 356px; height: 448px; overflow: hidden; color: var(--text); font-size: 13px;
+    background: var(--panel); border: 1px solid var(--note-rule); border-radius: 16px;
+    box-shadow: 0 16px 54px #0c1b3326, 0 3px 12px #0c1b3312;
+  }
   #note-window.on { display: flex; }
-  #note-head { display: flex; align-items: center; gap: 6px; padding: 6px 8px; cursor: move; user-select: none;
-    border-bottom: 1px solid var(--border); font-size: 12.5px; font-weight: 600; flex: none; }
+  #note-head { display: flex; align-items: center; gap: 3px; padding: 12px 11px 12px 17px; cursor: move;
+    user-select: none; touch-action: none; flex: none; }
   #note-head .spacer, #note-actions .spacer { flex: 1; }
-  #note-headcount { font-weight: 400; color: var(--text-2); font-variant-numeric: tabular-nums; }
-  #note-filters:not([hidden]) { display: flex; gap: 6px; padding: 10px 10px 0; }
-  #note-window.editing #note-filters { display: none; }
-  #note-search, #note-type { background: var(--panel); color: var(--text); font: inherit; font-size: 12px;
-    padding: 5px 7px; border-radius: 7px; border: 1px solid var(--border); }
-  #note-search { flex: 1; min-width: 0; }
-  #note-warning { font-size:12px; line-height:1.55; padding:8px 12px; background:var(--accent-soft); }
-  #note-search:focus, #note-type:focus-visible { outline: 2px solid var(--accent-soft); border-color: var(--accent); }
-  #note-list { flex: 1; overflow: auto; padding: 6px 8px 10px; }
-  .note-item { position: relative; width: 100%; margin: 6px 0; border: 1px solid var(--border); border-radius: 7px;
-    background: var(--bg); color: var(--text); font-size: 12px; line-height: 1.5; }
-  .note-item:hover, .note-item:focus-within { border-color: var(--accent); }
-  .note-item-main { display: block; width: 100%; padding: 7px 9px; border: 0; border-radius: 7px;
-    background: transparent; color: inherit; text-align: left; cursor: pointer; font: inherit; }
+  #note-title, #note-edit-title { font-size: 15px; line-height: 1.4; font-weight: 650; white-space: nowrap; }
+  #note-headcount { margin-left: 4px; color: var(--text-2); font-variant-numeric: tabular-nums; font-size: 11.5px; min-width: 0; overflow: hidden; text-overflow: ellipsis;
+    padding: 0 6px; border-radius: 6px; background: var(--note-tint); white-space: nowrap; }
+  #note-window :is(#note-headcount:empty, #note-edit-title), #note-window.editing :is(#note-title,#note-headcount,#note-new,#note-export,#note-filters,#note-list) { display: none; }
+  #note-window.editing #note-edit-title { display: inline; }
+  #note-head .tbtn { width: 27px; height: 27px; padding: 0; border-radius: 7px; }
+  #note-head .ic, .note-item .ic { width: 15px; height: 15px; stroke-width: 1.75; }
+  #note-head #note-new { width: auto; padding: 0 8px; margin-right: 3px; gap: 3px; color: var(--accent); background: var(--accent-soft); font-size: 12px; font-weight: 550; }
+  #note-head #note-new:hover { background: color-mix(in srgb,var(--accent) 15%,var(--panel)); }
+  #note-head #note-window-close { margin-left: 4px; position: relative; }
+  #note-window:not(.editing) #note-window-close::before { content: ""; position: absolute; left: -4px; height: 13px; border-left: 1px solid var(--border); }
+  #note-filters:not([hidden]) { display: flex; align-items: center; gap: 7px; flex: none; margin: 0 14px 6px; padding: 0 9px 0 10px;
+    height: 35px; border-radius: 9px; background: var(--note-tint); color: var(--text-2); border: 1px solid transparent; }
+  #note-filters:focus-within { background: var(--panel); box-shadow: 0 0 0 3px var(--accent-soft); border-color: var(--accent); }
+  #note-filters .ic { width: 15px; height: 15px; flex: none; }
+  #note-search, #note-type { font: inherit; color: var(--text); background: transparent; padding: 0; border: 0; outline: none; min-width: 0; }
+  #note-search { flex: 1; }
+  #note-search::placeholder, #note-body::placeholder { color: color-mix(in srgb,var(--text-2) 85%,var(--panel)); }
+  #note-filter-select { position: relative; color: var(--text-2); border-left: 1px solid var(--note-rule); padding-left: 10px; line-height: 17px; }
+  #note-type { font-size: 12px; padding-right: 17px; appearance: none; cursor: pointer; color: inherit; }
+  #note-type option { background: var(--panel); color: var(--text); }
+  #note-filter-select::after { content: ""; position: absolute; right: 2px; top: 4px; width: 5px; height: 5px;
+    border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); pointer-events: none; }
+  #note-filter-select:has(#note-type:focus-visible,option:not(:first-child):checked) { color: var(--accent); }
+  #note-warning { font-size: 12px; padding: 8px 12px; background: var(--accent-soft); overflow-y: auto; max-height: 28%; }
+  #note-list { flex: 1; min-height: 0; overflow: auto; scrollbar-width: thin; overscroll-behavior: contain; padding: 0 7px 9px; }
+  .note-item { position: relative; margin: 2px 0; border-radius: 10px; }
+  .note-item + .note-item::before { content: ""; position: absolute; left: 11px; right: 11px; top: -1px; border-top: 1px solid var(--note-rule); }
+  .note-item:hover, .note-item:focus-within { background: var(--note-tint); }
+  .note-item-main {
+    display: block; width: 100%; padding: 11px 11px 13px; border: 0; border-radius: inherit; color: inherit;
+    font: inherit; background: none; text-align: left; cursor: pointer;
+  }
   .note-item-main:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-  .note-item .ni-meta { display: flex; align-items: center; color: var(--accent); font-size: 11px; margin-bottom: 3px; }
-  .note-item .ni-meta { padding-right: 70px; }
-  .note-item .ni-meta .ni-time { margin-left: auto; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--text-2); font-weight: 400; font-size: 10.5px; }
-  .note-item.delete-armed .note-item-edit { display: none; }
-  .note-item.delete-armed .ni-meta .ni-time { visibility: hidden; }
-  .note-item .ni-body { display: block; white-space: pre-wrap; word-break: break-word; }
-  .note-item .ni-quote { display: block; color: var(--text-2); font-size: 11px; margin-top: 4px;
-    overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .note-item-edit, .note-item-delete { position: absolute; z-index: 1; top: 5px; right: 6px; min-width: 32px; height: 21px; padding: 0 4px;
-    border: 0; border-radius: 4px; background: transparent; color: var(--text-2); cursor: pointer; font: inherit; font-size: 11px; }
-  .note-item-edit { right: 40px; }
+  .note-item .ni-meta { display: flex; align-items: center; height: 21px; gap: 6px; white-space: nowrap;
+    color: var(--text-2); font-size: 11.5px; line-height: 1.4; margin-bottom: 6px; }
+  .ni-meta .ni-source { color: var(--accent); font-weight: 550; }
+  .ni-meta .ic { color: var(--accent); width: 13px; height: 13px; }
+  .ni-time { margin-left: auto; font-size: 11px; font-variant-numeric: tabular-nums; }
+  .note-item .ni-body, .note-item .ni-quote { display: -webkit-box; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+  .note-item .ni-body { font-size: 13.5px; line-height: 1.65; white-space: pre-wrap; -webkit-line-clamp: 5; }
+  .note-item .ni-quote { color: var(--text-2); font-size: 12px; line-height: 1.65; margin-top: 6px; -webkit-line-clamp: 2; }
+  .ni-quote, .ni-body.excerpt { border-left: 3px solid var(--note-mark, var(--border)); padding-left: 9px; }
+  .note-item-edit, .note-item-delete { position: absolute; z-index: 1; top: 9px; right: 8px; display: grid; place-items: center;
+    height: 26px; min-width: 26px; padding: 0 5px; font: inherit; font-size: 12px; border: 0; border-radius: 6px;
+    color: var(--text-2); background: none; cursor: pointer; }
+  .note-item-edit { right: 36px; }
   .note-item-edit:hover, .note-item-edit:focus-visible { color: var(--accent); background: var(--accent-soft); }
-  .note-item-delete:hover, .note-item-delete:focus-visible { background: var(--panel); color: #cf222e; outline: 1px solid var(--border); }
-  .note-item-delete.armed { background: #cf222e; color: #fff; }
+  .note-item-delete:hover, .note-item-delete:focus-visible { color: var(--note-danger); background: var(--panel); }
+  .note-item.delete-armed .note-item-edit, .ni-time { display: none; }
+  @media (hover: hover) and (pointer: fine) {
+    .note-item:not(:hover,:focus-within,.delete-armed) :is(.note-item-edit,.note-item-delete) { opacity: 0; }
+    .note-item:not(:hover,:focus-within,.delete-armed) .ni-time { display: inline; }
+  }
+  .note-item-delete.armed, #note-actions #note-delete.primary { background: #bf3041; color: #fff; }
   .note-item-delete:disabled { opacity: .55; cursor: default; }
-  #note-empty { padding: 14px 6px; color: var(--text-2); font-size: 12px; line-height: 1.6; }
-  #note-editor { display: none; flex-direction: column; flex: 1; min-height: 0; padding: 6px 8px 8px; }
-  #note-window.editing #note-list, #note-window.editing #note-empty { display: none; }
+  #note-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 100%;
+    gap: 6px; text-align: center; color: var(--text-2); font-size: 12.5px; padding: 18px 24px; text-wrap: balance; }
+  #note-empty .ic { width: 32px; height: 32px; stroke-width: 1.4; margin-bottom: 6px; color: var(--accent); }
+  #note-empty strong { font-size: 14px; color: var(--text); font-weight: 600; }
+  #note-empty button { margin-top: 10px; border: none; background: var(--accent-soft); color: var(--accent); border-radius: 8px; height: 30px; padding-inline: 12px; }
+  #note-editor { display: none; flex: 1; min-height: 0; flex-direction: column; border-top: 1px solid var(--note-rule); }
   #note-window.editing #note-editor { display: flex; }
-  #note-quote { flex: none; max-height: 72px; overflow: auto; font-size: 11.5px; color: var(--text-2);
-    border-left: 3px solid var(--accent-soft); padding-left: 8px; margin-bottom: 6px; }
-  #note-body { flex: 1; min-height: 80px; width: 100%; resize: none; border: 1px solid var(--border); border-radius: 6px;
-    padding: 6px 8px; font: inherit; font-size: 12.5px; line-height: 1.6; background: var(--panel); color: var(--text); }
-  #note-actions { display: flex; align-items: center; gap: 6px; margin-top: 6px; flex: none; }
+  #note-draft { display: flex; flex: 1; flex-direction: column; overflow-y: auto; padding: 16px 18px 10px; gap: 13px; scrollbar-width: thin; }
+  #note-quote:not([hidden]) { flex: none; background: var(--note-tint); padding: 10px 12px; border-radius: 0 8px 8px 0;
+    border-left: 3px solid var(--note-mark,var(--accent)); overflow: auto; max-height: 122px; color: var(--text-2);
+    font-size: 12.5px; line-height: 1.65; overflow-wrap: anywhere; scrollbar-width: thin; }
+  #note-quote strong { display: block; font-size: 11.5px; color: var(--text); margin-bottom: 4px; font-weight: 550; }
+  #note-body { flex: 1; min-height: 68px; width: 100%; resize: none; border: 0; outline: 0; color: var(--text); background: transparent;
+    padding: 0; font: inherit; font-size: 14px; line-height: 1.8; caret-color: var(--accent); }
+  #note-body:focus-visible { outline: none; }
+  #note-draft:focus-within { box-shadow: inset 0 -2px var(--accent-soft); }
+  #note-actions { display: flex; align-items: center; gap: 6px; flex: none; padding: 11px 15px; border-top: 1px solid var(--note-rule); }
+  #note-actions .tbtn { font-size: 12.5px; height: 31px; border-radius: 8px; padding-inline: 10px; }
+  #note-actions #note-delete { border: none; color: var(--note-danger); padding-inline: 6px; }
+  #note-actions #note-save { background: #2462cf; border-color: transparent; color: white; gap: 9px; padding-inline: 13px; }
+  #note-actions #note-save:hover { background: #1c51b5; }
+  #note-save kbd { color: #e0ecff; font-family: inherit; font-size: 11px; }
+  @container notebook (max-width: 315px) {
+    #note-head { padding-inline: 11px 7px; gap: 1px; }
+    #note-head #note-new { padding-inline: 6px; }
+    #note-new span, #note-save kbd { display: none; }
+    #note-actions { padding-inline: 9px; gap: 4px; }
+  }
+  @container notebook (max-width: 270px) {
+    #note-headcount { display: none; }
+    #note-filters { margin-inline: 8px; }
+    #note-draft { padding-inline: 12px; }
+  }
   .tbtn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
   #note-grip { position: absolute; right: 0; bottom: 0; width: 16px; height: 16px; cursor: nwse-resize; z-index: 2; }
   #note-grip::after { content: ''; position: absolute; right: 3px; bottom: 3px; width: 8px; height: 8px;
@@ -384,8 +457,14 @@
   .hl-dot:hover, .note-color-dot:hover { transform: scale(1.12); }
   .hl-dot:focus-visible, .note-color-dot:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
   .note-color-dot.selected { outline: 2px solid var(--accent); outline-offset: 1px; }
-  #note-colors { display: none; align-items: center; gap: 7px; flex: none; margin-bottom: 6px; font-size: 11.5px; color: var(--text-2); }
-  .note-item .ni-hl { display: inline-block; width: 9px; height: 9px; margin-right: 5px; border-radius: 50%; vertical-align: 1px; }
+  #note-colors { display: none; align-items: center; gap: 12px; flex: none; font-size: 12px; color: var(--text-2); }
+  #note-colors .note-color-dot { width: 16px; height: 16px; border-color: var(--note-rule); }
+  #note-colors .selected { outline-color: var(--text-2); outline-offset: 2px; }
+  #note-window [data-mark="yellow"] { --note-mark: #efc540; }
+  #note-window [data-mark="green"] { --note-mark: #57c86e; }
+  #note-window [data-mark="blue"] { --note-mark: #5aaaff; }
+  #note-window [data-mark="pink"] { --note-mark: #ff78aa; }
+  .note-item .ni-hl { display: inline-block; width: 9px; height: 9px; border: 1px solid var(--note-rule); border-radius: 50%; }
   .note-item .ni-hl[data-hl="yellow"] { background: #ffd400; }
   .note-item .ni-hl[data-hl="green"] { background: #57c86e; }
   .note-item .ni-hl[data-hl="blue"] { background: #5aaaff; }
@@ -562,15 +641,14 @@
   html[data-dpr-pdf="pending"] #pdf-pages,
   html[data-dpr-pdf="pending"] #pdf-pages-zh { visibility: hidden; }
   /* 浮层沿用主题变量，收窄阅读器时保留关闭与保存入口。 */
-  #find-window, #note-window, #ask-pop, #tr-pop, #theme-pop, .bar-menu {
+  #find-window, #ask-pop, #tr-pop, #theme-pop, .bar-menu {
     max-width: calc(100vw - 16px); border-radius: 12px;
     box-shadow: 0 2px 6px rgba(15,23,42,.08), 0 14px 36px rgba(15,23,42,.15);
   }
   .bar-menu { max-height: calc(100vh - 120px); overflow-y:auto; }
   .bar-menu button { padding: 8px 11px; }
   .bar-menu button.active { background: var(--accent-soft); }
-  #note-head, #find-head { padding: 8px 10px; background: color-mix(in srgb, var(--bg) 55%, var(--panel)); }
-  #note-empty { text-align: center; padding: 20px; }
+  #find-head { padding: 8px 10px; background: color-mix(in srgb, var(--bg) 55%, var(--panel)); }
   #ask-pop { max-width: calc(100vw - 16px); max-height: calc(100vh - 16px); overflow:auto; padding:12px; }
   #ask-actions button { font-size: 12px; min-height: 28px; }
   #ask-pop.compact { width: max-content; padding: 5px; }
@@ -722,38 +800,42 @@
        列表态显示全部笔记，编辑态换成「引用 + 正文 + 保存/删除」。 -->
   <div id="note-window" role="dialog" aria-label="笔记与高亮">
     <div id="note-head">
-      <span>笔记 / 高亮</span>
-      <span id="note-headcount"></span>
+      <span id="note-title">笔记与高亮</span>
+      <span id="note-headcount" aria-live="polite"></span>
+      <span id="note-edit-title"></span>
       <span class="spacer"></span>
-      <button id="note-export" class="tbtn mini" data-icon="download" aria-label="导出笔记与高亮" title="导出本篇全部笔记与高亮为 Markdown"></button>
-      <button id="note-dock" class="tbtn mini" aria-label="停靠笔记" aria-pressed="false" data-icon="columns" title="停靠到右侧"></button>
-      <button id="note-new" class="tbtn mini" title="把当前选中的文字做成新笔记">＋</button>
-      <button id="note-window-close" class="tbtn mini" title="关闭（Esc）">✕</button>
+      <button id="note-new" class="tbtn" data-icon="plus" aria-label="新建笔记" title="新建笔记，可引用当前选区"><span>新建</span></button>
+      <button id="note-export" class="tbtn" data-icon="download" aria-label="导出笔记与高亮" title="导出本篇全部笔记与高亮为 Markdown"></button>
+      <button id="note-dock" class="tbtn" aria-label="停靠笔记" aria-pressed="false" data-icon="columns" title="停靠到右侧"></button>
+      <button id="note-window-close" class="tbtn" data-icon="close" aria-label="关闭笔记窗口" title="关闭（Esc）"></button>
     </div>
     <div id="note-warning" role="alert" hidden></div>
     <div id="note-filters" hidden>
-      <input id="note-search" type="search" aria-label="搜索笔记、批注或引文" placeholder="搜索笔记、批注或引文">
-      <select id="note-type" aria-label="标注类型">
+      <span data-icon="search" aria-hidden="true"></span>
+      <input id="note-search" type="search" aria-label="搜索笔记、批注或引文" placeholder="搜索笔记和引文">
+      <span id="note-filter-select"><select id="note-type" aria-label="标注类型">
         <option value="all">全部</option><option value="note">笔记</option><option value="highlight">高亮</option>
         <option value="yellow">黄色</option><option value="green">绿色</option><option value="blue">蓝色</option><option value="pink">粉色</option>
-      </select>
+      </select></span>
     </div>
     <div id="note-list"></div>
     <div id="note-editor">
-      <div id="note-quote"></div>
-      <!-- 编辑高亮时出现：点色点立即换色 -->
-      <div id="note-colors" role="radiogroup" aria-label="高亮颜色"><span>颜色</span>
-        <button type="button" class="note-color-dot" data-hl="yellow" role="radio" aria-checked="false" title="黄色" aria-label="黄色"></button>
-        <button type="button" class="note-color-dot" data-hl="green" role="radio" aria-checked="false" title="绿色" aria-label="绿色"></button>
-        <button type="button" class="note-color-dot" data-hl="blue" role="radio" aria-checked="false" title="蓝色" aria-label="蓝色"></button>
-        <button type="button" class="note-color-dot" data-hl="pink" role="radio" aria-checked="false" title="粉色" aria-label="粉色"></button>
+      <div id="note-draft">
+        <div id="note-quote"></div>
+        <!-- 编辑高亮时出现：点色点立即换色 -->
+        <div id="note-colors" role="radiogroup" aria-label="高亮颜色"><span>颜色</span>
+          <button type="button" class="note-color-dot" data-hl="yellow" role="radio" aria-checked="false" title="黄色" aria-label="黄色"></button>
+          <button type="button" class="note-color-dot" data-hl="green" role="radio" aria-checked="false" title="绿色" aria-label="绿色"></button>
+          <button type="button" class="note-color-dot" data-hl="blue" role="radio" aria-checked="false" title="蓝色" aria-label="蓝色"></button>
+          <button type="button" class="note-color-dot" data-hl="pink" role="radio" aria-checked="false" title="粉色" aria-label="粉色"></button>
+        </div>
+        <textarea id="note-body" aria-label="笔记正文" placeholder="写下你的想法…"></textarea>
       </div>
-      <textarea id="note-body" placeholder="写下你的理解、疑问、和别处的联系…（⌘/Ctrl+Enter 保存）"></textarea>
       <div id="note-actions">
         <button id="note-delete" class="tbtn mini" title="删除这条笔记">删除</button>
         <span class="spacer"></span>
         <button id="note-cancel" class="tbtn mini">取消</button>
-        <button id="note-save" class="tbtn mini primary">保存</button>
+        <button id="note-save" class="tbtn mini primary" title="保存（Ctrl / ⌘ + Enter）">保存<kbd aria-hidden="true"></kbd></button>
       </div>
     </div>
     <div id="note-grip-r" title="拖动改变宽度"></div>
@@ -1017,6 +1099,8 @@ const ICONS = {
   spin: '<path d="M21 12a9 9 0 1 1-6.219-8.56"/>',
   search: '<circle cx="11" cy="11" r="7"/><path d="m20.5 20.5-3.9-3.9"/>',
   close: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
+  trash: '<path d="M3 6h18M8 6V4h8v2m3 0-1 14H6L5 6m5 5v5m4-5v5"/>',
+  notebook: '<rect x="5" y="3" width="15" height="18" rx="2"/><path d="M3 7h4M3 12h4M3 17h4M10 8h6m-6 4h4"/>',
   note: '<path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/>',
   ask: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
 };
@@ -2146,7 +2230,7 @@ try {
   if (HL_COLORS.includes(savedHlColor)) hl.color = savedHlColor;
 } catch { /* 隐私模式：用默认色 */ }
 const isHighlight = (x) => !!(x && typeof x === 'object' && HL_COLORS.includes(x.color));
-let noteWin = { x: null, y: null, w: 330, h: 360 };
+const noteWin = { x: null, y: null, w: 356, h: 448 };
 const noteWinEl = $('note-window');
 const noteTipEl = $('note-tip');
 let noteArmTimer = 0;
@@ -2176,15 +2260,15 @@ function noteWinLoad() {
 }
 function noteWinPlace() {
   if (!noteWinEl || noteWinEl.classList.contains('docked')) return;
-  const w = noteWin.w;
-  const h = Math.min(noteWin.h, Math.max(200, window.innerHeight - 40));
+  const w = Math.min(noteWin.w, window.innerWidth - 16);
+  const h = Math.min(noteWin.h, window.innerHeight - 16);
   let x = noteWin.x;
   let y = noteWin.y;
   if (x === null || y === null) {
-    const btn = $('note-open');
-    const r = btn ? btn.getBoundingClientRect() : null;
-    if (r && r.width) { x = r.right - w; y = r.bottom + 6; }
-    else { x = window.innerWidth - w - 26; y = 64; }
+    const btn = $('bar').classList.contains('focused') ? $('focus-notes') : $('note-open');
+    const r = btn.getBoundingClientRect();
+    x = window.innerWidth - w - 14;
+    y = Math.max(r.bottom, $('bar').getBoundingClientRect().bottom) + 10;
   }
   x = Math.max(8, Math.min(x, window.innerWidth - w - 8));
   y = Math.max(8, Math.min(y, window.innerHeight - h - 8));
@@ -2192,8 +2276,7 @@ function noteWinPlace() {
   noteWinEl.style.height = h + 'px';
   noteWinEl.style.left = Math.round(x) + 'px';
   noteWinEl.style.top = Math.round(y) + 'px';
-  noteWin.x = Math.round(x);
-  noteWin.y = Math.round(y);
+  // 只有拖动和缩放会改写位置。临时窄窗不覆盖用户上一次摆放的位置。
 }
 function noteWinDrag(e) {
   if (noteWinEl.classList.contains('docked')) return;
@@ -2251,7 +2334,7 @@ async function loadNotes() {
   notes.revision = null;
   notes.editing = null;
   notes.loading = true;
-  if (noteWinEl) noteWinEl.classList.remove('editing');
+  if (noteWinEl) noteSetEditing(false);
   noteClearLayers();
   renderNoteList();
   if (!current) { notes.loading = false; return; }
@@ -2603,14 +2686,39 @@ function renderNoteList() {
   const type = $('note-type').value || 'all';
   const sorted = filterNoteEntries(all, query, type);
   $('note-filters').hidden = !all.length && !query && type === 'all';
-  head.textContent = sorted.length !== all.length ? `${sorted.length} / ${all.length}` : all.length ? `${all.length} 条` : '';
+  head.textContent = sorted.length !== all.length ? `${sorted.length} / ${all.length}` : all.length || '';
+  $('note-export').disabled = !all.length;
   list.textContent = '';
   if (!sorted.length) {
     const empty = document.createElement('div');
     empty.id = 'note-empty';
-    empty.textContent = !all.length && !warning.hidden ? '未读到有效标注。' : all.length ? '没有匹配的标注，请换个关键词或筛选类型。' : notes.loading
-      ? '正在读取笔记…'
-      : '还没有笔记或高亮。选中正文里的文字 → 点「笔记」写一条笔记，或点一个色点高亮；也可以点标题栏的 ＋ 新建。都保存在这篇文献旁边（<论文>.notes.json / <论文>.highlights.json），换浏览器也不会丢。';
+    const filtered = query.trim() || type !== 'all';
+    empty.innerHTML = iconHtml(filtered ? 'search' : 'notebook');
+    const title = document.createElement('strong');
+    empty.appendChild(title);
+    if (notes.loading) title.textContent = '正在读取笔记…';
+    else if (filtered) {
+      title.textContent = '没有匹配的标注';
+      const reset = document.createElement('button');
+      reset.className = 'tbtn';
+      reset.textContent = '清除筛选';
+      reset.onclick = () => {
+        $('note-search').value = '';
+        $('note-type').value = 'all';
+        renderNoteList();
+        $('note-search').focus();
+      };
+      empty.appendChild(reset);
+    } else if (!warning.hidden) title.textContent = '未读到有效标注';
+    else {
+      title.textContent = '还没有笔记或高亮';
+      empty.append('在论文里选中文字，就能写笔记或标记高亮。');
+      const add = document.createElement('button');
+      add.className = 'tbtn';
+      add.textContent = '新建笔记';
+      add.onclick = noteCreateBlank;
+      empty.appendChild(add);
+    }
     list.appendChild(empty);
     return;
   }
@@ -2632,43 +2740,51 @@ function renderNoteList() {
       const dot = document.createElement('span');
       dot.className = 'ni-hl';
       dot.dataset.hl = n.color;
+      dot.title = (HL_COLOR_NAME[n.color] || '') + '高亮';
+      dot.setAttribute('role', 'img');
+      dot.setAttribute('aria-label', dot.title);
+      item.dataset.mark = n.color;
       meta.appendChild(dot);
-    }
-    const anchored = !!(n.anchor && n.anchor.page);
-    meta.appendChild(document.createTextNode(anchored ? `第 ${n.anchor.page} 页` : '未定位'));
-    // 中文版 / 对照版上做的条目标一句：它的色带 / 虚线框只在那一版里显示，此刻看原文是看不到的
+    } else meta.innerHTML = iconHtml('note');
+    const anchored = !!n.anchor?.page;
+    const source = document.createElement('span');
+    source.className = 'ni-source';
+    source.textContent = anchored ? `第 ${n.anchor.page} 页` : '独立笔记';
+    meta.appendChild(source);
     const where = anchored ? NOTE_DOC_NAME[n.anchor.doc || 'orig'] : '';
-    if (where) meta.appendChild(document.createTextNode(` · ${where}`));
-    if (asHl) meta.appendChild(document.createTextNode(` · ${HL_COLOR_NAME[n.color] || ''}高亮`));
-    const time = document.createElement('span');
+    if (where) meta.appendChild(document.createTextNode(where));
+    const time = document.createElement('time');
     time.className = 'ni-time';
-    time.textContent = noteFmtTime(n.updated || n.created);
+    time.title = noteFmtTime(n.updated || n.created);
+    time.textContent = time.title.slice(0, 10).replaceAll('-', '.');
     meta.appendChild(time);
     const bodyEl = document.createElement('span');
     bodyEl.className = 'ni-body';
     // 高亮：有批注先显示批注，没有批注就把被高亮的原文当正文显示
     const body = String((asHl && !String(n.body || '').trim()) ? n.quote || '' : n.body || '').trim();
+    if (asHl && !n.body?.trim()) bodyEl.classList.add('excerpt');
     bodyEl.textContent = body.length > 220 ? body.slice(0, 220) + '…' : body;
     btn.appendChild(meta);
     btn.appendChild(bodyEl);
     if (n.quote && !(asHl && !String(n.body || '').trim())) {
       const q = document.createElement('span');
       q.className = 'ni-quote';
-      q.textContent = '「' + String(n.quote).replace(/\s+/g, ' ') + '」';
+      q.textContent = String(n.quote).replace(/\s+/g, ' ');
       btn.appendChild(q);
     }
     const edit = document.createElement('button');
     edit.type = 'button';
     edit.className = 'note-item-edit';
-    edit.textContent = '编辑';
+    edit.innerHTML = iconHtml('note');
+    edit.title = asHl ? '编辑高亮' : '编辑笔记';
     edit.setAttribute('aria-label', `编辑${asHl ? '高亮' : '笔记'}：${body.slice(0, 40)}`);
     edit.onclick = () => noteStartEdit(n);
     const del = document.createElement('button');
     del.type = 'button';
     del.className = 'note-item-delete';
     del.dataset.noteDelete = n.id;
-    del.textContent = '删除';
-    del.title = asHl ? '删除这条高亮' : '删除这条笔记';
+    del.innerHTML = iconHtml('trash');
+    del.dataset.label = del.title = asHl ? '删除这条高亮' : '删除这条笔记';
     del.setAttribute('aria-label', `删除${asHl ? '高亮' : '笔记'}：${body.slice(0, 40)}`);
     item.appendChild(btn);
     item.appendChild(edit);
@@ -2679,14 +2795,13 @@ function renderNoteList() {
 }
 function noteSetEditing(on) {
   notes.armed = false;
+  clearTimeout(noteArmTimer);
   const del = $('note-delete');
   if (del) { del.textContent = '删除'; del.classList.remove('primary'); }
   noteWinEl.classList.toggle('editing', !!on);
   if (!on) { notes.editing = null; notes.isNew = true; }
   const colors = $('note-colors');
   if (colors) colors.style.display = 'none';
-  const bodyEl = $('note-body');
-  if (bodyEl) bodyEl.placeholder = '写下你的理解、疑问、和别处的联系…（⌘/Ctrl+Enter 保存）';
 }
 /** 编辑态里的颜色行：只在编辑**高亮**时出现，当前颜色带选中圈。 */
 function noteSyncColorDots() {
@@ -2695,6 +2810,7 @@ function noteSyncColorDots() {
   if (!colors) return;
   const show = isHighlight(cur);
   colors.style.display = show ? 'flex' : 'none';
+  $('note-quote').dataset.mark = show ? cur.color : '';
   for (const dot of colors.querySelectorAll('.note-color-dot')) {
     const on = show && cur && dot.dataset.hl === cur.color;
     dot.classList.toggle('selected', on);
@@ -2704,15 +2820,26 @@ function noteSyncColorDots() {
 function noteStartEdit(note) {
   const asHl = isHighlight(note);
   const isNew = !(asHl ? hl.list : notes.list).some((n) => n.id === note.id);
+  noteSetEditing(true);
   notes.editing = note;
   notes.isNew = isNew;
-  $('note-quote').textContent = note.quote ? '「' + String(note.quote).replace(/\s+/g, ' ').slice(0, 300) + '」' : '（没有引用原文，只留正文）';
+  $('note-edit-title').textContent = asHl ? '编辑高亮' : isNew ? '新建笔记' : '编辑笔记';
+  const quote = $('note-quote');
+  quote.hidden = !note.quote;
+  quote.textContent = '';
+  if (note.quote) {
+    const source = document.createElement('strong');
+    const a = note.anchor;
+    source.textContent = a?.page ? `第 ${a.page} 页 · ${NOTE_DOC_NAME[a.doc] || '原文'}` : '引文';
+    quote.append(source, String(note.quote).replace(/\s+/g, ' '));
+    quote.scrollTop = 0;
+  }
+  $('note-save').querySelector('kbd').textContent = /^Mac/.test(navigator.platform) ? '⌘ ↵' : 'Ctrl ↵';
+  $('note-delete').title = asHl ? '删除这条高亮' : '删除这条笔记';
   $('note-body').value = note.body || '';
-  // 高亮的批注可空：占位符说清楚，别让人以为必须写字才能保存
-  $('note-body').placeholder = asHl ? '写一句批注（可选；直接点「保存」只保留高亮）…' : '写下你的理解、疑问、和别处的联系…（⌘/Ctrl+Enter 保存）';
+  $('note-body').placeholder = asHl ? '添加批注（可选）…' : '写下你的想法…';
   noteSyncColorDots();
   $('note-delete').style.display = isNew ? 'none' : '';
-  noteWinEl.classList.add('editing');
   noteWinShow(true);
   setTimeout(() => {
     const t = $('note-body');
@@ -2768,11 +2895,12 @@ async function noteSave() {
 function noteResetListDelete() {
   clearTimeout(noteListDeleteTimer);
   notes.listDeleteId = null;
-  for (const btn of document.querySelectorAll('.note-item-delete')) {
+  for (const btn of document.querySelectorAll('.note-item-delete.armed')) {
     btn.disabled = false;
     btn.classList.remove('armed');
-    btn.textContent = '删除';
-    btn.title = '删除这条笔记';
+    btn.innerHTML = iconHtml('trash');
+    btn.title = btn.dataset.label;
+    btn.setAttribute('aria-label', btn.dataset.action);
     btn.closest('.note-item')?.classList.remove('delete-armed');
   }
 }
@@ -2784,7 +2912,9 @@ function noteArmListDelete(note, btn) {
     btn.classList.add('armed');
     btn.closest('.note-item')?.classList.add('delete-armed');
     btn.textContent = '确认删除';
-    btn.title = '再点一次确认删除这条笔记';
+    btn.title = '再点一次确认' + btn.dataset.label;
+    btn.dataset.action = btn.getAttribute('aria-label');
+    btn.setAttribute('aria-label', '确认' + btn.dataset.action);
     noteListDeleteTimer = setTimeout(noteResetListDelete, 3000);
     return;
   }
@@ -2799,13 +2929,14 @@ function noteArmDelete() {
     notes.armed = true;
     btn.classList.add('primary');
     btn.textContent = '确认删除';
-    btn.title = '再点一次确认删除这条笔记';
+    const label = btn.title;
+    btn.title = '再点一次确认' + label;
     clearTimeout(noteArmTimer);
     noteArmTimer = setTimeout(() => {
       notes.armed = false;
       btn.textContent = '删除';
       btn.classList.remove('primary');
-      btn.title = '删除这条笔记';
+      btn.title = label;
     }, 3000);
     return;
   }

@@ -1,11 +1,11 @@
 // Exercise real HTTP handlers against a disposable library. No DSH profile or external services.
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, test } from 'node:test'
-import { fileLinkSkip } from './fs-probe.mjs'
+import { directoryLinkSync, fileLinkSkip } from './fs-probe.mjs'
 
 const root = mkdtempSync(join(tmpdir(), 'dpr-reliability-'))
 process.env.DSH_HOME = join(root, 'home')
@@ -46,6 +46,90 @@ async function api(path, data, expected = 200) {
   assert.equal(res.status, expected, JSON.stringify(json))
   return json
 }
+
+test('论文已删但留有 56 个条目：预览、二次核对、整目录回收，不覆盖同名目录', async () => {
+  const ref = { topic: '论文', name: 'coil_discretization' }
+  paper(ref.topic, ref.name)
+  const topic = ref.topic + '/' + ref.name
+  const dir = join(dataDir, topic)
+  for (let i = 1; i <= 54; i++) writeFileSync(join(dir, i + '.py'), String(i))
+  const original = '{"kind":"paper","topic":"unrelated","name":"arbitrary"}'
+  writeFileSync(join(dir, 'manifest.json'), original)
+  mkdirSync(join(dir, '图片'))
+  writeFileSync(join(dir, '图片', '线圈.png'), 'plot')
+  assert.equal((await api('library/delete-paper', ref)).folderKept, true)
+  const folderNode = async () => (await api('library')).tree.find(x => x.name === ref.topic).children.find(x => x.path === topic)
+  assert.equal((await folderNode()).otherFiles, 56)
+  const args = { topic, confirmName: topic }
+  const error = await api('library/delete-topic', args, 409)
+  assert.equal(error.entries.length, 56)
+  assert.equal(error.papers.length, 0)
+  assert.deepEqual(error.subtopics, ['图片'])
+  const preview = () => api('library/topic/clear-plan?topic=' + encodeURIComponent(topic))
+  const { archive, papersCount } = await preview()
+  assert.equal(papersCount, 0)
+  assert.equal(archive.files, 56)
+  assert.equal(archive.folders, 1)
+  assert.ok(archive.entries.includes('图片/线圈.png'))
+  assert.ok(!JSON.stringify(archive).includes(dataDir))
+  const clear = 'library/topic/clear'
+  await api(clear, { topic, archiveToken: archive.token }, 400)
+  await api(clear, args, 409)
+  const stale = { ...args, archiveToken: archive.token }
+  writeFileSync(join(dir, 'overlap.pdf'), 'new paper')
+  assert.equal((await api(clear, stale, 409)).code, 'topic-not-empty')
+  assert.equal(readFileSync(join(dir, 'overlap.pdf'), 'utf8'), 'new paper')
+  rmSync(join(dir, 'overlap.pdf'))
+  writeFileSync(join(dir, '图片', '线圈.png'), 'updated plot')
+  assert.equal((await api(clear, stale, 409)).code, 'confirm-mismatch')
+  await api(clear, { ...args, archiveToken: (await preview()).archive.token })
+  assert.equal(await folderNode(), undefined)
+  const item = (await api('library/trash')).items.find(x => x.topic === topic)
+  assert.equal(item.files, 56)
+  assert.equal(item.blocked, null)
+  const restore = status => api('library/trash/restore', { id: item.id }, status)
+  mkdirSync(dir)
+  assert.equal((await restore(409)).code, 'target-exists')
+  rmSync(dir, { recursive: true })
+  await restore(200)
+  assert.equal(readFileSync(join(dir, 'manifest.json'), 'utf8'), original)
+  assert.equal(readFileSync(join(dir, '图片', '线圈.png'), 'utf8'), 'updated plot')
+  assert.equal((await folderNode()).otherFiles, 56)
+})
+
+test('目录预览拒绝链接，Windows 文件占用时保留原件且不产生空回收记录', async () => {
+  const { archiveTopic, planTopicArchive, listTrash } = await import('../dist/library-manage.js')
+  const topic = '占用'
+  const dir = join(dataDir, topic)
+  mkdirSync(dir)
+  writeFileSync(join(dir, 'example.txt'), 'test')
+  const plan = planTopicArchive(dataDir, topic)
+  const before = listTrash(dataDir)
+  for (const code of ['EBUSY', 'EPERM']) {
+    assert.throws(() => archiveTopic(dataDir, topic, plan.token, () => {
+      throw Object.assign(new Error('locked'), { code })
+    }), { code: 'file-busy' })
+    assert.deepEqual(listTrash(dataDir), before)
+    assert.equal(readFileSync(join(dir, 'example.txt'), 'utf8'), 'test')
+  }
+  directoryLinkSync(root, join(dir, 'junction'))
+  assert.throws(() => archiveTopic(dataDir, topic, plan.token), { code: 'escape-rejected' })
+  assert.equal(readFileSync(join(dir, 'example.txt'), 'utf8'), 'test')
+})
+
+test('删完文献和专题后，延迟到达的缓存、标注和学习计划写入不能重新建目录', async () => {
+  const { writeEmbedCache } = await import('../dist/embed.js')
+  const { writeAnnotations } = await import('../dist/annotation-store.js')
+  const { setPlan } = await import('../dist/study.js')
+  const ref = { topic: 'Late', name: 'Removed' }
+  const base = paper(ref.topic, ref.name)
+  await api('library/delete-paper', ref)
+  await api('library/delete-topic', { topic: ref.topic })
+  await assert.rejects(writeEmbedCache(base + '.embeddings.json', {}), { code: 'ENOENT' })
+  await assert.rejects(writeAnnotations(base + '.notes.json', {}), { code: 'ENOENT' })
+  await assert.rejects(setPlan({ ...ref, pdfPath: base + '.pdf' }, ['read']), { code: 'ENOENT' })
+  assert.equal(existsSync(join(dataDir, ref.topic)), false)
+})
 
 for (const kind of ['note', 'highlight']) {
   const group = kind + 's'
@@ -129,6 +213,66 @@ test('阅读器独立资源可下载、禁止沿用旧缓存，未开放任意�
 })
 
 // 可选真浏览器回归：DPR_BROWSER=chrome node --test test/reading-reliability.test.mjs
+test('Windows 专注阅读：原生标题栏下方能点缩放、笔记和退出，窄窗不遮挡', {
+  skip: process.env.DPR_BROWSER ? false : '需要 Chromium 和 playwright-core',
+}, async () => {
+  const { createRequire } = await import('node:module')
+  const { chromium } = createRequire(import.meta.url)('playwright-core')
+  const browser = await chromium.launch({ channel: process.env.DPR_BROWSER, headless: true })
+  try {
+    const page = await browser.newPage({ viewport: { width: 1282, height: 822 }, userAgent: 'Windows NT 10.0 Electron/39.0' })
+    page.setDefaultTimeout(7000)
+    const ref = { topic: 'Windows', name: 'Focus' }
+    await page.setContent('<h1>Reading test</h1>')
+    await page.pdf({ path: paper(ref.topic, ref.name) + '.pdf' })
+    // 同源父窗口模拟 Windows 拖拽条和系统按钮的命中区域，尺寸计算和消息用真实客户端与阅读器。
+    const base = 'http://127.0.0.1:' + server.address().port
+    await page.route(base + '/shell', route => route.fulfill({ contentType: 'text/html',
+      body: '<div style="position:fixed;inset:0 0 auto;height:40px;z-index:99"></div>' }))
+    await page.goto(base + '/shell')
+    await page.evaluate(() => { window.__ModuleLoader__ = { load() {} } })
+    await page.addScriptTag({ content: readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8') })
+    await page.evaluate(ref => {
+      const iframe = document.createElement('iframe')
+      const resize = active => Object.assign(iframe.style, { position: 'fixed', border: 'none' },
+        dprReaderBounds({ left: 281, top: 80, width: 980, height: 730 }, active, navigator, location.protocol))
+      resize(false)
+      window.addEventListener('message', e => { if (e.data?.type === 'dpr:focus') resize(e.data.enabled) })
+      iframe.src = '/paper-reader/?' + new URLSearchParams(ref)
+      document.body.append(iframe)
+    }, ref)
+    const frame = page.frameLocator('iframe')
+    const click = id => frame.locator('#' + id).click()
+    await frame.locator('.page .textLayer span').first().waitFor()
+    await click('focus-toggle')
+    const atTop = y => page.waitForFunction(y => document.querySelector('iframe').getBoundingClientRect().top === y, y)
+    await atTop(40)
+    for (const [width, height] of [[1915, 881], [320, 680], [1282, 822]]) {
+      await page.setViewportSize({ width, height })
+      const box = await page.locator('iframe').boundingBox()
+      assert.equal(box.y + box.height, height)
+      for (const id of ['desk-nav', 'page-input', 'zoom-in', 'zoom-label', 'zoom-out', 'zoom-fit', 'focus-notes', 'focus-toggle']) {
+        const button = frame.locator('#' + id)
+        await button.click({ trial: true })
+        const rect = await button.boundingBox()
+        assert.ok(rect.y >= 40 && rect.x >= 0 && rect.x + rect.width <= width, id)
+      }
+    }
+    await click('zoom-in')
+    const enlarged = parseInt(await frame.locator('#zoom-label').innerText())
+    await click('zoom-out')
+    assert.ok(parseInt(await frame.locator('#zoom-label').innerText()) < enlarged)
+    await click('zoom-fit')
+    await frame.locator('#zoom-fit.active').waitFor()
+    await click('focus-toggle')
+    await atTop(80)
+    await click('focus-toggle')
+    await atTop(40)
+    await page.keyboard.press('Escape')
+    await atTop(80)
+  } finally { await browser.close() }
+})
+
 // 用 Playwright 的打印功能生成有目录的长 PDF。fixture 和宿主服务都只用本测试的临时目录。
 test('划词、目录、返回、书签、停靠与 Markdown 导出（Chromium）', {
   skip: process.env.DPR_BROWSER ? false : '设置 DPR_BROWSER=chrome 并安装 playwright-core 后启用',
@@ -217,6 +361,21 @@ test('划词、目录、返回、书签、停靠与 Markdown 导出（Chromium�
     assert.match(md, /page=1&doc=orig/)
     assert.match(md, /译文批注/)
     const linked = new URL(md.match(/<([^>]+page=3&doc=zh[^>]*)>/)[1])
+    await page.locator('#note-search').fill('没有这条引文')
+    await page.locator('#note-empty button').click()
+    assert.equal(await page.locator('.note-item').count(), 3)
+    const highlight = page.locator('.note-item').filter({ hasText: '译文批注' })
+    await highlight.locator('.note-item-delete').click()
+    assert.equal(await highlight.locator('.note-item-delete').innerText(), '确认删除')
+    assert.deepEqual(posts, [], '首次点删除只显示二次确认')
+    await highlight.locator('.note-item-main').focus()
+    await page.keyboard.press('Escape')
+    await click('focus-notes')
+    await highlight.locator('.note-item-edit').click()
+    assert.match(await page.locator('#note-quote').innerText(), /第 3 页 · 中文版/)
+    assert.ok(await page.locator('#note-colors').isVisible())
+    assert.ok(await page.locator('#note-new').isHidden())
+    await click('note-cancel')
     // 没有锚点的笔记也能从列表重新编辑。两个窗口同时打开编辑器，第二次保存保留草稿。
     await page.locator('.note-item-main').filter({ hasText: '独立笔记' }).click()
     assert.equal(await page.locator('#note-body').inputValue(), '独立笔记')
@@ -242,6 +401,13 @@ test('划词、目录、返回、书签、停靠与 Markdown 导出（Chromium�
     await click('note-cancel')
     await page.setViewportSize({ width: 320, height: 800 })
     await page.waitForSelector('#note-window:not(.docked)')
+    await click('note-new')
+    assert.ok(await page.locator('#note-quote').isHidden())
+    for (const id of ['note-window', 'note-save', 'note-window-close']) {
+      const rect = await bounds(id)
+      assert.ok(rect.x >= 0 && rect.x + rect.width <= 320 && rect.y + rect.height <= 800, id)
+    }
+    await click('note-cancel')
     await click('note-window-close')
     await click('focus-toggle')
     const pager = await bounds('pager')

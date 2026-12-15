@@ -80,10 +80,10 @@ cordis.patch.yml      bundle 声明插件本体 + 可选「论文伴读」agent 
 reader/evidence.js  伴读引用只带 page 和可选 q，不带 doc，跟随点击时的语言。原文唯一匹配，译文按版本段落对核验，旧译文按同栏位置和数字、术语、子图编号或相邻句估计，长引文还可按首行缩进和多处标点位置估计并明示。无 q 的同篇链接在本地比对图表编号、明确引语、数值和单位或两处措辞，尽量定位完整句子。回答正文不写入链接、存档或提交服务端。无法核对时只跳页或近似位置，临时色带与用户标注隔离
 reader/desk.js + desk.css 目录和页书签、同篇返回/前进、标注停靠与 Markdown 导出（页链接带 doc 指定标注所在语言，不改视图偏好）。host 仅对白名单文件提供静态路由。专注时通过 dpr:focus 请求宿主临时展开当前 iframe
 reader/index.html      阅读器页面（pdf.js，独立于 React 宿主，iframe 承载）；按篇记住阅读位置 `dpr.page.<专题>/<论文名>`
-                      专注阅读只收起工具行，不得隐藏翻译进度或取消入口。适宽与手动缩放共用 clampZoom（10%–300%）。
+                      专注阅读保留翻页、缩放、适宽、笔记和退出按钮，不得隐藏翻译进度或取消入口。Windows 桌面壳用 dprReaderBounds 给原生标题栏留位。适宽与手动缩放共用 clampZoom（10%–300%）。
                       划词只显示工具栏，不聚焦输入框或预填问题。点「提问」才显示引用、范围和输入框，公式引用继续沿用原入口。翻页控件在顶栏，不遮盖 PDF 正文。
                       划词高亮：气泡 `#ask-hl-row` 四个色点 → `/api/highlights` 落 `<论文>.highlights.json`；色带 `.hlLayer/.hl-band` 跟着笔记的时机铺（notePaintPageDiv 开头调 hlPaintPageDiv）；
-                      笔记搜索只筛列表（正文、引文、类型和颜色），切换论文时重置。
+                      笔记搜索只筛列表（正文、引文、类型和颜色），切换论文时重置。列表悬停、键盘聚焦或触屏显示独立编辑与删除入口，删除仍需二次确认。
                       笔记窗口把笔记与高亮合成一份列表；锚点带 `doc`（orig/zh/dual，归页节点的 `data-variant` 管），只画回自己那份文档——中文版里划的必须能画回中文版；铺之前 `dprAnchorRange` 核对引文，对不上不画；点列表条目时文档不在屏上先切视图（noteShowDoc）
                       （{p 恢复用顶端页, r 页内比例, d 展示用当前页（滚到底为末页）, n 总页数, u 最后阅读时间}；换文献时存、首帧画完后恢复；带页码的打开 = 引文跳转，以跳转为准）。连续查证复用同一出发位置，查证期间不覆盖 dpr.page，主动翻页、另选位置或手动滚读约四分之三屏后恢复记录
 lib/client.js          浏览器半边：文献库树(sidebar.workspaces 接管) + PDF 页签 + 主面板 + 回收站面板（入口 = 侧栏头部按钮）+ 设置面板 StorageCard（存储目录）；
@@ -126,6 +126,7 @@ lib/client.js          浏览器半边：文献库树(sidebar.workspaces 接管)
 - 布局：专题可嵌套（`<专题>/<子专题>/…`，上限 16 层）；每篇论文的全部产物收进 `<专题>/<论文>/` 一个文件夹。旧平铺库**兼容读**（`listPapers` 带 `legacy: true`，同名时文件夹优先），新写入一律落论文文件夹；旧库由迁移工具收纳（`npm run migrate`，默认 dry-run）。
 - 文献产物命名：`<文献>.pdf/.txt/.pages.json/.transcript.json/.mineru.md/.mineru.json/.embeddings.json/.study.json/.notes.json/.highlights.json/.zotero.json`，译文变体 `<文献>-en.pdf/-zh.pdf/-dual.pdf`（中断残留 `.tmp-*`）。译文版本目录：新布局 `<论文>/.translations/`（旧平铺为 `.<文献>.translations/`），旧 `-zh/-dual` 作为 v1，新版本为 `vN/zh.pdf|dual.pdf` + `index.json`，全部成功版本不自动清理。`.zotero.json` 是 Zotero 导入溯源（itemKey/DOI/附件 key），只读 Zotero、不写回。
 - 删除 = 移入 `data/.trash/<时间戳>/`（带 manifest，可手工恢复）；路径穿越（`..`/绝对路径/符号链接逃逸）一律拒绝；中途失败自动回滚。
+- 没有文献的专题也可能有普通文件。删除前始终取 clear-plan，普通 delete-topic 只删空专题。整目录回收须手输专题路径并重新核对 archiveToken，拒绝文献、链接和特殊文件。topic-folder 包的 contents/ 是用户原目录，恢复不覆盖。标注、学习进度和向量缓存写入不得重建已删目录。
 - 回收站有界面入口：侧栏头部按钮 → 列表 / 恢复 / 彻底删除 / 清空（`/paper-reader/api/library/trash*`，实现全在 `library-manage.ts`）。恢复只认条目 id、服务端重新读盘；回收站不自动清理。
 
 ## 功能细节文档

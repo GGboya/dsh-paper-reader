@@ -9,8 +9,7 @@
 // 隐私：分块文本会发往配置的端点（README 有明确提示）；缓存与错误信息里都不出现 apiKey。
 
 import { createHash } from 'node:crypto'
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
-import { dirname } from 'node:path'
+import { readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { pageForOffset, type Chunk, type SearchHit } from './search.ts'
 import type { PageSpan } from './transcribe.ts'
 import { sanitizeDetail } from './mineru.ts'
@@ -199,7 +198,7 @@ export async function readEmbedCache(path: string): Promise<EmbedCacheFile | nul
 
 /** 原子写缓存（临时文件 + rename），避免半截 JSON 被当成有效缓存。 */
 export async function writeEmbedCache(path: string, cache: EmbedCacheFile): Promise<void> {
-  await mkdir(dirname(path), { recursive: true })
+  // 只写入已有论文目录，避免异步任务在删除或移动后重新建出同名专题。
   const tmp = `${path}.tmp-${process.pid}-${Math.random().toString(36).slice(2, 10)}`
   await writeFile(tmp, JSON.stringify(cache), 'utf8')
   await rename(tmp, path)

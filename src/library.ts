@@ -240,6 +240,7 @@ function scanTopic(dataDir: string, rel: string, visit: (paper: LibraryPaper, pd
   const dir = join(dataDir, rel)
   const node: TopicTreeNode | undefined = tree && { name: basename(rel), path: rel, papers: [], children: [] }
   const names = new Set<string>()
+  let otherFiles = 0
   for (const e of dirEntries(dir)) {
     const child = join(dir, e.name)
     if (e.isDirectory()) {
@@ -255,10 +256,14 @@ function scanTopic(dataDir: string, rel: string, visit: (paper: LibraryPaper, pd
       if (names.has(name) || existsSync(join(dir, name))) continue
       names.add(name)
       visit({ topic: rel, name, legacy: true }, child)
+    } else if (node && e.isFile() && !e.name.startsWith('.')) {
+      otherFiles++
     }
   }
   if (node && tree) {
     node.papers = [...names].sort()
+    otherFiles += node.children.reduce((n, child) => n + (child.otherFiles ?? 0), 0)
+    if (otherFiles && !names.size) node.otherFiles = otherFiles
     node.children.sort((a, b) => a.name.localeCompare(b.name))
     tree.push(node)
   }
@@ -345,6 +350,8 @@ export function refPdfFile(ref: PaperRef): string {
 
 export interface TopicTreeNode {
   name: string
+  /** 无论文子树的普通可见文件数，供侧栏区分空专题和仍有文件的目录。 */
+  otherFiles?: number
   /** 相对 dataDir 的专题路径（`A/B`） */
   path: string
   papers: string[]

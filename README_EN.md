@@ -57,7 +57,7 @@ Open a paper and choose **视图 → 中文** (View → Chinese). On first use, 
 
 **Highlight selections** in the original, Chinese and bilingual views. Use yellow, green, blue or pink. Click a quote in the notes list to return to the view and passage you marked. Dock the list beside the PDF or export notes, highlights and comments together as Markdown.
 
-**Focus mode** expands the reader. Jump through the outline or page bookmarks. Long PDFs render on demand. Dark mode can follow dsh, and you can turn off PDF color inversion when checking figures.
+**Focus mode** expands the reader. Jump through the outline or page bookmarks, change the zoom or fit the page to the window width. Press Esc to exit. Long PDFs render on demand. Dark mode can follow dsh, and you can turn off PDF color inversion when checking figures.
 
 ## Organize papers by topic
 

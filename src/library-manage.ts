@@ -39,7 +39,7 @@ import {
 } from './library.ts'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { translationStoreEntryName } from './translation-versions.ts'
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 
 // ── 错误 ─────────────────────────────────────────────────────────────────────
 
@@ -745,16 +745,22 @@ export interface TopicDeleteResult {
   trashRel: string | null
 }
 
-export function deleteTopic(dataDir: string, name: unknown, renameImpl?: RenameImpl): TopicDeleteResult {
-  const plan = planTopicDelete(dataDir, name)
+export function requireEmptyTopic(plan: TopicDeletePlan): void {
   if (plan.entries.length > 0) {
-    throw new ManageError('topic-not-empty', 409, `专题内还有 ${plan.entries.length} 个条目（${plan.papers.length} 篇文献），请先逐篇删除`, {
+    const other = plan.entries.length - plan.papers.length - plan.subtopics.length
+    throw new ManageError('topic-not-empty', 409, `本层有 ${plan.papers.length} 篇文献、${plan.subtopics.length} 个子目录、${other} 个其他条目，请重新查看删除清单`, {
       entries: plan.entries,
       papers: plan.papers,
-      // 子专题单列：非空子树要走「清空」中间态（方案 §B2.2），UI 据 subtopics 提示影响面
       subtopics: plan.subtopics,
+      clearEndpoint: '/api/library/topic/clear',
+      clearPlanEndpoint: '/api/library/topic/clear-plan',
     })
   }
+}
+
+export function deleteTopic(dataDir: string, name: unknown, renameImpl?: RenameImpl): TopicDeleteResult {
+  const plan = planTopicDelete(dataDir, name)
+  requireEmptyTopic(plan)
   const topicDir = resolveExistingTopicDir(dataDir, plan.name)
   let movedHidden: string[] = []
   let trashDir: string | null = null
@@ -837,6 +843,61 @@ export interface TopicClearUnit {
 export interface TopicClearPlan extends TopicClearUnit {
   trashRoot: string
   notDeleted: string[]
+}
+
+// 删除论文后，原目录可能还留有用户自己的文件。没有论文不代表空目录。
+// 这条独立的回收路径只接受已预览的无文献目录，绝不把整目录移动作为清空失败的兜底。
+export function planTopicArchive(dataDir: string, name: unknown) {
+  const topic = validateTopicPath(name, true)
+  const folder = resolveExistingTopicDir(dataDir, topic)
+  const names = readdirSync(folder)
+  if (!names.some(n => !n.startsWith('.'))) return null // 空目录和仅含隐藏条目的旧契约
+  validateTopicPath(topic) // 回收后必须能按原路径重建
+  const changed = () => new ManageError('topic-not-empty', 409, '发现文献，请重新查看删除清单')
+  if (paperDirAncestor(realDataDir(dataDir), topic.split('/'))) throw changed()
+  const hash = createHash('sha256').update(topic)
+  const entries: string[] = []
+  let files = 0, folders = 0, totalBytes = 0
+  function visit(path: string, rel: string, children?: string[]) {
+    const st = lstatSync(path, { bigint: true })
+    if (!st.isFile() && !st.isDirectory()) {
+      throw new ManageError('escape-rejected', 400, `目录内含链接或特殊文件，请先在文献库中检查：${rel}`)
+    }
+    hash.update(JSON.stringify([rel, st.isDirectory(), String(st.dev), String(st.ino), String(st.size), String(st.mtimeNs), String(st.ctimeNs)]))
+    if (st.isDirectory()) {
+      if (rel && isPaperDir(path)) throw changed()
+      if (rel) folders++
+      if (rel && entries.length < 200) entries.push(rel + '/')
+      for (const n of (children ?? readdirSync(path)).sort()) visit(join(path, n), rel ? rel + '/' + n : n)
+    } else {
+      if (isPaperPDF(rel)) throw changed()
+      files++
+      totalBytes += Number(st.size)
+      if (entries.length < 200) entries.push(rel)
+    }
+  }
+  visit(folder, '', names)
+  return { files, folders, totalBytes, entries, token: hash.digest('hex') }
+}
+
+export function archiveTopic(dataDir: string, topic: string, token: unknown, renameImpl: RenameImpl = renameSync) {
+  const plan = planTopicArchive(dataDir, topic)
+  if (!plan || token !== plan.token) {
+    throw new ManageError('confirm-mismatch', 409, '目录内容已变化，请重新核对清单')
+  }
+  const folder = resolveExistingTopicDir(dataDir, topic)
+  trashRootChecked(dataDir)
+  const bundle = newTrashBundle(dataDir)
+  try {
+    // 清单放在目录外，不占用用户自己的 manifest.json。写不成就不移动。
+    const manifest = { v: 1, kind: 'topic-folder', topic, deletedAt: new Date().toISOString() }
+    writeFileSync(join(bundle.abs, 'manifest.json'), JSON.stringify(manifest), { mode: 0o600, flag: 'wx' })
+    renameImpl(folder, join(bundle.abs, 'contents'))
+  } catch (err) {
+    pruneBundle(dirname(bundle.abs), bundle.abs)
+    throw moveError(err, '文件夹仍在原位')
+  }
+  return { ok: true, topic, movedFiles: plan.files, trashRel: bundle.rel }
 }
 
 /** 递归规划一个清空单元（只读，不写盘）。论文目录**不递归**（结构不变量）。 */
@@ -1177,6 +1238,8 @@ export interface TrashEmptyResult {
 /** 条目的内部形态：比对外多出「要搬 / 要删的绝对路径」。 */
 interface TrashEntry {
   item: TrashItem
+  /** 整目录回收的无文献专题，只能按原路径整体恢复。 */
+  topicFolder?: boolean
   /** 包名（`.trash` 下的直接子目录名） */
   bundle: string
   /** 论文子目录的绝对路径；null = 论文文件平放在包根（旧版布局）或其它条目 */
@@ -1295,6 +1358,18 @@ function scanBundle(dataDir: string, trashRoot: string, bundle: string): TrashEn
   const rootManifest = readManifest(join(bundleAbs, 'manifest.json'))
   let entries: Dirent[]
   try { entries = readdirSync(bundleAbs, { withFileTypes: true }) } catch { return [] }
+  if (rootManifest?.kind === 'topic-folder') {
+    // contents/ 下全是用户内容，不能把里面的 manifest.json 解读成插件的论文清单。
+    const { topic, deletedAt } = rootManifest
+    const sources = entries.filter(e => e.name !== 'manifest.json').map(e => join(bundleAbs, e.name))
+    const intact = sources.length === 1 && entries.some(e => e.name === 'contents' && e.isDirectory())
+    const [files, totalBytes] = intact ? measurePath(sources[0]!) : [0, 0]
+    return [{
+      item: { kind: 'other', id: bundle, topic, deletedAt, files, totalBytes,
+        blocked: topic && intact ? topicBlock(dataDir, topic) : 'no-manifest' },
+      bundle, sub: null, sources, ownManifest: null, topicFolder: true,
+    }]
+  }
   // ① 认出论文子目录：自己的清单 / 包根清单的 trashSubdir / 清空清单的 papers[].rel
   const claimed = new Set<string>()
   const papers: Array<{ dir: string; topic: string; name: string; deletedAt: string | null }> = []
@@ -1519,7 +1594,9 @@ export function restoreTrashItem(dataDir: string, id: unknown, renameImpl: Renam
   const topicRecreated = topicSt === null
   // ── 全部前提先校验（走到这里为止还没改动任何东西）──
   let targetDir: string | null = null // 论文条目：恢复后的论文目录
-  if (item.kind === 'paper') {
+  if (entry.topicFolder) {
+    if (topicSt) throw new ManageError('target-exists', 409, '原文件夹路径已被占用，请先移开同名目录')
+  } else if (item.kind === 'paper') {
     const name = validateEntryBoundary(item.name, 'paper')
     targetDir = join(topicAbs, name)
     let occupied = false
@@ -1544,8 +1621,10 @@ export function restoreTrashItem(dataDir: string, id: unknown, renameImpl: Renam
   }
   // ── 动手 ──
   try {
-    if (topicRecreated) mkdirSync(topicAbs, { recursive: true, mode: 0o700 })
-    if (item.kind === 'paper' && targetDir) {
+    if (topicRecreated) mkdirSync(entry.topicFolder ? dirname(topicAbs) : topicAbs, { recursive: true, mode: 0o700 })
+    if (entry.topicFolder) {
+      try { renameImpl(sources[0]!, topicAbs) } catch (err) { throw moveError(err, '本次恢复未生效，文件夹仍在回收站') }
+    } else if (item.kind === 'paper' && targetDir) {
       if (sub) {
         // 旧平铺删除时版本目录叫 .<论文>.translations；恢复统一收进新布局的 .translations。
         const legacyStore = join(sub, `.${item.name}.translations`)
@@ -1566,7 +1645,7 @@ export function restoreTrashItem(dataDir: string, id: unknown, renameImpl: Renam
     }
   } catch (err) {
     // 没搬成 ⇒ 这次重建的专题目录若仍为空就收掉，库回到原样
-    if (topicRecreated) { try { rmdirSync(topicAbs) } catch { /* 非空：保留现场 */ } }
+    if (topicRecreated && !entry.topicFolder) { try { rmdirSync(topicAbs) } catch { /* 非空：保留现场 */ } }
     throw err
   }
   pruneBundle(trashRoot, bundleAbs)

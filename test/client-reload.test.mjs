@@ -35,6 +35,22 @@ test('R2 顶层不再新增全局 lexical 声明（函数声明可安全重复�
     '文件顶层不得出现 const / let / class；更新与重启用会把脚本再次放进同一全局环境')
 })
 
+test('Windows 桌面专注模式避开原生标题栏，浏览器、Mac 和退出后的锚点位置不变', () => {
+  const ctx = { window: { __ModuleLoader__: { load() {} } } }
+  vm.runInNewContext(CLIENT, ctx)
+  const geo = { left: 281, top: 80, width: 1001, height: 742 }
+  const win = { platform: 'Win32', userAgent: 'Windows NT 10.0' }
+  const layout = (nav, protocol, focused = true) => ({ ...ctx.dprReaderBounds(geo, focused, nav, protocol) })
+  const desktop = layout(win, 'dsh-app:')
+  assert.match(desktop.top, /40px.*titlebar-area-height/)
+  assert.equal(desktop.height, 'calc(100% - ' + desktop.top + ')')
+  assert.deepEqual(layout({ userAgent: 'Windows NT 10.0 Electron/39.0' }, 'http:'), desktop)
+  const full = { top: '0px', left: '0px', width: '100%', height: '100%' }
+  assert.deepEqual(layout(win, 'http:'), full)
+  assert.deepEqual(layout({ platform: 'MacIntel', userAgent: 'Macintosh Electron/39.0' }, 'dsh-app:'), full)
+  assert.deepEqual(layout(win, 'dsh-app:', false), { left: '281px', top: '80px', width: '1001px', height: '742px' })
+})
+
 test('R3 专题索引按路径分段计数，保持原排序，不混淆同前缀专题', () => {
   const ctx = { window: { __ModuleLoader__: { load() {} } } }
   vm.runInNewContext(CLIENT, ctx)
