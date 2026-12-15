@@ -1,0 +1,56 @@
+docs/features.md
+  s_0f28a2e0e9f35e::t_406abebe153eb4 30,297-298
+  s_0f28a2e0e9f35e::t_bf0353802a1c1c 28,144
+src/host.ts
+  s_0f28a2e0e9f35e::t_13208ae6dae20a 28,31,45,1003-1004,1006,1097,1195,1216,1228-1234,1237
+test/reading-reliability.test.mjs
+  s_0f28a2e0e9f35e::t_43e96b13db2391 3,8,50-133,216-275,364-378,404-410
+README.md
+  s_0f28a2e0e9f35e::t_42f4b601d52cd4 60
+lib/client.js
+  s_0f28a2e0e9f35e::t_36ad8f6a711215 506-518,860,865-866,871-873,875,1080,1084-1085,1090-1092,1828,2348-2349,2358,3300,3308-3311,3356-3357,3375,3377,3384-3386,3389,3400,3456,3521-3522,4770-4772
+README_EN.md
+  s_0f28a2e0e9f35e::t_0e9a0bcc7f6308 60
+AGENTS.md
+  s_0f28a2e0e9f35e::t_97f100a1988301 83,129
+  s_0f28a2e0e9f35e::t_7ab7d22b0b0aa3 86
+src/library-manage.ts
+  s_0f28a2e0e9f35e::t_61b6d043a1a22f 42,748,750-751,755-756,759-763,848-902,1241-1242,1361-1372,1597-1599,1624-1627,1648
+docs/features_EN.md
+  s_0f28a2e0e9f35e::t_8f4b22c8d02f00 30,297-298
+  s_0f28a2e0e9f35e::t_3690999f55e61a 28,144
+src/library.ts
+  s_0f28a2e0e9f35e::t_ae8c923a981e5d 243,259-260,265-266,353-354
+docs/reader-ux-requirements.md
+  s_0f28a2e0e9f35e::t_a764afeea80599 278-279
+test/client-reload.test.mjs
+  s_0f28a2e0e9f35e::t_52267cf4b4011f 38-53
+.github/workflows/ci.yml
+  s_0f28a2e0e9f35e::t_8d4897997b9b8b 42-51
+reader/index.html
+  s_0f28a2e0e9f35e::t_7842db467fefc0 42-49,51-60,356,364-365,2337,2823,2898,2903,2916-2917
+src/annotation-store.ts
+  s_0f28a2e0e9f35e::t_3a40b2446bea67 3-4,93
+src/embed.ts
+  s_0f28a2e0e9f35e::t_6c9b7adad42206 12,201
+src/study.ts
+  s_0f28a2e0e9f35e::t_eace77bf9ea184 5,50
+test/reader-ux-verification.test.mjs
+  s_0f28a2e0e9f35e::t_9ce7431a46e56b 1843-1844
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8-2612110018.113",
+  "base_commit_sha": "4c9a79779971ef0387802f70d9f30432b6eaba2a",
+  "prompts": {},
+  "sessions": {
+    "s_0f28a2e0e9f35e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a27287-67d6-7090-a5b5-15b0f952a00b",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "ggboysongyuhang <ggboysongyuhang@didiglobal.com>"
+    }
+  }
+}
