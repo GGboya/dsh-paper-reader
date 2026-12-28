@@ -1,0 +1,27 @@
+package.json
+  s_8d5ce847503191::t_55cacbdc3cfdf4 18,85
+README.md
+  s_8d5ce847503191::t_9f2070100a4da4 20
+AGENTS.md
+  s_8d5ce847503191::t_1918b3105db2a6 8
+test/preset.test.mjs
+  s_8d5ce847503191::t_26247765528371 17,19-25
+README_EN.md
+  s_8d5ce847503191::t_80be6b1c52b7c2 20
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.10",
+  "base_commit_sha": "668d2e8488fd41ea9b51f1bdd1bbe4802aa676b6",
+  "prompts": {},
+  "sessions": {
+    "s_8d5ce847503191": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2bd1a-d0cc-79c1-9ac5-05aec70a5077",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "ggboysongyuhang <ggboysongyuhang@didiglobal.com>"
+    }
+  }
+}
