@@ -14,13 +14,21 @@ const ROOT = dirname(fileURLToPath(import.meta.url))
 const REPO = join(ROOT, '..')
 process.env.DSH_HOME = mkdtempSync(join(tmpdir(), 'dpr-preset-home-'))
 const { registerRoutes } = await import(pathToFileURL(join(REPO, 'dist', 'host.js')).href)
+const pkg = JSON.parse(readFileSync(join(REPO, 'package.json'), 'utf8'))
+
+test('dsh 兼容范围：宿主与工具同步支持 0.2、0.3 和 0.4 各自的首个受支持 RC', () => {
+  // #40：仅提高上限不会让 semver 接受另一条版本线的预发布版。
+  assert.equal(pkg.engines.dsh, '>=0.2.0-rc.2 <0.3.0-0 || >=0.3.0-rc.1 <0.4.0-0 || >=0.4.0-rc.1 <0.5.0-0')
+  assert.equal(pkg.peerDependencies['@deepseek-ai/dsh-tools'], pkg.engines.dsh)
+  // 继续用最低支持版本编译，避免误用新宿主独有的接口。
+  assert.equal(pkg.devDependencies['@deepseek-ai/dsh-tools'], '0.2.0-rc.2')
+})
 
 test('preset：bundle 声明可选 agent-preset，并保留伴读门槛与压缩组', () => {
   // Windows 检出是 CRLF：多行正则（下面的 `config:\n...`）必须跑在归一化后的文本上。
   const patch = normalizeEol(readFileSync(join(REPO, 'cordis.patch.yml'), 'utf8'))
   const host = normalizeEol(readFileSync(join(REPO, 'src', 'host.ts'), 'utf8'))
   const tools = normalizeEol(readFileSync(join(REPO, 'src', 'tools.ts'), 'utf8'))
-  const pkg = JSON.parse(readFileSync(join(REPO, 'package.json'), 'utf8'))
 
   assert.match(patch, /id: preset-paper-reader\n\s+name: '@deepseek-ai\/dsh-agent-preset'/)
   assert.match(patch, /config:\n\s+id: paper-reader\n\s+name: 论文伴读/)
@@ -43,11 +51,6 @@ test('preset：bundle 声明可选 agent-preset，并保留伴读门槛与压缩
   // 预设只注册给 dsh 供用户选择；论文入口不得替用户默认套用。
   assert.doesNotMatch(host, /agentPreset/)
 
-  // dsh 0.3.0-rc.1 已做真实安装 + 浏览器冒烟；显式写出 prerelease 区间，
-  // 不能只把上限改成 <0.4.0-0（标准 semver 默认仍不接受 0.3.0-rc.1）。
-  assert.equal(pkg.peerDependencies['@deepseek-ai/dsh-tools'], '>=0.2.0-rc.2 <0.3.0-0 || >=0.3.0-rc.1 <0.4.0-0')
-  assert.equal(pkg.engines.dsh, pkg.peerDependencies['@deepseek-ai/dsh-tools'])
-  assert.equal(pkg.devDependencies['@deepseek-ai/dsh-tools'], '0.2.0-rc.2')
   assert.ok(pkg.files.includes('cordis.patch.yml'))
   assert.ok(!pkg.files.includes('presets'))
   assert.ok(!existsSync(join(REPO, 'presets')), 'legacy presets 目录应已移除')
