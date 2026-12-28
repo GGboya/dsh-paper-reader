@@ -188,6 +188,8 @@ interface SessionControllerLike {
   prompt(
     request: {
       sessionId: string
+      /** dsh 0.4 起必填：'queue' 排队（旧版隐式 followup 语义）；'steer' 插队当前回合。 */
+      mode?: 'queue' | 'steer'
       content: Array<{ type: 'text'; text: string }>
       requestId: string
     },
@@ -2627,6 +2629,7 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
       const { n, sessionId } = await selectPaperSession(ref, body.n, body.fresh ? 'fresh' : 'resume')
       await sc.prompt({
         sessionId,
+        mode: 'queue',
         content: [{ type: 'text', text: prompt }],
         requestId: randomUUID(),
       }, AbortSignal.timeout(30_000))
