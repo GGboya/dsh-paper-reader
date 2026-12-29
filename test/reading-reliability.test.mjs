@@ -442,7 +442,9 @@ test('划词、目录、返回、书签、停靠与 Markdown 导出（Chromium�
     page.on('pageerror', error => errors.push(error.message))
     page.setDefaultTimeout(10000)
     const sections = Array.from({ length: 15 }, (_, i) =>
-      '<section><h1>Chapter ' + (i + 1) + '</h1><p>' + 'We study retrieval in large documents. '.repeat(30) + '</p></section>')
+      '<section id="part-' + (i + 1) + '"><h1>Chapter ' + (i + 1) + '</h1><p>' +
+      'We study retrieval in large documents. '.repeat(30) + '</p>' +
+      (i === 0 ? '<a href="#part-8">See methods</a>' : '') + '</section>')
     await page.setContent('<style>section+section{break-before:page}</style>' + sections.join(''))
     await page.pdf({ path: base + '.pdf', format: 'A4', outline: true, tagged: true })
     writeFileSync(base + '-zh.pdf', readFileSync(base + '.pdf'))
@@ -485,6 +487,11 @@ test('划词、目录、返回、书签、停靠与 Markdown 导出（Chromium�
     await page.waitForSelector('#ask-pop', { state: 'hidden' })
     assert.deepEqual(posts, [], '阅读、划词与展开输入框不会发起任何写入或提问')
     await page.locator('#pdf-pane').evaluate(pane => { pane.scrollTop = 0 })
+    const internal = page.locator('.page[data-page="1"] .textLayer span').filter({hasText:'See methods'}).first()
+    await internal.click()
+    await at(8)
+    await click('desk-back')
+    await at(1)
     await click('desk-nav')
     await page.locator('#desk-rows button').filter({ hasText: 'Chapter 13' }).click()
     await at(13)

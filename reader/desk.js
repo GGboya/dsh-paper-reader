@@ -1,5 +1,5 @@
 // 本篇阅读工具。只在用户打开时读取 PDF 目录，无外部资源、无模型请求。
-function createReadingDesk({ $, state, toast, livePos, goPage, setViewMode, restore, refit, noteWinPlace, noteEntries, isHighlight }) {
+function createReadingDesk({ $, state, originalDoc, toast, livePos, goPage, setViewMode, restore, refit, noteWinPlace, noteEntries, isHighlight }) {
   const panel = $('desk-panel')
   const rows = $('desk-rows')
   const back = [], forward = []
@@ -93,7 +93,7 @@ function createReadingDesk({ $, state, toast, livePos, goPage, setViewMode, rest
     return el
   }
 
-  function pageButton(title, page, depth = 0) {
+  function pageButton(title, page, depth = 0, destination = null) {
     const button = element('button', '', 'desk-row')
     const label = element('span', title)
     button.style.paddingInlineStart = 12 + Math.min(4, depth) * 13 + 'px'
@@ -103,7 +103,7 @@ function createReadingDesk({ $, state, toast, livePos, goPage, setViewMode, rest
     button.onclick = () => {
       remember()
       panel.close()
-      void goPage(page)
+      void goPage(page, false, destination)
     }
     return button
   }
@@ -151,14 +151,80 @@ function createReadingDesk({ $, state, toast, livePos, goPage, setViewMode, rest
   }
 
   // 逐批解析 PDF 命名目标和间接页引用。单个错误的目录项不会阻断其余章节。
-  async function pageNumber(doc, destination) {
+  async function destinationOf(doc, destination) {
     try {
       const dest = typeof destination === 'string' ? await doc.getDestination(destination) : destination
       if (!Array.isArray(dest) || dest[0] == null) return null
       const index = Number.isInteger(dest[0]) ? dest[0] : await doc.getPageIndex(dest[0])
-      return Number.isInteger(index) && index >= 0 && index < doc.numPages ? index + 1 : null
+      if (!Number.isInteger(index) || index < 0 || index >= doc.numPages) return null
+      const type = dest[1]?.name
+      const top = type === 'XYZ' ? dest[3] : ['FitH', 'FitBH'].includes(type) ? dest[2] : null
+      return { page: index + 1, top: Number.isFinite(top) ? top : null }
     } catch { return null }
   }
+  // BabelDOC 的译文和对照页往往保留书签，却没有 Link 注释。按需读取原文页，
+  // 只接受当前文档的内部目的地。用归一化坐标命中，不在文本层上盖可点击元素。
+  const links = new WeakMap()
+  async function readLinks(div, snapshot) {
+    const source = await originalDoc()
+    if (!source || source.numPages !== snapshot.doc.numPages) return []
+    const page = await source.getPage(Number(div.dataset.page))
+    const vp = page.getViewport({ scale: 1 })
+    const cols = div.dataset.variant === 'dual' ? 2 : 1
+    const aspect = parseFloat(div.style.width) / parseFloat(div.style.height)
+    if (Math.abs(aspect / (cols * vp.width / vp.height) - 1) > .025) return []
+    const annotations = await page.getAnnotations({ intent: 'display' })
+    const items = []
+    for (const a of annotations) {
+      if (a.subtype !== 'Link' || !a.dest || a.url || a.unsafeUrl || a.action || a.rect?.length !== 4) continue
+      const [x1,y1] = vp.convertToViewportPoint(a.rect[0], a.rect[1])
+      const [x2,y2] = vp.convertToViewportPoint(a.rect[2], a.rect[3])
+      const left = Math.min(x1,x2)/vp.width, right = Math.max(x1,x2)/vp.width
+      const top = Math.min(y1,y2)/vp.height, bottom = Math.max(y1,y2)/vp.height
+      // 目录标题和右侧页码通常是分开的同一目标，让中间的点线也能点击。
+      const key = JSON.stringify(a.dest)
+      const prev = items.at(-1)
+      if (prev && prev.key === key && Math.abs(prev.top-top) < .002 && Math.abs(prev.bottom-bottom) < .002) {
+        prev.left = Math.min(prev.left, left)
+        prev.right = Math.max(prev.right, right)
+      } else items.push({source, dest:a.dest, key, left, right, top, bottom, cols})
+    }
+    return items
+  }
+  async function linkAt(div, x, y) {
+    if (!div?.isConnected || !state().doc || state().opening) return
+    const r = div.getBoundingClientRect()
+    if (!r.width || !r.height) return
+    const fx = (x-r.left)/r.width, fy = (y-r.top)/r.height
+    if (fx < 0 || fx >= 1 || fy < 0 || fy > 1) return
+    if (!links.has(div)) links.set(div, readLinks(div, state()).catch(() => { links.delete(div); return [] }))
+    const items = await links.get(div)
+    return items.find(a => fy >= a.top-.002 && fy <= a.bottom+.002 &&
+      (fx*a.cols)%1 >= a.left && (fx*a.cols)%1 <= a.right)
+  }
+  let pointerSeq = 0
+  for (const id of ['pdf-pages','pdf-pages-zh']) {
+    $(id).addEventListener('pointermove', async e => {
+      const seq = ++pointerSeq
+      const div = e.target.closest('.page')
+      if (!div || e.buttons || e.pointerType !== 'mouse') return
+      const hit = await linkAt(div, e.clientX, e.clientY)
+      if (seq === pointerSeq && div.isConnected) div.classList.toggle('has-pdf-link', !!hit)
+    }, { passive:true })
+  }
+  let jumpSeq = 0
+  document.addEventListener('pointerdown', () => { jumpSeq++ }, true)
+  async function followLink(div, x, y) {
+    const seq = jumpSeq, { doc, paper } = state()
+    const hit = await linkAt(div, x, y)
+    if (!hit) return
+    const target = await destinationOf(hit.source, hit.dest)
+    if (!target || seq !== jumpSeq || !div.isConnected || doc !== state().doc || paper !== state().paper) return
+    if (window.getSelection()?.toString().trim()) return
+    remember()
+    await goPage(target.page, false, target.top, div.closest('#pdf-pages-zh') !== null)
+  }
+
   function pageGrid(doc) {
     const grid = element('div', '', 'desk-grid')
     let n = 1
@@ -184,7 +250,16 @@ function createReadingDesk({ $, state, toast, livePos, goPage, setViewMode, rest
     renderMarks()
     rows.textContent = '正在读取章节…'
     let outline
-    try { outline = await doc.getOutline() } catch { outline = null }
+    let source = doc
+    try {
+      const orig = await originalDoc()
+      if (orig?.numPages === doc.numPages) source = orig
+      outline = await source.getOutline()
+    } catch { outline = null }
+    if (!outline?.length && source !== doc) {
+      source = doc
+      try { outline = await doc.getOutline() } catch { outline = null }
+    }
     const stale = () => generation !== token || !panel.open || doc !== state().doc
     if (stale()) return
     rows.replaceChildren()
@@ -199,11 +274,11 @@ function createReadingDesk({ $, state, toast, livePos, goPage, setViewMode, rest
     let valid = 0
     for (let i = 0; i < entries.length; i += 20) {
       const batch = entries.slice(i, i + 20)
-      const numbers = await Promise.all(batch.map(({ item }) => pageNumber(doc, item.dest)))
+      const targets = await Promise.all(batch.map(({ item }) => destinationOf(source, item.dest)))
       if (stale()) return
       batch.forEach(({ item, depth }, j) => {
-        if (numbers[j]) valid++
-        rows.append(pageButton(item.title?.trim() || '未命名章节', numbers[j], depth))
+        if (targets[j]) valid++
+        rows.append(pageButton(item.title?.trim() || '未命名章节', targets[j]?.page, depth, targets[j]?.top))
       })
     }
     if (!valid) {
@@ -274,5 +349,5 @@ function createReadingDesk({ $, state, toast, livePos, goPage, setViewMode, rest
       if (!btn.hidden) { e.preventDefault(); btn.click() }
     }
   })
-  return { reset, remember, dock }
+  return { reset, remember, dock, followLink }
 }

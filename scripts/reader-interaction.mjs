@@ -22,7 +22,9 @@ const service = createServer(async(req,res) => {
     res.setHeader('content-type',type)
     res.end(type==='application/json'?JSON.stringify(data):data)
   }
-  if (key==='preview-worker.js') return send(readFileSync(join(reader,key)),'text/javascript')
+  if (key==='desk.css') return send(readFileSync(join(reader,key)),'text/css')
+  if (key==='api/translate-selection') return send({translation:'响应迅速的',formulaTotal:0})
+  if (['desk.js','evidence.js','preview-worker.js'].includes(key)) return send(readFileSync(join(reader,key)),'text/javascript')
   if (!key) return send(readFileSync(join(reader,'index.html'),'utf8').replaceAll('__DPR_VERSION__','test'),'text/html;charset=utf-8')
   if (/^vendor\/[\w.-]+$/.test(key)) return send(readFileSync(join(reader,key)),key.endsWith('.css')?'text/css':'text/javascript')
   if (key==='api/library') return send({topics:['T'],papers:[{topic:'T',name:'P'}],tree:[{name:'T',path:'T',papers:['P'],children:[]}]})
@@ -76,7 +78,76 @@ try {
   await p.goto(url)
   await p.waitForSelector('#pdf-pages .textLayer span')
   await wait(400)
-  if (process.env.SCROLL) {
+  if (process.env.AN6569) {
+    // AN6569 v1 loses internal PDF links on both translated variants.
+    const goto = async (n,mode) => {
+      await p.fill('#page-input',String(n))
+      await p.keyboard.press('Enter')
+      await p.waitForSelector(pageSel(mode,n)+' .textLayer span')
+      await wait(350)
+    }
+    const toolbar = async n => {
+      await p.locator('#desk-nav').click()
+      await p.locator('#desk-rows .desk-row').filter({has:p.locator('span:last-child',{hasText:new RegExp('^'+n+'$')})}).first().click()
+      await p.waitForFunction(n=>document.querySelector('#page-input').value===String(n),n)
+      assert.ok(!await p.locator('#ask-pop').isVisible())
+    }
+    await click('dual-toggle')
+    await p.waitForSelector(pageSel('dual')+' .textLayer span')
+    await goto(10,'dual')
+    const responsive = p.locator(pageSel('dual',10)+' .textLayer span').filter({hasText:'responsive'}).first()
+    await responsive.evaluate(el=>el.scrollIntoView({block:'center'}))
+    await wait(300)
+    const xy = await responsive.evaluate(el=>{
+      const t=el.firstChild, i=t.textContent.indexOf('responsive')
+      const r=document.createRange();r.setStart(t,i);r.setEnd(t,i+10)
+      const b=r.getBoundingClientRect()
+      return [b.left+b.width/2,b.top+b.height/2]
+    })
+    await p.mouse.dblclick(...xy)
+    await p.waitForSelector('#ask-translate:visible')
+    await shot('dual-selection')
+    if(process.env.RECORD)await wait(1000)
+    const req=p.waitForRequest(r=>r.url().endsWith('/api/translate-selection'))
+    await p.locator('#ask-translate').click()
+    assert.deepEqual((await req).postDataJSON().chunks,[{kind:'text',page:10,text:'responsive'}])
+    await p.waitForSelector('#tr-body:has-text("响应迅速的")')
+    if(process.env.RECORD)await wait(1000)
+    await p.keyboard.press('Escape')
+    await toolbar(19)
+    await p.waitForSelector(pageSel('dual',19)+' .textLayer span')
+    await wait(300)
+    await shot('dual-contents')
+    for(const [mode,side,opt] of [['dual',0],['dual',1],['dual',0,'zoom'],['dual',1,'paged'],['zh',0],['orig',0],['split',0]]){
+      if (opt==='zoom') { await click('zoom-in');await wait(500) }
+      if (opt==='paged') { await click('mode-toggle');await p.waitForSelector('#pdf-pages.paged .textLayer span') }
+      if (mode!=='dual') {
+        await p.locator('#view-menu-btn').click()
+        await p.locator('#view-menu [data-act="'+mode+'"]').click()
+      }
+      const toc = p.locator(pageSel(mode,19))
+      await toc.locator('.textLayer span').first().waitFor()
+      await toc.evaluate(el=>el.scrollIntoView({block:'start'}))
+      await wait(400)
+      const b=await toc.boundingBox()
+      const pos=[b.x+b.width*(side+0.15)/(mode==='dual'?2:1),b.y+b.height*137/842]
+      await p.mouse.move(...pos)
+      await p.waitForSelector(pageSel(mode,19)+'.has-pdf-link')
+      await p.mouse.click(...pos)
+      await p.waitForFunction(()=>document.querySelector('#page-input').value==='2')
+      await p.waitForSelector(pageSel(mode,2)+' .textLayer span')
+      await wait(300)
+      console.log('TOC',mode,side,opt||'scroll','19 -> 2')
+      await p.locator('#desk-back').click()
+      await p.waitForFunction(()=>document.querySelector('#page-input').value==='19')
+      if (opt==='paged') {
+        await click('mode-toggle')
+        await p.waitForSelector('#pdf-pages:not(.paged) .page[data-page="19"] .textLayer span')
+        await click('zoom-fit');await wait(500)
+      }
+    }
+    assert.deepEqual(errors,[])
+  } else if (process.env.SCROLL) {
     for(const mode of ['orig','zh','dual','split','independent']){
       if(mode==='independent')await click('sync-toggle')
       else if(mode!=='orig')await click(mode+'-toggle')
@@ -245,6 +316,7 @@ try {
   assert.deepEqual(errors,[])
 } catch(e) {
   await shot('failure')
+  if (process.env.AN6569) console.log(await p.locator('#tr-pop').innerText(),await p.locator('#page-input').inputValue())
   console.log(await p.evaluate(()=>[document.querySelector('#shot-status')?.textContent,document.querySelector('#zoom-label')?.textContent,document.querySelector('#view-menu-btn')?.textContent]))
   throw e
 } finally { await ctx.close();await browser.close();service.close() }
