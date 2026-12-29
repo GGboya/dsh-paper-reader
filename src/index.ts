@@ -27,6 +27,14 @@ export function apply(ctx: Context, config: PluginConfig = {}) {
   // connection/sessionController/workspaceController/workspaceRegistry 同属 web profile（cordis 要求访问前先声明 inject）。
   // agentDefaultModel + llm 用于「全文翻译默认跟随 Harness」：只读当前选择并调用，不写宿主配置。
   ctx.inject(['webServer', 'connection', 'sessionController', 'workspaceController', 'workspaceRegistry', 'agentDefaultModel', 'llm'], (rctx) => {
-    registerRoutes(rctx, config)
+    // Optional on older hosts. Keep text-only routes alive when absent.
+    let images: import('./ask-images.ts').ImageService | undefined
+    rctx.inject(['attachments'], scope => {
+      scope.effect(() => {
+        images = (scope as unknown as { attachments: typeof images }).attachments
+        return () => { images = undefined }
+      })
+    })
+    registerRoutes(rctx, config, () => images)
   })
 }

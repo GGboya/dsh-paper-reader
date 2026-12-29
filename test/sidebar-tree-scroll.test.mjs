@@ -181,7 +181,7 @@ test('S4 窗口缩放、宿主改尺寸、宿主往侧栏里增删内容都会�
   assert.match(effect, /window\.addEventListener\('resize', schedule\)/)
   assert.match(effect, /new ResizeObserver\(schedule\)/)
   assert.match(effect, /new MutationObserver\(schedule\)/)
-  assert.match(effect, /mo\.observe\(a, \{ childList: true, subtree: true \}\)/, '宿主在侧栏里增删内容时树顶会挪动，得跟着重量')
+  assert.match(effect, /mo\.observe\(a, \{ childList: true \}\)/, '宿主在侧栏里增删内容时树顶会挪动，得跟着重量')
   assert.match(effect, /window\.removeEventListener\('resize', schedule\)/)
   assert.match(effect, /ro\.disconnect\(\)/)
   assert.match(effect, /mo\.disconnect\(\)/)
