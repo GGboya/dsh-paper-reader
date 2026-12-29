@@ -1,0 +1,16 @@
+diff --git a/babeldoc/assets/embedding_assets_metadata.py b/babeldoc/assets/embedding_assets_metadata.py
+index ad7ad1b8e6fa1fca41e0209666417e72f6111958..17449619dcb33786f5bdc4111e1d99f0e4553974 100644
+--- a/babeldoc/assets/embedding_assets_metadata.py
++++ b/babeldoc/assets/embedding_assets_metadata.py
+@@ -1288,7 +1288,10 @@ FONT_NAMES = {v["font_name"] for v in EMBEDDING_FONT_METADATA.values()}
+ CN_FONT_FAMILY = {
+     # 手写体
+     "script": [
+-        "LXGWWenKaiGB-Regular.1.520.ttf",
++        "NotoSans-Italic.ttf",
++        "NotoSans-BoldItalic.ttf",
++        "SourceHanSansCN-Regular.ttf",
++        "SourceHanSansCN-Bold.ttf",
+     ],
+     # 正文字体
+     "normal": [

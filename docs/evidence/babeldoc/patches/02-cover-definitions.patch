@@ -1,0 +1,1094 @@
+diff --git a/docs/toc-enhancement/cover-definition-review.md b/docs/toc-enhancement/cover-definition-review.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..65a46ce4c8f970fa3908faddf707ae490e493d48
+--- /dev/null
++++ b/docs/toc-enhancement/cover-definition-review.md
+@@ -0,0 +1,178 @@
++# Cover and Definition Layout Recovery: Offline Review Gate
++
++## Status
++
++- Experiment branch: `exp/cover-definition-layout`
++- Base commit: `e32b15403538f31d3d3f9144b73de7e42bb1ad3f`
++- Status: offline validation complete, awaiting human review
++- Upstream impact: local experiment only. No push, no pull request, and no merge
++- External services: no LLM API, no PP-OCR, and no cloud service was called. All translation checks used local dictionary fixtures
++
++The experiment keeps ordinary page processing on the existing native pipeline. It adds source-geometry recovery for two structures that previously arrived at translation and typesetting as flattened text: cover header/title blocks and glossary or register definition lists.
++
++## Implementation Summary
++
++The change is limited to the Rust pipeline:
++
++- `rust/ir/schema.dsl.rs` and generated `rust/ir/src/generated.rs`
++  - Add `ParagraphLayoutRole::{FixedLabel, CoverHeading, SectionHeading, Definition}`.
++  - Add `IneligibleReason::FixedLabel`.
++- `rust/pipeline_stages/src/stages/paragraph_finder/structured.rs`
++  - Detect right-aligned ST-style cover geometry on page 1 from horizontal rules, a left graphic, document code, header line, and title lines.
++  - Detect definition lists with at least three aligned `label: definition` rows. Labels must be short identifier-like text with a real gutter. Continuation lines stay attached to the preceding definition.
++  - Split numeric section prefixes from headings only when the heading text shares the definition label column.
++  - Repair word fragments produced by layout splitting on recognized covers.
++- `rust/pipeline_stages/src/stages/paragraph_finder.rs`
++  - Run structured recovery after ambiguous TOC protection and persist the recovered role in paragraph origin.
++- `rust/pipeline_stages/src/translation/paragraph_helpers.rs` and `rust/py_bridge/src/translation/ordinary.rs`
++  - Preserve `FixedLabel` paragraphs without translation in both ordinary and LLM-only paths.
++- `rust/pipeline_stages/src/translation/llm_only.rs`
++  - Keep `SectionHeading` in the title-fact classification.
++- `rust/pipeline_stages/src/stages/typesetting.rs`
++  - Add an anchored renderer for `CoverHeading`, `SectionHeading`, and `Definition`.
++  - Keep the original baseline and bounding box. Cover headings align to the right. Definition rows and section headings align to the left.
++  - Retry scales from `1.0` down to `0.7`, reject identifier splits, avoid one-character or two-character orphan lines above `0.85`, and never expand outside the source slot.
++  - If no scale fits, restore the complete source block. The renderer does not emit partial translations.
++
++## Validation Setup
++
++### Corpus and Page Selection
++
++Source corpus: 56 STM32 application notes, 2,533 PDF pages in total.
++
++The offline gate ran 649 selected pages across all 56 documents:
++
++| Group | Pages |
++| --- | ---: |
++| All document covers | 56 |
++| Pages tagged with a `+terms` glossary candidate | 199 |
++| Other regression pages (`toc`, `fig`, `tab`, `illustrations`, `body`, `prose`, `tables`) | 394 |
++| Total gate pages | 649 |
++
++All 56 covers were included. The remaining 593 pages combine term-bearing candidates, TOC pages, table and figure pages, dense body pages, and prior regression selections. This is a targeted 649-page gate sample, not a claim that every one of the 2,533 source pages was individually translated and diffed.
++
++### Reproducibility Controls
++
++- Both baseline and candidate runs used the same frozen layout-detector output (`boxes/<doc>.json`) and the same deterministic offline dictionary.
++- Candidate extension SHA-256:
++  `D04398B07646BD055BE08F3725CFAD172F6B3B795F2AC1C321EC027C208A35B9`
++- Baseline extension SHA-256:
++  `69A8B6D19F915F3A5E86BA297184886A63C3E070ED692896AE54052736447AB8`
++- An independent rebuild from `e32b154` had SHA-256
++  `B7C88B8BD60D94066AC7A65DDDF765E33D7629F7FEEE35BF04355ED786E11181`
++  and matched the original baseline on 32 pages from 3 manuals at 144 DPI.
++- Pixel measurements below were taken at `144` DPI.
++
++## Offline Gate Results
++
++### Whole Selection Metrics
++
++Final metrics from `output/pdf/gate.csv`:
++
++| Metric | Result |
++| --- | ---: |
++| Gate rows | 649 |
++| Layout-region changes vs baseline | 0 |
++| Formula-serialization changes vs baseline | 0 |
++| Replacement-character delta | 0 |
++| Anchored render fallbacks | 0 |
++| Fixed-label exact-clip pixel mismatches | 0 |
++| Fixed-label and anchor box overlaps | 0 |
++| Anchor alignment errors | 0 |
++| Document-code text missing on covers | 0 |
++| Text extracted inside logo clip | 0 |
++| Pages with any pixel change | 57 |
++
++The 57 pixel-changing pages are 55 covers plus `AN4899` page 7 and page 8. `AN5306` page 1 was structurally reorganized from 8 paragraphs to 6 while remaining visually identical to the baseline. Every other non-cover page in the 649-page selection remained pixel-identical to the baseline at 144 DPI.
++
++### Recovered Structures
++
++| Role | Count | Outcome |
++| --- | ---: | --- |
++| `CoverHeading` | 111 paragraphs across 56 covers | 99 fitted, 12 passthrough because the offline dictionary left the source title unchanged, 0 fallback |
++| `Definition` | 33 (`AN4899` p.7: 26, p.8: 7) | 33 fitted, 0 fallback |
++| `SectionHeading` | 3 on `AN4899` p.7 | 3 fitted, 0 fallback |
++| `FixedLabel` | 92 across 58 pages | 92 passthrough-preserved, 0 pixel mismatch |
++
++`FixedLabel` consists of 56 cover document codes plus 36 labels or section numbers on `AN4899` pages 7 and 8.
++
++### Cover Logo and Header Protection
++
++The baseline damaged the top-left logo clip on 7 covers:
++
++| Document | Baseline vs source pixels | Maximum channel delta |
++| --- | ---: | ---: |
++| `AN2606` | 1,997 | 255 |
++| `AN4286` | 2,504 | 255 |
++| `AN4566` | 1,843 | 255 |
++| `AN4635` | 3,785 | 255 |
++| `AN4750` | 114 | 255 |
++| `AN4776` | 3,436 | 255 |
++| `AN4899` | 2,989 | 255 |
++
++The experiment restored the source logo region on all 7 covers. Six were pixel-exact. `AN4750` differed by 15 pixels with maximum channel delta 3. Across all 56 covers, the experiment had zero significant logo damage, and 8 covers had only 1 to 15 antialiased pixels of difference with maximum channel delta at most 7.
++
++No translated text was extracted from any cover logo clip, and no cover document code was missing.
++
++### Complete Chinese Title Fixture
++
++A separate local fixture supplied complete Chinese titles for all 56 covers. This is not an LLM translation run. It exercises the right-aligned cover renderer with longer real titles than the partial dictionary produces.
++
++Results:
++
++- 111 of 111 `CoverHeading` paragraphs fitted, with 0 passthrough and 0 fallback.
++- 56 of 56 `FixedLabel` document codes had 0 pixel difference in the exact label clip.
++- All expected Chinese title characters were present on every cover.
++- No bounding-box overlap, out-of-page placement, or alignment error was found.
++- A 56-cover contact sheet and individual full-page renders were inspected visually.
++
++### LLM-Only and Oversize-Text Checks
++
++- The LLM-only fixture path on `AN4899` pages 1, 7, and 8 produced the same recovered layout: 26 definitions and 7 definitions fitted, section headings fitted, and all fixed labels preserved.
++- An oversize-translation fixture forced one `CoverHeading` on page 1 and one `Definition` on page 7 to `ExhaustedNoFit`. Both restored the complete source block. The other 31 definition rows still fitted normally. No partial translated block was emitted.
++
++## Verification Commands
++
++All commands ran in the experiment worktree:
++
++- `cargo test --locked --offline -p babeldoc-pipeline-stages`
++  - 25 passed, 0 failed.
++- `cargo test --locked --offline --workspace`
++  - 25 passed, 0 failed across the workspace.
++- `cargo +stable clippy --locked --offline --workspace --all-targets`
++  - Completed with the same 110 existing warning lines as the baseline. No new warnings were introduced.
++- `uv run ruff check .`
++  - Passed.
++- `uv run python -m compileall babeldoc`
++  - Passed.
++- `git diff --check`
++  - Passed.
++- `rustfmt --edition 2024 --check rust/pipeline_stages/src/stages/paragraph_finder/structured.rs`
++  - Passed. The full repository is not currently rustfmt-clean at the baseline commit.
++
++## Review Artifacts
++
++Local comparison PDFs are in `output/pdf/cover-definition-layout/`:
++
++- `focus.pdf`: 6 pages. `AN4899` cover, glossary, and register comparison plus three full improved pages.
++- `covers.pdf`: 56 pages. All 56 covers with full Chinese title fixtures in three columns: source, baseline `e32b154`, and candidate.
++- `all.pdf`: 649 pages. Full offline gate selection in three columns.
++
++Intermediate captures, the frozen detector boxes, offline scripts, and validation logs remain under the ignored `.tmp/` directory and are not part of the commit.
++
++## Known Limitations
++
++- The cover recognizer is intentionally shaped around the STM32 application-note cover layout. It requires a top rule, a left graphic, a right-aligned document code, header line, and title lines. Non-matching covers remain on the existing pipeline.
++- Definition-list detection requires at least three aligned colon rows with identifier-like labels and a real gutter. Prose, numeric tables, formula rows, and unaligned columns are rejected by design. Other glossary layouts may remain unrecognized.
++- The offline dictionary leaves unmatched English text in place. It validates structure and placement, not translation semantics.
++- The 649-page gate is a targeted sample over the full 56-document corpus. It does not claim page-by-page translation verification of the remaining unselected pages.
++- `cargo fmt --all -- --check` is not clean at the base commit across unrelated files.
++
++## Human Review Gate
++
++Open questions for the human reviewer:
++
++1. Should the ST-style cover heuristic remain narrowly geometric, or should it be generalized to another documented cover family?
++2. Should the definition-list threshold remain at three aligned colon rows?
++3. Should this remain an opt-in experiment behind a configuration switch before any upstream proposal?
++4. After review, decide whether to refine, revert, or prepare a separate upstream pull request. No upstream action has been taken in this phase.
+diff --git a/rust/ir/schema.dsl.rs b/rust/ir/schema.dsl.rs
+index 29161da54523b6573f73d4902f77fb6933d50875..ccdd913fad6ad0667bce7f788bd07e1d23460b5f 100644
+--- a/rust/ir/schema.dsl.rs
++++ b/rust/ir/schema.dsl.rs
+@@ -830,6 +830,10 @@ enum ParagraphContent {
+ }
+
+ enum ParagraphLayoutRole {
++    FixedLabel,
++    CoverHeading { baseline: f64 },
++    SectionHeading { baseline: f64 },
++    Definition { baseline: f64 },
+     Title,
+     LlmBody,
+     OtherText { label: String },
+@@ -856,6 +860,7 @@ enum TranslationPath {
+ /// Includes source preservation for inseparable table-of-contents rows.
+ enum IneligibleReason {
+     UnresolvedToc,
++    FixedLabel,
+     EmptyComposition,
+     SingleFormulaOrUnicode,
+     PureNumeric,
+diff --git a/rust/ir/src/generated.rs b/rust/ir/src/generated.rs
+index 1e6808efca862272599e2bbdc2551847330bae1f..03526005cf1814a378b67e6a482cbe23f8e1d215 100644
+--- a/rust/ir/src/generated.rs
++++ b/rust/ir/src/generated.rs
+@@ -220,6 +220,10 @@ pub enum FormulaProtectionReason {
+ }
+ #[derive(Debug, Clone, PartialEq, serde::Serialize)]
+ pub enum ParagraphLayoutRole {
++    FixedLabel,
++    CoverHeading { baseline: f64 },
++    SectionHeading { baseline: f64 },
++    Definition { baseline: f64 },
+     Title,
+     LlmBody,
+     OtherText { label: String },
+@@ -242,6 +246,7 @@ pub enum TranslationPath {
+ #[derive(Debug, Clone, PartialEq, serde::Serialize)]
+ pub enum IneligibleReason {
+     UnresolvedToc,
++    FixedLabel,
+     EmptyComposition,
+     SingleFormulaOrUnicode,
+     PureNumeric,
+diff --git a/rust/pipeline_stages/src/stages/paragraph_finder.rs b/rust/pipeline_stages/src/stages/paragraph_finder.rs
+index 183312f0bf3be86e98b62dac3054f0b1affe3e4c..e12048965635c12bd2c1dad3cd85382c529792b9 100644
+--- a/rust/pipeline_stages/src/stages/paragraph_finder.rs
++++ b/rust/pipeline_stages/src/stages/paragraph_finder.rs
+@@ -1,6 +1,7 @@
+ //! Serial paragraph construction over `babeldoc-ir`.
+ use super::paragraph_finder_inputs::{DebugIdSource, ParagraphFinderInputs};
+ mod recovery;
++mod structured;
+ use super::tree_metrics::*;
+ use crate::shared::layout_helper::{
+     self as lh, CharacterLike, HEIGHT_NOT_USFUL_CHAR_IN_CHAR, Layout, LayoutIndex, SPACE_REGEX,
+@@ -316,6 +317,7 @@ fn merge_toc_fragments(paras: &mut Vec<WorkingParagraph>) -> Result<(), StageErr
+         }
+         add_spaces_between_lines(&mut lines);
+         let mut merged = WorkingParagraph {
++            structured_role: None,
+             debug_id,
+             layout_id,
+             raw_layout_label,
+@@ -338,6 +340,7 @@ fn merge_toc_fragments(paras: &mut Vec<WorkingParagraph>) -> Result<(), StageErr
+ /// Stage-local working paragraph before freezing into `ParagraphFinderParagraph`.
+ #[derive(Clone)]
+ struct WorkingParagraph {
++    structured_role: Option<ParagraphLayoutRole>,
+     debug_id: String,
+     layout_id: LayoutId,
+     raw_layout_label: String,
+@@ -825,6 +828,7 @@ fn process_page(
+             let debug_id = id(inputs.debug_ids)?;
+             let scope = char_scope(&ch).cloned().unwrap_or(RenderScope::PageMainStream);
+             paras.push(WorkingParagraph {
++                structured_role: None,
+                 debug_id,
+                 layout_id: layout.id,
+                 raw_layout_label: layout.name.clone(),
+@@ -908,6 +912,7 @@ fn process_page(
+                 let tail = paras[i].lines.split_off(j);
+                 let debug_id = id(inputs.debug_ids)?;
+                 let mut new_para = WorkingParagraph {
++                    structured_role: None,
+                     debug_id,
+                     layout_id: paras[i].layout_id,
+                     raw_layout_label: paras[i].raw_layout_label.clone(),
+@@ -977,6 +982,7 @@ fn process_page(
+
+     merge_toc_fragments(&mut paras)?;
+     recovery::protect_ambiguous(&mut paras);
++    structured::recover(&mut paras, &lp_page, inputs.debug_ids)?;
+
+     for p in &mut paras {
+         p.update(true)?;
+@@ -1024,7 +1030,9 @@ fn process_page(
+             let origin = ParagraphOrigin::DocumentText {
+                 debug_id: DebugId(p.debug_id),
+                 layout_id: p.layout_id,
+-                layout_role: layout_role_from_label(&p.raw_layout_label),
++                layout_role: p
++                    .structured_role
++                    .unwrap_or_else(|| layout_role_from_label(&p.raw_layout_label)),
+                 raw_layout_label: p.raw_layout_label,
+             };
+             let content = p
+@@ -1193,6 +1201,7 @@ mod toc_fragment_tests {
+             },
+         );
+         let mut paragraph = WorkingParagraph {
++            structured_role: None,
+             debug_id: id.to_owned(),
+             layout_id: LayoutId(1),
+             raw_layout_label: "plain text".to_owned(),
+diff --git a/rust/pipeline_stages/src/stages/paragraph_finder/structured.rs b/rust/pipeline_stages/src/stages/paragraph_finder/structured.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..ad039d1eb23ba0cb3e3fae5e954606aaa2e0c17b
+--- /dev/null
++++ b/rust/pipeline_stages/src/stages/paragraph_finder/structured.rs
+@@ -0,0 +1,538 @@
++//! Recognize source-anchored text before styles flatten the original lines.
++use super::*;
++use babeldoc_ir::{ParagraphLayoutRole as Role, SourceRenderMode};
++
++fn visible(p: &WorkingParagraph) -> bool {
++    !p.vertical
++        && p.scope == RenderScope::PageMainStream
++        && p.direct_chars.is_empty()
++        && !p.lines.is_empty()
++        && p.lines.iter().flat_map(|l| l.characters()).all(|c| {
++            !*c.vertical()
++                && c.formula_layout_id().is_none()
++                && matches!(
++                    c.payload(),
++                    ParagraphFinderCharacterPayload::SyntheticSpace { .. }
++                        | ParagraphFinderCharacterPayload::SourceGlyph {
++                            render_mode: SourceRenderMode::Fill
++                                | SourceRenderMode::Stroke
++                                | SourceRenderMode::FillThenStroke,
++                            decode: UnicodeDecodeStatus::Decoded { .. },
++                            ..
++                        }
++                )
++        })
++}
++
++fn part(
++    p: &WorkingParagraph,
++    lines: Vec<ParagraphFinderLine>,
++    role: Role,
++    debug_id: String,
++) -> WorkingParagraph {
++    WorkingParagraph {
++        structured_role: Some(role),
++        debug_id,
++        layout_id: p.layout_id,
++        raw_layout_label: p.raw_layout_label.clone(),
++        direct_chars: vec![],
++        lines,
++        bounding_box: None,
++        scope: p.scope.clone(),
++        unicode: None,
++        vertical: false,
++        first_line_indent: false,
++        render_order: None,
++    }
++}
++
++fn line(cs: &[ParagraphFinderCharacter]) -> Result<ParagraphFinderLine, StageError> {
++    let bounds = cs.iter().map(char_visual).collect::<Result<Vec<_>, _>>()?;
++    Ok(ParagraphFinderLine::new(union_boxes(&bounds)?, cs.to_vec()))
++}
++
++fn is_space(c: &ParagraphFinderCharacter) -> bool {
++    c.char_unicode_cow().is_some_and(|s| space(&s))
++}
++
++// Require a short identifier, a colon, and a real gutter. A colon in running
++// prose, a URL, or the tabs in a numeric table are insufficient evidence.
++fn fields(cs: &[ParagraphFinderCharacter]) -> Option<(usize, usize)> {
++    let colon = cs
++        .iter()
++        .take(33)
++        .position(|c| matches!(c.char_unicode_cow().as_deref(), Some(":" | "：")))?;
++    let name = text_chars(&cs[..colon]);
++    if !name.starts_with(|c: char| c.is_ascii_alphabetic())
++        || !name.chars().any(|c| c.is_ascii_uppercase())
++        || !name
++            .chars()
++            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '/'))
++    {
++        return None;
++    }
++    let start = colon + 1 + cs[colon + 1..].iter().position(|c| !is_space(c))?;
++    let a = cs[colon].bounding_box();
++    let b = cs[start].bounding_box();
++    let em = b.y2 - b.y;
++    (em > 0.
++        && b.x - a.x2 >= 0.8 * em
++        && (a.y - b.y).abs() < 0.3 * em
++        && cs[start..].iter().any(|c| {
++            c.char_unicode_cow()
++                .is_some_and(|v| v.chars().any(char::is_alphabetic))
++        }))
++    .then_some((colon + 1, start))
++}
++
++// Each tuple indexes a label and its definition. An indented continuation
++// belongs to the preceding definition, never to a new label.
++fn rows(p: &WorkingParagraph) -> Option<Vec<(usize, usize, usize)>> {
++    if p.lines.len() < 3
++        || !matches!(
++            p.raw_layout_label.as_str(),
++            "plain text" | "text" | "paragraph_hybrid"
++        )
++        || !visible(p)
++    {
++        return None;
++    }
++    let mut rows = vec![];
++    let mut anchors = None;
++    for (i, l) in p.lines.iter().enumerate() {
++        let cs = l.characters();
++        let first = cs.first()?.bounding_box();
++        if let Some((end, start)) = fields(cs) {
++            let x = cs[start].bounding_box().x;
++            let (left, right) = *anchors.get_or_insert((first.x, x));
++            if (first.x - left).abs() > 2. || (x - right).abs() > 2. {
++                return None;
++            }
++            rows.push((i, end, start));
++        } else if (first.x - anchors?.1).abs() > 2. {
++            return None;
++        }
++    }
++    (rows.len() >= 3).then_some(rows)
++}
++
++fn definitions(
++    paras: &mut Vec<WorkingParagraph>,
++    ids: &mut dyn DebugIdSource,
++) -> Result<(), StageError> {
++    let mut out = Vec::with_capacity(paras.len());
++    for p in paras.drain(..) {
++        let Some(entries) = rows(&p) else {
++            out.push(p);
++            continue;
++        };
++        for (j, &(i, end, start)) in entries.iter().enumerate() {
++            let cs = p.lines[i].characters();
++            let label = if j == 0 { p.debug_id.clone() } else { id(ids)? };
++            out.push(part(&p, vec![line(&cs[..end])?], Role::FixedLabel, label));
++            let mut description = vec![line(&cs[start..])?];
++            let next = entries.get(j + 1).map_or(p.lines.len(), |e| e.0);
++            description.extend_from_slice(&p.lines[i + 1..next]);
++            out.push(part(
++                &p,
++                description,
++                Role::Definition {
++                    baseline: cs[start].bounding_box().y,
++                },
++                id(ids)?,
++            ));
++        }
++    }
++    *paras = out;
++    Ok(())
++}
++
++fn contiguous(a: &ParagraphFinderCharacter, b: &ParagraphFinderCharacter) -> bool {
++    a.style() == b.style()
++        && (a.bounding_box().x2 - b.bounding_box().x).abs() < 0.25
++        && (a.bounding_box().y - b.bounding_box().y).abs() < 0.1
++}
++
++// Look for a stacked identifier and document kind beside a graphic, then
++// a right-aligned title below the horizontal rule. Boxes can span the rule
++// or the detector may already have separated every physical line.
++fn cover(
++    paras: &mut Vec<WorkingParagraph>,
++    page: &LayoutParserIrPage,
++    ids: &mut dyn DebugIdSource,
++) -> Result<bool, StageError> {
++    if page.page_number().0 != 0 {
++        return Ok(false);
++    }
++    let crop = page.cropbox();
++    let width = crop.x2 - crop.x;
++    let height = crop.y2 - crop.y;
++    let top = crop.y2;
++    let mut rules = page
++        .curves()
++        .iter()
++        .filter(|c| *c.scope() == RenderScope::PageMainStream)
++        .map(|c| c.bounding_box())
++        .filter(|b| b.y > top - height * 0.2 && b.x2 - b.x > 0.6 * width && b.y2 - b.y <= 1.5)
++        .collect::<Vec<_>>();
++    rules.sort_by(|a, b| b.y.total_cmp(&a.y));
++    for rule in rules {
++        let mid = rule.y;
++        if !page.curves().iter().any(|c| {
++            let b = c.bounding_box();
++            b.y > mid
++                && b.x2 < rule.x + width * 0.48
++                && b.x2 - b.x > width * 0.05
++                && b.y2 - b.y > height * 0.012
++        }) {
++            continue;
++        }
++        let mut lines: Vec<(usize, ParagraphFinderLine)> = vec![];
++        let mut indices = vec![];
++        for (i, p) in paras.iter().enumerate() {
++            let Some(b) = p.bounding_box else { continue };
++            if b.y2 < mid - height * 0.045
++                || b.y < mid - height * 0.08
++                || b.x < rule.x - 2.
++                || b.x2 > rule.x2 + 2.
++            {
++                continue;
++            }
++            if !matches!(
++                p.raw_layout_label.as_str(),
++                "abandon" | "title" | "fallback_line" | "plain text" | "text"
++            ) || !visible(p)
++            {
++                continue;
++            }
++            // A layout box may contain only a prefix or suffix of
++            // a title. Keep this tentative until the entire cover matches.
++            if p.lines.len() == 1
++                && let Some((prev, left)) = lines.last_mut()
++                && matches!(p.raw_layout_label.as_str(), "fallback_line" | "title")
++                && matches!(
++                    paras[*prev].raw_layout_label.as_str(),
++                    "fallback_line" | "title"
++                )
++                && let (Some(a), Some(b)) =
++                    (left.characters().last(), p.lines[0].characters().first())
++                && a.style() == b.style()
++                && (a.bounding_box().y - b.bounding_box().y).abs() < 0.1
++                && let gap = b.bounding_box().x - a.bounding_box().x2
++                && let em = a.bounding_box().y2 - a.bounding_box().y
++                && (contiguous(a, b) || (0.16 * em..=0.5 * em).contains(&gap))
++            {
++                let mut cs = left.characters().to_vec();
++                if gap >= 0.25 {
++                    let mut space = *a.bounding_box();
++                    space.x = space.x2;
++                    space.x2 = b.bounding_box().x;
++                    cs.push(dummy(a, space));
++                }
++                cs.extend_from_slice(p.lines[0].characters());
++                *left = line(&cs)?;
++            } else {
++                lines.extend(p.lines.iter().cloned().map(|l| (i, l)));
++            }
++            indices.push(i);
++        }
++        lines.sort_by(|a, b| b.1.bounding_box().y2.total_cmp(&a.1.bounding_box().y2));
++        if !(2..=5).contains(&lines.len()) {
++            continue;
++        }
++        let bounds: Vec<_> = lines.iter().map(|(_, l)| *l.bounding_box()).collect();
++        if !cover_shape(&bounds, rule, &text_chars(lines[0].1.characters())) {
++            continue;
++        }
++        let title_start = bounds.partition_point(|b| b.y > rule.y);
++        let mut rebuilt = vec![];
++        for (i, (source, l)) in lines.iter().take(title_start + 1).enumerate() {
++            let p = &paras[*source];
++            let debug_id = if lines[..i].iter().any(|q| q.0 == *source) {
++                id(ids)?
++            } else {
++                p.debug_id.clone()
++            };
++            let role = if i == 0 {
++                Role::FixedLabel
++            } else {
++                Role::CoverHeading {
++                    baseline: l.characters()[0].bounding_box().y,
++                }
++            };
++            let group = if i == title_start {
++                lines[title_start..].iter().map(|q| q.1.clone()).collect()
++            } else {
++                vec![(*l).clone()]
++            };
++            rebuilt.push(part(p, group, role, debug_id));
++        }
++        let anchor = indices[0];
++        for i in indices.into_iter().rev() {
++            paras.remove(i);
++        }
++        paras.splice(anchor..anchor, rebuilt);
++        return Ok(true);
++    }
++    Ok(false)
++}
++
++fn cover_shape(lines: &[BoundingBox], rule: &BoundingBox, code: &str) -> bool {
++    let split = lines.partition_point(|b| b.y > rule.y);
++    let (header, titles) = lines.split_at(split);
++    if !(1..=2).contains(&header.len()) || !(1..=3).contains(&titles.len()) {
++        return false;
++    }
++    let center = (rule.x + rule.x2) * 0.5;
++    (3..=20).contains(&code.len())
++        && code.chars().any(|c| c.is_ascii_digit())
++        && code.chars().any(|c| c.is_ascii_uppercase())
++        && code.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
++        && header.iter().all(|b| b.x > center)
++        && titles[0].y2 < rule.y + 1.
++        && lines
++            .iter()
++            .all(|b| (b.x2 - rule.x2).abs() < 6. && b.y2 - b.y >= 8.)
++        && lines.windows(2).all(|p| p[0].y >= p[1].y2 - 1.)
++}
++
++// A detector box may end inside a word. Only join a tiny fallback suffix
++// with its exact same-style, same-baseline and contiguous source run.
++fn repair_suffixes(paras: &mut Vec<WorkingParagraph>) -> Result<(), StageError> {
++    let mut i = 1;
++    while i < paras.len() {
++        let (a, b) = (&paras[i - 1], &paras[i]);
++        if a.raw_layout_label == "plain text"
++            && b.raw_layout_label == "fallback_line"
++            && b.lines.len() == 1
++            && visible(b)
++            && visible(a)
++            && let Some(last) = a.lines.last().and_then(|l| l.characters().last())
++            && let Some(first) = b.lines[0].characters().first()
++            && contiguous(last, first)
++            && last
++                .char_unicode_cow()
++                .is_some_and(|s| s.ends_with(|c: char| c.is_ascii_lowercase()))
++            && let suffix = working_text(b)
++            && (1..=3).contains(&suffix.len())
++            && suffix.chars().all(|c| c.is_ascii_lowercase())
++        {
++            let tail = paras.remove(i);
++            let last = paras[i - 1].lines.last_mut().unwrap();
++            let mut cs = last.characters().to_vec();
++            cs.extend_from_slice(tail.lines[0].characters());
++            *last = line(&cs)?;
++        } else {
++            i += 1;
++        }
++    }
++    Ok(())
++}
++
++pub(super) fn recover(
++    paras: &mut Vec<WorkingParagraph>,
++    page: &LayoutParserIrPage,
++    ids: &mut dyn DebugIdSource,
++) -> Result<(), StageError> {
++    if cover(paras, page, ids)? {
++        repair_suffixes(paras)?;
++    }
++    definitions(paras, ids)?;
++    // Only restore a heading gutter matching this list's label column.
++    let label_x = paras.windows(2).find_map(|pair| {
++        matches!(pair[1].structured_role, Some(Role::Definition { .. }))
++            .then(|| pair[0].lines[0].characters()[0].bounding_box().x)
++    });
++    if let Some(x) = label_x {
++        for i in (0..paras.len()).rev() {
++            let p = &paras[i];
++            if p.raw_layout_label != "title"
++                || p.structured_role.is_some()
++                || p.lines.len() != 1
++                || !visible(p)
++            {
++                continue;
++            }
++            let cs = p.lines[0].characters();
++            let Some((end, start)) = heading(cs, x) else {
++                continue;
++            };
++            let number = part(
++                p,
++                vec![line(&cs[..end])?],
++                Role::FixedLabel,
++                p.debug_id.clone(),
++            );
++            let title = part(
++                p,
++                vec![line(&cs[start..])?],
++                Role::SectionHeading {
++                    baseline: cs[start].bounding_box().y,
++                },
++                id(ids)?,
++            );
++            paras.splice(i..=i, [number, title]);
++        }
++    }
++    Ok(())
++}
++
++fn heading(cs: &[ParagraphFinderCharacter], column: f64) -> Option<(usize, usize)> {
++    let end = cs.iter().position(is_space)?;
++    let start = end + cs[end..].iter().position(|c| !is_space(c))?;
++    let text = text_chars(&cs[..end]);
++    let left = cs.get(end.checked_sub(1)?)?.bounding_box();
++    let right = cs[start].bounding_box();
++    (text
++        .split('.')
++        .all(|s| !s.is_empty() && s.len() <= 3 && s.bytes().all(|b| b.is_ascii_digit()))
++        && (right.x - column).abs() <= 2.
++        && right.x - left.x2 > right.y2 - right.y
++        && (right.y - left.y).abs() < 1.)
++        .then_some((end, start))
++}
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::stages::paragraph_finder_inputs::RandomDebugIdSource;
++    use babeldoc_ir::{SourceVisibilitySignals, StyleId};
++
++    fn area(x: f64, y: f64, x2: f64) -> BoundingBox {
++        BoundingBox {
++            x,
++            y,
++            x2,
++            y2: y + 10.,
++        }
++    }
++    fn glyph(text: &str, b: BoundingBox) -> ParagraphFinderCharacter {
++        ParagraphFinderCharacter::new(
++            StyleId(0),
++            b,
++            RenderOrder::Original { order: 0, sub: 0 },
++            b.x2 - b.x,
++            false,
++            None,
++            false,
++            None,
++            ParagraphFinderCharacterPayload::SourceGlyph {
++                cid: 0,
++                decode: UnicodeDecodeStatus::Decoded { text: text.into() },
++                visual_bbox: b,
++                scope: RenderScope::PageMainStream,
++                render_mode: SourceRenderMode::Fill,
++                visibility: SourceVisibilitySignals::default(),
++            },
++        )
++    }
++    fn row(key: &str, x: f64, y: f64) -> ParagraphFinderLine {
++        line(&[
++            glyph(key, area(10., y, 30.)),
++            glyph(":", area(30., y, 32.)),
++            glyph(" ", area(32., y, 35.)),
++            glyph("meaning", area(x, y, x + 40.)),
++        ])
++        .unwrap()
++    }
++    fn block() -> WorkingParagraph {
++        WorkingParagraph {
++            structured_role: None,
++            debug_id: "ABCDE".into(),
++            layout_id: LayoutId(0),
++            raw_layout_label: "plain text".into(),
++            lines: vec![
++                row("GPIO", 60., 80.),
++                row("VDD", 60., 60.),
++                row("GPIOx_MODER", 60., 40.),
++            ],
++            direct_chars: vec![],
++            bounding_box: None,
++            scope: RenderScope::PageMainStream,
++            unicode: None,
++            vertical: false,
++            first_line_indent: false,
++            render_order: None,
++        }
++    }
++
++    #[test]
++    fn split_labels_preserves_continuations_and_input_order() {
++        let mut p = block();
++        p.lines
++            .insert(2, line(&[glyph("continued", area(60., 48., 90.))]).unwrap());
++        let mut paras = vec![p];
++        definitions(&mut paras, &mut RandomDebugIdSource).unwrap();
++        assert_eq!(paras.len(), 6);
++        assert_eq!(working_text(&paras[4]), "GPIOx_MODER:");
++        assert_eq!(paras[3].lines.len(), 2);
++        assert_eq!(working_text(&paras[3]), "meaningcontinued");
++        for pair in paras.as_chunks::<2>().0 {
++            assert_eq!(pair[0].structured_role, Some(Role::FixedLabel));
++            assert!(matches!(
++                pair[1].structured_role,
++                Some(Role::Definition { .. })
++            ));
++        }
++    }
++
++    #[test]
++    fn prose_tables_formulas_and_unaligned_columns_are_not_lists() {
++        let mut p = block();
++        p.raw_layout_label = "table_text".into();
++        assert!(rows(&p).is_none());
++        let mut p = block();
++        p.lines[1] = row("Note", 35., 60.);
++        assert!(rows(&p).is_none());
++        p.lines[1] = row("GPIO", 70., 60.);
++        assert!(rows(&p).is_none());
++        p.lines[1] = row("GPIO", 60., 60.);
++        p.lines[1].characters_mut()[0].set_formula_layout_id(Some(LayoutId(2)));
++        assert!(rows(&p).is_none());
++        p.lines.remove(1);
++        assert!(rows(&p).is_none());
++    }
++
++    #[test]
++    fn require_rule_code_and_common_right_edge() {
++        let rule = area(10., 700., 500.);
++        let mut boxes = [
++            area(430., 730., 500.),
++            area(350., 710., 499.),
++            area(85., 680., 500.),
++        ];
++        assert!(cover_shape(&boxes, &rule, "AB123"));
++        assert!(cover_shape(&[boxes[0], boxes[2]], &rule, "AB123"));
++        assert!(!cover_shape(&boxes, &rule, "Overview"));
++        assert!(!cover_shape(&boxes, &area(10., 670., 500.), "AB123"));
++        boxes[1].x2 = 480.;
++        assert!(!cover_shape(&boxes, &rule, "AB123"));
++    }
++
++    #[test]
++    fn heading_needs_numeric_prefix_and_matching_column() {
++        let cs = [
++            glyph("2.1", area(10., 40., 24.)),
++            glyph(" ", area(24., 40., 27.)),
++            glyph("Terms", area(60., 40., 90.)),
++        ];
++        assert_eq!(heading(&cs, 60.), Some((1, 2)));
++        assert!(heading(&cs, 45.).is_none());
++    }
++
++    #[test]
++    fn join_only_contiguous_lowercase_suffix() {
++        let mut a = block();
++        a.lines = vec![line(&[glyph("manu", area(10., 30., 30.))]).unwrap()];
++        let mut b = block();
++        b.raw_layout_label = "fallback_line".into();
++        b.lines = vec![line(&[glyph("al", area(30., 30., 36.))]).unwrap()];
++        let mut ps = vec![a.clone(), b.clone()];
++        repair_suffixes(&mut ps).unwrap();
++        assert_eq!(ps.len(), 1);
++        assert_eq!(working_text(&ps[0]), "manual");
++        b.lines = vec![line(&[glyph("al", area(34., 30., 40.))]).unwrap()];
++        let mut ps = vec![a, b];
++        repair_suffixes(&mut ps).unwrap();
++        assert_eq!(ps.len(), 2);
++    }
++}
+diff --git a/rust/pipeline_stages/src/stages/typesetting.rs b/rust/pipeline_stages/src/stages/typesetting.rs
+index 33bdca1d7bdefa5ae6f7aaaa0bd7c6c20c9f0b7a..0ec7178ef50fbd3a9e0d0d5500e039673c589fd1 100644
+--- a/rust/pipeline_stages/src/stages/typesetting.rs
++++ b/rust/pipeline_stages/src/stages/typesetting.rs
+@@ -1006,7 +1006,44 @@ pub struct Typesetting {
+     font_source_styles: HashMap<String, SourceFontStyle>,
+ }
+
++#[derive(Clone, Copy)]
++struct Anchor {
++    right: bool,
++    baseline: f64,
++    expected: usize,
++}
++
++impl Anchor {
++    fn from_paragraph(p: &AddDebugInformationParagraph) -> Option<Self> {
++        use babeldoc_ir::ParagraphLayoutRole as Role;
++        let ParagraphOrigin::DocumentText { layout_role, .. } = p.origin() else {
++            return None;
++        };
++        let (right, baseline) = match layout_role {
++            Role::CoverHeading { baseline } => (true, *baseline),
++            Role::Definition { baseline } | Role::SectionHeading { baseline } => (false, *baseline),
++            _ => return None,
++        };
++        let expected = p
++            .content()
++            .iter()
++            .map(|c| match c {
++                AddDebugInformationParagraphContent::TranslatedText { value } => {
++                    value.unicode().chars().filter(|c| *c != '\n').count()
++                }
++                _ => 0,
++            })
++            .sum();
++        Some(Self {
++            right,
++            baseline,
++            expected,
++        })
++    }
++}
++
+ struct PreparedParagraphUnits {
++    anchor: Option<Anchor>,
+     entry: Option<toc_layout::Entry>,
+     units: Vec<TypesettingUnit>,
+     rich_lines: Option<Vec<RichTextLine>>,
+@@ -1297,6 +1334,7 @@ impl Typesetting {
+             ParagraphTranslationOutcome::Passthrough { .. } => Vec::new(),
+         };
+         Ok(PreparedParagraphUnits {
++            anchor: Anchor::from_paragraph(p),
+             entry: toc_layout::Entry::from_paragraph(p, &out),
+             units: out,
+             rich_lines,
+@@ -1443,6 +1481,87 @@ impl Typesetting {
+         Ok((out, fit))
+     }
+
++    // Fit inside the original slot only. Do not expand into the adjacent
++    // graphic, label or row, and never emit a partially mapped translation.
++    fn render_anchored(
++        &self,
++        anchor: Anchor,
++        units: &mut [TypesettingUnit],
++        b: BoundingBox,
++        styles: &mut StylePool,
++    ) -> Result<(f64, Vec<TypesettingCharacter>, bool), StageError> {
++        let no_fit = (1., vec![], false);
++        if units.len() != anchor.expected || units.iter().any(|u| u.unicode.is_none()) {
++            return Ok(no_fit);
++        }
++        for step in 0..=6 {
++            let scale = 1. - step as f64 * 0.05;
++            let (mut placed, fit) = self.layout(units, &b, scale, 1.15, false, false)?;
++            if !fit || placed.is_empty() {
++                continue;
++            }
++            // Do not break identifiers (e.g. part numbers) across rows.
++            let mut source = units.iter().enumerate().filter(|(_, u)| !u.calc_is_space());
++            let mut previous = None;
++            let mut broken = false;
++            for u in placed.iter().filter(|u| !u.calc_is_space()) {
++                let Some((idx, _)) = source.next() else {
++                    broken = true;
++                    break;
++                };
++                if idx > 0
++                    && previous != u.y
++                    && previous.is_some()
++                    && units[idx - 1..=idx].iter().all(|ch| {
++                        ch.try_get_unicode().is_some_and(|s| {
++                            s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
++                        })
++                    })
++                {
++                    broken = true;
++                    break;
++                }
++                previous = u.y;
++            }
++            if broken || source.next().is_some() {
++                continue;
++            }
++            // Prefer modest shrinking to stranding a short title ending
++            // on its own line. Allow the wrap again at the size floor.
++            if anchor.right && scale > 0.85 && placed.len() > 3 {
++                let last = placed.last().unwrap().y;
++                if placed[placed.len() - 3].y != last {
++                    continue;
++                }
++            }
++            let dy = anchor.baseline - placed[0].y.unwrap();
++            let mut valid = true;
++            for row in placed.chunk_by_mut(|a, b| a.y == b.y) {
++                let right = row.last_mut().unwrap().box_value()?.x2;
++                let dx = if anchor.right { b.x2 - right } else { 0. };
++                if dx < -0.01 || right + dx > b.x2 + 0.01 {
++                    valid = false;
++                    break;
++                }
++                for u in row {
++                    let y = u.y.unwrap() + dy;
++                    valid &= y >= b.y - 1. && y <= b.y2;
++                    u.x = u.x.map(|x| x + dx);
++                    u.y = Some(y);
++                    u.box_cache = None;
++                }
++            }
++            if valid {
++                let mut rendered = vec![];
++                for u in &mut placed {
++                    rendered.extend(u.render(styles)?.0);
++                }
++                return Ok((scale, rendered, true));
++            }
++        }
++        Ok(no_fit)
++    }
++
+     fn render_rich_lines(
+         &self,
+         units: &mut [TypesettingUnit],
+@@ -1722,7 +1841,14 @@ impl Typesetting {
+
+         let mut expanded_box = false;
+         let mut ever_failed_render = false;
+-        let (scale, rendered_chars, fitted) = if let Some(entry) = &prepared.entry {
++        let (scale, rendered_chars, fitted) = if let Some(anchor) = prepared.anchor {
++            self.render_anchored(
++                anchor,
++                &mut prepared.units,
++                initial_box.unwrap(),
++                page.styles_mut(),
++            )?
++        } else if let Some(entry) = &prepared.entry {
+             entry.render(&mut prepared.units, page.styles_mut())?
+         } else if let Some(lines) = prepared.rich_lines.clone() {
+             let (scale, rendered, fitted) =
+@@ -1864,7 +1990,10 @@ impl Typesetting {
+             for index in 0..page.paragraphs().len() {
+                 let prepared = &mut prepared_pages[page_idx][index];
+                 // Fixed-position leaders should not vote on the body font scale.
+-                if prepared.entry.is_some() || prepared.rich_lines.is_some() {
++                if prepared.anchor.is_some()
++                    || prepared.entry.is_some()
++                    || prepared.rich_lines.is_some()
++                {
+                     page.paragraphs_mut()[index].set_optimal_scale(Some(1.));
+                     continue;
+                 }
+@@ -1989,7 +2118,7 @@ impl Typesetting {
+             if prepared_pages
+                 .iter()
+                 .flatten()
+-                .any(|p| p.entry.is_some() || p.rich_lines.is_some())
++                .any(|p| p.anchor.is_some() || p.entry.is_some() || p.rich_lines.is_some())
+             {
+                 return Ok(font_tables);
+             }
+diff --git a/rust/pipeline_stages/src/translation/llm_only.rs b/rust/pipeline_stages/src/translation/llm_only.rs
+index d004de2d6d538f5199469287c47c3408d04ff7f5..c76ace92a9065b6b0515e65435c2285a8693ec9e 100644
+--- a/rust/pipeline_stages/src/translation/llm_only.rs
++++ b/rust/pipeline_stages/src/translation/llm_only.rs
+@@ -144,7 +144,10 @@ pub fn paragraph_facts_from_ir(
+         } => (
+             Some(debug_id.0.clone()),
+             Some(raw_layout_label.clone()),
+-            matches!(layout_role, ParagraphLayoutRole::Title),
++            matches!(
++                layout_role,
++                ParagraphLayoutRole::Title | ParagraphLayoutRole::SectionHeading { .. }
++            ),
+         ),
+         ParagraphOrigin::ContentFilterHint { .. } => (None, None, false),
+     };
+diff --git a/rust/pipeline_stages/src/translation/paragraph_helpers.rs b/rust/pipeline_stages/src/translation/paragraph_helpers.rs
+index 1cc83f03498abfa79d151c068d414068447ee62c..b25fe7d21ad1f818edf68c70db4a16deacf3345c 100644
+--- a/rust/pipeline_stages/src/translation/paragraph_helpers.rs
++++ b/rust/pipeline_stages/src/translation/paragraph_helpers.rs
+@@ -180,12 +180,18 @@ pub fn is_placeholder_only_translation_paragraph(paragraph: &TranslationParagrap
+         })
+ }
+
+-/// ParagraphFinder has identified the block as a TOC but cannot assign all
+-/// glyphs safely. Keep the original runs out of both translation paths.
+-pub fn toc_preservation_reason(paragraph: &StylesAndFormulasParagraph) -> Option<IneligibleReason> {
+-    matches!(paragraph.origin(), ParagraphOrigin::DocumentText { raw_layout_label, .. }
+-        if raw_layout_label == "toc_unresolved")
+-    .then_some(IneligibleReason::UnresolvedToc)
++/// Keep unresolved TOC blocks and fixed labels out of both translation paths.
++pub fn preservation_reason(paragraph: &StylesAndFormulasParagraph) -> Option<IneligibleReason> {
++    match paragraph.origin() {
++        ParagraphOrigin::DocumentText {
++            layout_role: babeldoc_ir::ParagraphLayoutRole::FixedLabel,
++            ..
++        } => Some(IneligibleReason::FixedLabel),
++        ParagraphOrigin::DocumentText {
++            raw_layout_label, ..
++        } if raw_layout_label == "toc_unresolved" => Some(IneligibleReason::UnresolvedToc),
++        _ => None,
++    }
+ }
+
+ /// Classifies explicit translation ineligibility reasons.
+@@ -194,7 +200,7 @@ pub fn classify_ineligible_reason(
+     formulas: &FormulaPool,
+     min_text_length: usize,
+ ) -> Option<IneligibleReason> {
+-    if let Some(reason) = toc_preservation_reason(paragraph) {
++    if let Some(reason) = preservation_reason(paragraph) {
+         return Some(reason);
+     }
+     if !matches!(paragraph.origin(), ParagraphOrigin::DocumentText { .. }) {
+diff --git a/rust/py_bridge/src/translation/ordinary.rs b/rust/py_bridge/src/translation/ordinary.rs
+index 134d58db0fc65970bbe5b856c4362176662f04d4..4ccdc2cef4594a966abd9025e8b7c29c892aeebf 100644
+--- a/rust/py_bridge/src/translation/ordinary.rs
++++ b/rust/py_bridge/src/translation/ordinary.rs
+@@ -326,7 +326,7 @@ pub(crate) fn build_input(
+     ineligible_reason: &mut Option<IneligibleReason>,
+ ) -> PyResult<Option<stage::TranslateInput>> {
+     if let Some(reason) =
+-        babeldoc_pipeline_stages::translation::paragraph_helpers::toc_preservation_reason(paragraph)
++        babeldoc_pipeline_stages::translation::paragraph_helpers::preservation_reason(paragraph)
+     {
+         *ineligible_reason = Some(reason);
+         return Ok(None);
