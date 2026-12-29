@@ -54,6 +54,8 @@ dsh plugin --profile web add @ggboy123/dsh-paper-reader@latest
 
 打开论文，在顶栏选 **视图 → 中文**。首次使用时，插件会准备 BabelDOC 引擎并翻译整篇 PDF。翻译默认跟随 Harness 当前模型，原文件保留。完成后，切回英文就能核对图注、公式和专业术语。
 
+需要改善目录、封面、术语列表或中文强调字形时，可查看 [BabelDOC 可选补丁与 PDF 对比](docs/evidence/babeldoc/README.md)。默认安装流程不变。
+
 | 阅读时遇到的情况 | 可以这样做 |
 | --- | --- |
 | 只卡在一句话 | 在原文、分屏左栏或对照页左半边选中句子，点 **翻译**。 |
