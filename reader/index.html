@@ -197,6 +197,7 @@
     content: '加载中…'; position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
     color: var(--text-2); font-size: 12px; opacity: .45; pointer-events: none;
   }
+  .page.has-pdf-link .textLayer, .page.has-pdf-link .textLayer span { cursor: pointer; }
   .page.flash { outline: 3px solid var(--hl); outline-offset: 2px; transition: outline .15s; }
   /* textLayer CSS 必须是 pdf.js 6.x 官方规则的子集：TextLayer 只往 span 写 --font-height/--scale-x/--rotate
      变量，font-size 和 transform 全靠这里的 calc 表达式撑开；缺了的话 span 会按 body 字号渲染，
@@ -901,7 +902,7 @@
     </div>
     <div id="ask-actions">
       <button id="ask-copy" style="display:none">复制 LaTeX</button>
-      <button id="ask-translate" style="display:none" title="翻译选中内容（含公式时用 MinerU 的 LaTeX 还原）">译</button>
+      <button id="ask-translate" style="display:none" title="翻译选中内容">翻译</button>
       <button id="ask-note" style="display:none" title="给这段文字加一条笔记">笔记</button>
       <button id="ask-find" style="display:none" title="在全文里查找这段文字">查找</button>
       <button id="ask-expand" aria-controls="ask-input" title="引用选中文字提问">提问</button>
@@ -5251,11 +5252,40 @@ function updatePager() {
 }
 
 /** 跳到第 n 页（夹取）：paged 重渲单页+闪烁；scroll 平滑滚到该页。 */
-async function goPage(n, restoring = false) {
+async function goPage(n, restoring = false, destTop = null, fromRight = false) {
   stopCapture()
   if (!pdfDoc) return;
   const p = Math.min(Math.max(1, (n | 0) || 1), pdfDoc.numPages);
   if (!restoring && p !== curPage) resumeReading();
+  const right = fromRight && viewMode === 'split' && !syncScroll && pageMode === 'scroll';
+  if (right || Number.isFinite(destTop)) {
+    const doc = pdfDoc, mode = viewMode;
+    const pane = $(right ? 'pdf-pane-zh' : 'pdf-pane');
+    const box = $(right ? 'pdf-pages-zh' : 'pdf-pages');
+    if (pageMode === 'paged' && p !== curPage) {
+      curPage = p;
+      await rerender();
+    }
+    if (doc !== pdfDoc || mode !== viewMode) return;
+    const div = box.querySelector('.page[data-page="' + p + '"]');
+    if (!div) return;
+    const lv = lazyView?.container === box ? lazyView : null;
+    let ratio = 0;
+    if (Number.isFinite(destTop)) {
+      const page = lv?.pages.get(p)?.page || await doc.getPage(p).catch(() => null);
+      if (doc !== pdfDoc || !div.isConnected) return;
+      const vp = page?.getViewport({ scale: 1 });
+      if (vp && !vp.rotation) ratio = Math.min(1, Math.max(0, vp.convertToViewportPoint(0, destTop)[1] / vp.height));
+    }
+    if (!right) { curPage = p; updatePager(); }
+    const r = div.getBoundingClientRect();
+    pane.scrollTo({top: pane.scrollTop + r.top - pane.getBoundingClientRect().top + Math.max(0, r.height * ratio - 18), behavior: 'instant'});
+    if (lv) void ensureLazyPage(p);
+    if (viewMode === 'split' && syncScroll && pageMode === 'scroll') alignSplit(splitCols()[0]);
+    div.classList.add('flash');
+    setTimeout(() => div.classList.remove('flash'), 1600);
+    return;
+  }
   if (pageMode === 'paged') {
     if (p === curPage) { flashPage(); return; }
     curPage = p;
@@ -5958,7 +5988,7 @@ function syncViewMenu() {
   btn.textContent = '视图：' + label + ' ▾';
   btn.classList.toggle('active', label !== '原文');
   const items = {
-    zh: [zhVariant !== null, $('zh-toggle').disabled, $('zh-toggle').title],
+    zh: [viewMode === 'zh', $('zh-toggle').disabled, viewMode === 'dual' && zhState.zh ? '切换到中文版' : $('zh-toggle').title],
     dual: [viewMode === 'dual', $('dual-toggle').disabled, $('dual-toggle').title],
     split: [viewMode === 'split', $('split-toggle').disabled, $('split-toggle').title],
   };
@@ -6001,6 +6031,7 @@ $('view-menu').onclick = (e) => {
   closeBarMenus();
   const act = b.dataset.act;
   if (act === 'orig') void setViewMode('orig');
+  else if (act === 'zh' && viewMode === 'dual' && zhState.zh) void setViewMode('zh');
   else if (act === 'zh') $('zh-toggle').click();
   else if (act === 'dual') $('dual-toggle').click();
   else if (act === 'split') $('split-toggle').click();
@@ -6065,15 +6096,7 @@ function showAskPop(o) {
   $('ask-quote').textContent = o.quote.length > 220 ? o.quote.slice(0, 220) + '…' : o.quote;
   $('ask-input').value = '';
   $('ask-copy').style.display = askSelection && askSelection.kind === 'equation' ? 'inline-block' : 'none';
-  // 「译」只在「纯文字选区 + 原文视图 + **原文列** + 长度可翻译」时出现。
-  // 分屏（模式 B）时 zhVariant 刻意保持 null（C17），中文列也满足那个条件 —— 但中文列的字符
-  // 在 collectSelectionChars 里会被整体跳过（几何只对原文页成立）⇒ chunks 为空、只会弹
-  // 「选区已失效」。所以这里按列禁用（R-07：e.target/doc 判别），不给误导性文案。
-  $('ask-translate').style.display =
-    askSelection && askSelection.kind === 'text' && zhVariant === null
-      && (askSelection.doc ?? 'orig') === 'orig'
-      && askSelection.text.length <= MAX_SELECTION_CHARS
-      ? 'inline-block' : 'none';
+  $('ask-translate').style.display = canTranslateSelection() ? 'inline-block' : 'none';
   // 笔记 / 查找：只对文字选区出现（公式引用没有可标注/可搜索的正文）
   const textSel = !!(askSelection && askSelection.kind === 'text');
   $('ask-note').style.display = textSel ? 'inline-block' : 'none';
@@ -6240,6 +6263,8 @@ document.addEventListener('mousedown', (e) => {
 
 document.addEventListener('mouseup', (e) => {
   if (askPop.contains(e.target)) return;
+  // 点击工具栏或目录时，浏览器可能仍保留上一段 PDF 选区。不要再次弹出划词菜单。
+  if (e.target.closest?.('#bar, #desk-panel, #tr-pop')) return;
   if (noteWinEl && noteWinEl.contains(e.target)) return;
   setTimeout(() => {
     const moved = downPt ? Math.abs(e.clientX - downPt.x) + Math.abs(e.clientY - downPt.y) > 4 : false;
@@ -6263,6 +6288,10 @@ document.addEventListener('mouseup', (e) => {
         }
         const hit = hitTestFormula(e);
         if (hit) { citeFormula(hit.eq, e.clientX, e.clientY + 6); return; }
+        if (e.button === 0 && e.detail === 1 && !capture) {
+          const div = e.target.closest?.('.page[data-page]');
+          if (div) void globalThis.dprDesk?.followLink(div, e.clientX, e.clientY);
+        }
       }
       askPop.style.display = 'none';
       return;
@@ -6270,14 +6299,14 @@ document.addEventListener('mouseup', (e) => {
     const node = sel.anchorNode && sel.anchorNode.parentElement;
     if (!node || !node.closest('.textLayer')) { askPop.style.display = 'none'; return; }
     const range = sel.getRangeAt(0).getBoundingClientRect();
-    // `doc` = 选区落在哪一列（'orig' | 'zh'）：分屏时中文列也有 .page 与文本层，但它的几何
-    // 对不上原文的 equation 索引，且不该出现「译」（R-07）。无条件写：普通模式恒为 'orig'。
+    // dual 的两栏共用一个文本层。保持标注的文档身份不变，另记选区是否完全位于原文半页。
     const pageEl = node.closest('.page[data-doc]') || node.closest('.page');
     askSelection = {
       text,
       page: +((pageEl || {}).dataset?.page || 0) || null,
       kind: 'text',
       doc: (pageEl && pageEl.dataset && pageEl.dataset.doc) || 'orig',
+      dualOriginal: pageEl?.dataset.variant === 'dual' && isOriginalHalf(pageEl, sel.getRangeAt(0)),
     };
     // 选区 Range 必须在**选中时**克隆存下来：用户点「译」时浏览器多半已清掉选区。
     // 防御：DOM stub / 极端环境下 getRangeAt 可能不返回 Range（没有 cloneRange），此时存 null，
@@ -6737,11 +6766,21 @@ function trFailure(e) {
   return { status: m, toast: m };
 }
 
+function isOriginalHalf(page, range) {
+  if (!page.contains(range.endContainer) || !page.contains(range.startContainer)) return false;
+  const box = page.getBoundingClientRect();
+  const rect = range.getBoundingClientRect();
+  return rect.width > 0 && rect.right <= box.left + box.width / 2 + 1;
+}
+function canTranslateSelection() {
+  const s = askSelection;
+  return s?.kind === 'text' && s.text.length <= MAX_SELECTION_CHARS &&
+    (zhVariant === null ? (s.doc ?? 'orig') === 'orig' : zhVariant === 'dual' && s.dualOriginal);
+}
+
 /** 划词翻译入口（#ask-translate.onclick）。 */
 async function translateSelection() {
-  // 中文列（分屏，doc==='zh'）不参与：几何只对原文页成立（R-07；按钮本身也不会显示）
-  if (!current || !askSelection || askSelection.kind !== 'text' || zhVariant !== null) return;
-  if ((askSelection.doc ?? 'orig') !== 'orig') return;
+  if (!current || !canTranslateSelection()) return;
   if (trBusy) return;
   const range = askSelection.range;
   if (!range || !range.startContainer || range.startContainer.isConnected === false) {
@@ -6756,8 +6795,11 @@ async function translateSelection() {
   let text = '';
   try { text = String(range.toString() || ''); } catch { text = ''; }
   if (!text.trim()) { toast('选区已失效，请重新选择', 4000); return; }
-  const chars = collectSelectionChars(range);
-  const chunks = buildChunks(chars, eqItemsFor);
+  // 对照页宽度翻倍，原文的公式框不能直接套用。只发送选中的原文，保留页码供服务端对齐。
+  const chars = askSelection.dualOriginal ? [] : collectSelectionChars(range);
+  const chunks = askSelection.dualOriginal
+    ? [{ kind: 'text', page: askSelection.page, text: askSelection.text }]
+    : buildChunks(chars, eqItemsFor);
   if (!chunks.length) { toast('选区已失效，请重新选择', 4000); return; }
   if (chars.length > MAX_SELECTION_CHARS) toast(`选区过长，只翻译前 ${MAX_SELECTION_CHARS} 字符`, 4000);
 
@@ -7201,7 +7243,13 @@ async function bootstrap() {
 
 // 通过窄接口共享 PDF 状态，独立模块不可直接写入当前文献、页码或视图缓存。
 globalThis.dprDesk = globalThis.createReadingDesk?.({
-  $, toast, goPage, livePos, setViewMode, noteWinPlace, noteEntries, isHighlight,
+  $, toast, goPage, setViewMode, noteWinPlace, noteEntries, isHighlight,
+  originalDoc: () => !zhVariant ? pdfDoc : viewCache.get('orig')?.doc || viewDocs.get('orig') || loadViewDoc('orig'),
+  livePos: () => ({
+    ...livePos(),
+    right: viewMode === 'split' && !syncScroll && pageMode === 'scroll'
+      ? captureScrollAnchor($('pdf-pane-zh'), $('pdf-pages-zh')) : null,
+  }),
   state: () => ({ paper: current, doc: pdfDoc, page: curPage, mode: viewMode,
     paged: pageMode === 'paged', opening: openingPaper, checking: !!citationVisit, splitMin: SPLIT_MIN_WIDTH }),
   refit: () => { if (fitMode && !openingPaper) void fitToWidth(); },
@@ -7217,6 +7265,7 @@ globalThis.dprDesk = globalThis.createReadingDesk?.({
     const pane = $('pdf-pane');
     pane.scrollTo({ top: pane.scrollTop, behavior: 'instant' });
     restoreScrollAnchor(pane, $('pdf-pages'), { page, ratio: pos.r });
+    if (viewMode === 'split' && !syncScroll && pos.right) restoreScrollAnchor($('pdf-pane-zh'), $('pdf-pages-zh'), pos.right);
     if (viewMode === 'split' && syncScroll) alignSplit(splitCols()[0]);
   },
 });

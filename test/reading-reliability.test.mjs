@@ -442,7 +442,9 @@ test('划词、目录、返回、书签、停靠与 Markdown 导出（Chromium�
     page.on('pageerror', error => errors.push(error.message))
     page.setDefaultTimeout(10000)
     const sections = Array.from({ length: 15 }, (_, i) =>
-      '<section><h1>Chapter ' + (i + 1) + '</h1><p>' + 'We study retrieval in large documents. '.repeat(30) + '</p></section>')
+      '<section id="part-' + (i + 1) + '"><h1>Chapter ' + (i + 1) + '</h1><p>' +
+      'We study retrieval in large documents. '.repeat(30) + '</p>' +
+      (i === 0 ? '<a href="#part-8">See methods</a>' : '') + '</section>')
     await page.setContent('<style>section+section{break-before:page}</style>' + sections.join(''))
     await page.pdf({ path: base + '.pdf', format: 'A4', outline: true, tagged: true })
     writeFileSync(base + '-zh.pdf', readFileSync(base + '.pdf'))
@@ -485,6 +487,11 @@ test('划词、目录、返回、书签、停靠与 Markdown 导出（Chromium�
     await page.waitForSelector('#ask-pop', { state: 'hidden' })
     assert.deepEqual(posts, [], '阅读、划词与展开输入框不会发起任何写入或提问')
     await page.locator('#pdf-pane').evaluate(pane => { pane.scrollTop = 0 })
+    const internal = page.locator('.page[data-page="1"] .textLayer span').filter({hasText:'See methods'}).first()
+    await internal.click()
+    await at(8)
+    await click('desk-back')
+    await at(1)
     await click('desk-nav')
     await page.locator('#desk-rows button').filter({ hasText: 'Chapter 13' }).click()
     await at(13)
@@ -814,4 +821,68 @@ test('段落索引绑定不可变译文版本，预览、重译、损坏和无�
   assert.deepEqual(await get(two.id), [])
   assert.ok(existsSync(join(rootDir, one.id, 'alignment.json')))
   assert.equal(await collectAlignment(work, '..'), null)
+})
+
+test('对照 PDF 仅原文半边提供翻译（Chromium）', {
+  skip: process.env.DPR_BROWSER ? false : '需要 Chromium 和 playwright-core',
+}, async () => {
+  const { createRequire } = await import('node:module')
+  const { chromium } = createRequire(import.meta.url)('playwright-core')
+  const browser = await chromium.launch({ channel: process.env.DPR_BROWSER, headless: true })
+  try {
+    const ref = { topic: 'Browser', name: 'TwoColumns' }
+    const base = paper(ref.topic, ref.name, 'original')
+    const page = await browser.newPage()
+    page.setDefaultTimeout(8000)
+    await page.setContent('<div style="display:flex;font:24px Arial"><span style="width:50%">Original</span><span>Translated</span></div>')
+    await page.pdf({ path: base + '.pdf', format: 'A4', landscape: true })
+    writeFileSync(base + '-dual.pdf', readFileSync(base + '.pdf'))
+    await page.goto('http://127.0.0.1:' + server.address().port + '/paper-reader/?' + new URLSearchParams(ref))
+    await page.waitForFunction(() => !openingPaper && !!pdfDoc && !!document.querySelector('.textLayer span'))
+    await page.evaluate(() => setViewMode('dual'))
+    for (const word of ['Original', 'Translated']) {
+      const span = page.locator('.page[data-variant="dual"] .textLayer span').filter({hasText:word}).first()
+      await span.dblclick()
+      await page.waitForSelector('#ask-pop.compact:visible')
+      assert.equal(await page.locator('#ask-translate').isVisible(), word === 'Original')
+      await page.keyboard.press('Escape')
+    }
+  } finally { await browser.close() }
+})
+
+test('独立右栏内部链接按 1 → 2 → 3 返回两次再前进，左栏不动', {
+  skip: process.env.DPR_BROWSER ? false : '需要 Chromium 和 playwright-core',
+}, async () => {
+  const { createRequire } = await import('node:module')
+  const { chromium } = createRequire(import.meta.url)('playwright-core')
+  const browser = await chromium.launch({channel:process.env.DPR_BROWSER})
+  try {
+    const ref = { topic:'Browser', name:'SplitLinks' }
+    const base = paper(ref.topic,ref.name,'history')
+    const page = await browser.newPage({viewport:{width:1280,height:760}})
+    page.setDefaultTimeout(10000)
+    await page.setContent('<style>section+section{break-before:page}section{padding-top:80px}</style>' +
+      Array.from({length:30}, (_,i) => '<section id="p'+i+'"><a href="#p'+(i+1)+'">Next chapter</a></section>').join(''))
+    await page.pdf({path:base+'.pdf',format:'A4',tagged:true})
+    writeFileSync(base+'-zh.pdf',readFileSync(base+'.pdf'))
+    await page.goto('http://127.0.0.1:'+server.address().port+'/paper-reader/?'+new URLSearchParams(ref))
+    await page.waitForFunction(() => !openingPaper && !!pdfDoc && !!document.querySelector('.textLayer span'))
+    await page.evaluate(async () => { await setViewMode('split'); setSyncScroll(false) })
+    const left = () => page.locator('#pdf-pane').evaluate(el => el.scrollTop)
+    const initial = await left()
+    const at = async n => {
+      await page.waitForFunction(n => captureScrollAnchor($('pdf-pane-zh'),$('pdf-pages-zh')).page === n,n)
+      assert.equal(await left(),initial)
+    }
+    for (const n of [1,2]) {
+      await page.locator('#pdf-pages-zh .page[data-page="'+n+'"] .textLayer span').filter({hasText:'Next chapter'}).first().click()
+      await at(n+1)
+    }
+    for (const [button,n] of [['back',2],['back',1],['forward',2]]) {
+      const btn = page.locator('#desk-'+button)
+      assert.match(await btn.getAttribute('title'),new RegExp('右栏第 '+n+' 页'))
+      await btn.click()
+      await at(n)
+    }
+  } finally { await browser.close() }
 })

@@ -56,7 +56,7 @@ See the [optional BabelDOC patches and PDF comparisons](docs/evidence/babeldoc/R
 
 | Goal | How to do it |
 | --- | --- |
-| Look up a sentence | Select text in the original and click **译** to translate the selection. |
+| Look up a sentence | Select text in the original, the left split pane or the left half of a bilingual page, then click **翻译**. |
 | Read the full paper | Choose **Chinese** to read a translated PDF that keeps columns and figures in place where possible. |
 | Compare paragraphs | Once the translation is ready, use **Split view** for two synchronized panes. **Bilingual view** places both languages on one wide PDF page. |
 | Try a different model | Start a new translation from **视图**. Keep reading the current copy until the new one succeeds. Translation version history keeps all successful versions. Preview, switch back or delete inactive copies. |
