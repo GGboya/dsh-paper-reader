@@ -26,7 +26,9 @@ function createReadingDesk({ $, state, originalDoc, toast, livePos, goPage, setV
       const btn = $(id)
       btn.hidden = stack.length === 0
       btn.disabled = traveling
-      btn.title = stack.length ? verb + '第 ' + stack.at(-1).p + ' 页' : verb
+      const pos = stack.at(-1)
+      const right = pos?.fromRight && pos.right?.page
+      btn.title = pos ? verb + (right ? '右栏' : '') + '第 ' + (right || pos.p) + ' 页' : verb
       btn.setAttribute('aria-label', btn.title)
     }
   }
@@ -34,7 +36,8 @@ function createReadingDesk({ $, state, originalDoc, toast, livePos, goPage, setV
   function remember(pos = position()) {
     if (traveling || !pos) return
     const last = back.at(-1)
-    if (!last || last.p !== pos.p || last.mode !== pos.mode || Math.abs(last.r - pos.r) > 0.002) {
+    if (!last || last.p !== pos.p || last.mode !== pos.mode || Math.abs(last.r - pos.r) > 0.002 ||
+        last.right?.page !== pos.right?.page || Math.abs((last.right?.ratio ?? 0) - (pos.right?.ratio ?? 0)) > 0.002) {
       back.push(pos)
       if (back.length > 60) back.shift()
     }
@@ -59,7 +62,7 @@ function createReadingDesk({ $, state, originalDoc, toast, livePos, goPage, setV
       await restore(target)
       if (state().paper === paper) {
         from.pop()
-        to.push(current)
+        to.push({ ...current, fromRight: target.fromRight })
       }
     } catch { toast('暂时无法恢复阅读位置，请重试。') }
     finally { traveling = false; refreshTravel() }
@@ -221,8 +224,10 @@ function createReadingDesk({ $, state, originalDoc, toast, livePos, goPage, setV
     const target = await destinationOf(hit.source, hit.dest)
     if (!target || seq !== jumpSeq || !div.isConnected || doc !== state().doc || paper !== state().paper) return
     if (window.getSelection()?.toString().trim()) return
-    remember()
-    await goPage(target.page, false, target.top, div.closest('#pdf-pages-zh') !== null)
+    const fromRight = div.closest('#pdf-pages-zh') !== null
+    const pos = position()
+    if (pos) remember({ ...pos, fromRight })
+    await goPage(target.page, false, target.top, fromRight)
   }
 
   function pageGrid(doc) {
