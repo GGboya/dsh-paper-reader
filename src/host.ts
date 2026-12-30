@@ -4,7 +4,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { createReadStream, existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs'
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { pipeline } from 'node:stream'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import type { PluginConfig } from './tools.ts'
@@ -183,12 +183,15 @@ interface RouteSpec {
 type WebServer = { register: (spec: RouteSpec) => () => void }
 
 /** 选中即问注入 dsh 会话用的最小服务视图（官方 SessionController 的 create/prompt/follow）。 */
+import { checkedImages, type ImagePart, type ImageService } from './ask-images.ts'
+
 interface SessionControllerLike {
   create(request: { sessionId?: string; cwd?: string; workspaceId?: string }): Promise<{ sessionId?: string }>
   prompt(
     request: {
       sessionId: string
-      content: Array<{ type: 'text'; text: string }>
+      content: Array<{ type: 'text'; text: string } | ImagePart>
+      mode: 'queue'
       requestId: string
     },
     signal?: AbortSignal,
@@ -253,9 +256,14 @@ function readableError(err: unknown): string {
   return err instanceof Error ? err.message : String(err)
 }
 
-async function readBody(req: Req): Promise<unknown> {
+async function readBody(req: Req, limit = Infinity): Promise<unknown> {
   const chunks: Buffer[] = []
-  for await (const c of req) chunks.push(c as Buffer)
+  let size = 0
+  for await (const c of req) {
+    size += c.length
+    if (size <= limit) chunks.push(c as Buffer)
+  }
+  if (size > limit) return null
   const raw = Buffer.concat(chunks).toString('utf8')
   if (!raw) return {}
   // 畸形 JSON / 整包 null / 非对象 → {}：路由据此给**可读 400**（原来是 JSON.parse 抛错 →
@@ -279,7 +287,8 @@ function decodeHdr(v: unknown): unknown {
   }
 }
 
-export function registerRoutes(ctx: Context, config: PluginConfig) {
+export function registerRoutes(ctx: Context, config: PluginConfig,
+  getImages: () => ImageService | undefined = () => (ctx as unknown as { attachments?: ImageService }).attachments) {
   const ws = (ctx as unknown as { webServer: WebServer }).webServer
   const connection = (ctx as unknown as { connection: ConnectionLike }).connection
   const sessionController = (ctx as unknown as { sessionController: SessionControllerLike }).sessionController
@@ -288,6 +297,7 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
   const agentDefaultModel = (ctx as unknown as { agentDefaultModel?: AgentDefaultModelLike }).agentDefaultModel
   const llm = (ctx as unknown as { llm?: HarnessLlmLike }).llm
   /** 生效的文献库根目录：每次现算——设置页改了存储目录立刻生效，不用重启（见 src/storage-config.ts）。 */
+  const libraryId = (dir: string) => createHash('sha256').update(dir).digest('hex')
   const libDir = (): string => resolveLibraryDir(config.dataDir).dir
   // 基准位置（profile / 环境变量 / 默认）是我们自己的目录：启动时不存在就建（与改造前一致）。
   // 设置页指定的目录不代建：磁盘没接上时界面要如实显示「不可用」，而不是悄悄建出一个空库。
@@ -758,7 +768,7 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
         ? { dir: loc.dir, source: loc.source, available: true }
         : { dir: loc.dir, source: loc.source, available: false, error: avail.error }
       const snapshot = avail.ok ? librarySnapshot(loc.dir) : { topics: [], papers: [], tree: [] }
-      json(res, 200, { dataDir: loc.dir, ...snapshot, storage })
+      json(res, 200, { dataDir: loc.dir, libraryId: libraryId(loc.dir), ...snapshot, storage })
       return
     }
 
@@ -826,6 +836,14 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
     // 上传 PDF 到专题（raw body；文件名/专题走 header，避免 multipart 解析。
     // header 值不允许非 Latin-1 字符，中文一律 encodeURIComponent 编码传输，这里解码）
     if (sub === '/api/library/upload' && req.method === 'POST') {
+      const uploadDir = libDir()
+      const expected = req.headers['x-dpr-library']
+      const changed = () => {
+        if (expected === undefined || (expected === libraryId(uploadDir) && libDir() === uploadDir)) return false
+        json(res, 409, { code: 'library-changed', error: '文献库已切换，请确认目标库后重试' })
+        return true
+      }
+      if (changed()) return
       const topic = decodeHdr(req.headers['x-dpr-topic'])
       const filename = decodeHdr(req.headers['x-dpr-name'])
       if (typeof topic !== 'string' || typeof filename !== 'string' || !topic.trim() || !filename.trim()) {
@@ -852,12 +870,12 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
       // 顺序：目标目录的全部校验都在**读 body 之前**——越界目标不消费请求体、不碰盘。
       let dir: string
       try {
-        dir = resolveUploadTopic(libDir(), topicPath)
+        dir = resolveUploadTopic(uploadDir, topicPath)
       } catch (err) { json(res, 400, { error: readableError(err), code: 'escape-rejected' }); return }
       // 我们的加严：上游放行「real 落在库内」的符号链接专题，我们一律拒（评审 §B 点名表扬）。
       try {
-        if (existsSync(dir)) resolveTopicDir(libDir(), topicPath)
-        else assertInside(realDataDir(libDir()), dir)
+        if (existsSync(dir)) resolveTopicDir(uploadDir, topicPath)
+        else assertInside(realDataDir(uploadDir), dir)
       } catch (err) {
         if (libFail(res, err)) return
         throw err
@@ -871,7 +889,7 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
       //    「文件夹优先」规则会永久遮蔽它们（学习进度不可见、产物从 API 不可删）。
       // ④ B3：仅大小写不同的同名目录 / 平铺文件 ⇒ 409，文案点名磁盘上的真实冲突对象。
       try {
-        const root = realDataDir(libDir())
+        const root = realDataDir(uploadDir)
         const paperSeg = paperDirAncestor(root, topicPath.split('/'))
         if (paperSeg) {
           throw new ManageError('target-exists', 409, `专题路径落在论文目录里，不能上传：${paperSeg}`, { conflicts: [paperSeg] })
@@ -906,6 +924,7 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
       }
       const chunks: Buffer[] = []
       for await (const c of req) chunks.push(c as Buffer)
+      if (changed()) return
       const buf = Buffer.concat(chunks)
       if (buf.length < 100) {
         json(res, 400, { error: '文件内容为空', code: 'bad-request' })
@@ -2535,8 +2554,19 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
       return
     }
 
+    if (sub === '/api/ask/image-limits' && req.method === 'GET') {
+      const service = getImages()
+      if (!service?.imageLimits || !service.validateImage || !sessionController?.prompt) {
+        json(res, 422, { error: '当前宿主不支持图片，请使用文字提问' })
+      } else json(res, 200, service.imageLimits)
+      return
+    }
+
     if (sub === '/api/ask' && req.method === 'POST') {
-      const body = (await readBody(req)) as {
+      const service = getImages()
+      const bytes = service?.imageLimits?.maxMessageImageBytes ?? 0
+      const body = (await readBody(req, 1024 * 1024 + Math.ceil(bytes / 3) * 4)) as {
+        images?: unknown
         topic?: string; name?: string; path?: string
         question: string; selectedText?: string; page?: number | null
         kind?: 'text' | 'equation' // 引用类型（equation = MinerU LaTeX 公式引用）
@@ -2546,9 +2576,20 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
         // 提问范围（方案 §B3）：缺省 = 当前论文（与改造前**逐字一致**）
         scope?: { kind?: string; topic?: string; name?: string }
       }
-      if (!body.question?.trim()) {
+      if (!body || typeof body.question !== 'string' || !body.question.trim()) {
         json(res, 400, { error: 'question 不能为空' })
         return
+      }
+      let images: ImagePart[] = []
+      if (body.images !== undefined) {
+        if (!service?.imageLimits || !service.validateImage) {
+          json(res, 422, { error: '当前宿主不支持图片，请使用文字提问' })
+          return
+        }
+        try { images = await checkedImages(service, body.images) } catch {
+          json(res, 400, { error: '图片无效或超过限制，请缩小选区或重新截图' })
+          return
+        }
       }
       const sc = sessionController
       if (!sc) {
@@ -2623,14 +2664,22 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
           scopeInfo = { kind: scope.kind, path: scope.kind === 'topic' ? scope.topic : `${ref.topic}/${ref.name}`, degraded: true }
         }
       }
+      if (images.length) lines.push('请结合所附论文截图' + (body.page ? '（第 ' + body.page + ' 页）' : '') + '回答。')
       lines.push(`用户的问题：${body.question}`)
       const prompt = lines.join('\n')
       const { n, sessionId } = await selectPaperSession(ref, body.n, body.fresh ? 'fresh' : 'resume')
-      await sc.prompt({
-        sessionId,
-        content: [{ type: 'text', text: prompt }],
-        requestId: randomUUID(),
-      }, AbortSignal.timeout(30_000))
+      try {
+        const result = await sc.prompt({
+          sessionId, mode: 'queue',
+          content: [{ type: 'text', text: prompt }, ...images],
+          requestId: randomUUID(),
+        }, AbortSignal.timeout(30_000))
+        if (images.length && result?.accepted !== true) throw new Error('not accepted')
+      } catch (err) {
+        if (!images.length) throw err
+        json(res, 502, { error: '未确认图片送达，请检查会话后重试' })
+        return
+      }
       json(res, 200, { ok: true, sessionId, n, ...(scopeInfo ? { scope: scopeInfo } : {}) })
       return
     }

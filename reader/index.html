@@ -678,6 +678,19 @@
   @media (prefers-reduced-motion: no-preference) {
     .tbtn, .bar-menu button { transition: background-color .12s, color .12s; }
   }
+  #bar #shot-open {border-radius:50%;color:#2582ee;background:#278aff19}
+  #bar #shot-open[aria-pressed=true], #shot-send {background:#087bea;color:white}
+  .capturing .page,.capturing .page * {cursor:crosshair!important;user-select:none!important;touch-action:none}
+  #shot-box {position:fixed;z-index:9900;box-sizing:border-box;pointer-events:none;background:#168eff20;border:2px dashed #168eff}
+  #shot-box:after {content:'';position:absolute;top:-6px;right:-6px;width:10px;height:10px;border-radius:100%;background:#168eff}
+  #shot-bar:not([hidden]) {position:fixed;z-index:9901;box-sizing:border-box;display:flex;align-items:center;gap:6px;width:min(380px,calc(100vw - 16px));padding:7px 9px;border:1px solid var(--border);border-radius:26px;color:var(--text);background:var(--panel);box-shadow:0 3px 16px #0003}
+  #shot-preview {width:40px;height:32px;object-fit:contain;border-radius:7px}
+  #shot-preview:not([src]) {visibility:hidden}
+  #shot-input {flex:1;min-width:0;outline:none;color:inherit;background:transparent;border:none;font:inherit}
+  #shot-bar button {width:30px;height:30px;border-radius:50%;padding:0;border:none;font-size:19px;cursor:pointer}
+  #shot-cancel {background:transparent;color:inherit}
+  #shot-send:disabled {opacity:.45}
+  #shot-status:not(:empty) {position:absolute;top:100%;left:14px;padding:5px 10px;background:var(--panel);border-radius:8px;font-size:12px}
 </style>
 <link rel="stylesheet" href="/paper-reader/desk.css">
 <script src="/paper-reader/desk.js"></script>
@@ -733,6 +746,7 @@
   <button id="zoom-fit" class="tbtn">适宽</button>
   </div>
   <div class="tool-set reading-set" role="group" aria-label="阅读工具">
+  <button id="shot-open" class="tbtn" aria-label="截图提问" title="框选截图提问" aria-pressed="false"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><rect x="3" y="3" width="17" height="17" rx="4" stroke-dasharray="4 3"/><path fill="var(--panel)" d="M11 11l11 4-5 2-2 5z"/></svg></button>
   <button id="mode-toggle" class="tbtn" title="切换 滚动/翻页模式" style="display:none" data-icon="paged"></button>
   <!-- 在文中查找（Ctrl+F）：入口紧挨笔记，实际输入条是浮层，不占顶栏宽度 -->
   <button id="find-open" class="tbtn" title="在文中查找（Ctrl+F）" style="display:none" data-icon="search"></button>
@@ -858,6 +872,14 @@
   <div id="desk-rows"></div>
 </dialog>
 
+<div id="shot-box" hidden></div>
+<div id="shot-bar" hidden role="group" aria-label="截图提问">
+  <img id="shot-preview" alt="选区预览">
+  <input id="shot-input" type="text" placeholder="针对截图提问…" aria-label="截图问题">
+  <button id="shot-cancel" title="取消 (Esc)" aria-label="取消">×</button>
+  <button id="shot-send" title="发送 (Enter)" aria-label="发送" disabled>↑</button>
+  <span id="shot-status" role="status"></span>
+</div>
 <div id="ask-pop">
   <div class="pop-grip" id="ask-grip" title="拖动移动气泡"></div>
   <div id="ask-quote"></div>
@@ -3489,6 +3511,7 @@ function viewModeFromSaved(saved, st) {
 /** 视图模式的状态机（守卫 → 赋值 → 持久化 → 三个按钮/下载按钮/公式面板）。
  *  返回 false = 守卫拦下（状态未变）。渲染留给 setViewMode，便于单测状态机（B11/B12/R4）。 */
 function applyViewMode(mode) {
+  stopCapture()
   if (!current) return false;
   if (mode === 'dual' && !zhState.dual) return false;   // 没有 -dual.pdf，不进（按钮已 disabled）
   if (mode === 'split' && !zhState.zh) return false;    // 没有 -zh.pdf，不进
@@ -4204,6 +4227,179 @@ let preloadNotBefore = 0;    // 刚打开文献的静默窗：这段时间内不
 let openingPaper = false;
 // P2：译文预取不再和「点开论文」抢主线程 —— 打开后先让首帧/切换喘口气，再等真空闲。
 const PRELOAD_GRACE_MS = 1800;
+let capture = null
+const shotBar = $('shot-bar'), shotInput = $('shot-input'), shotBox = $('shot-box')
+function stopCapture() {
+  if (!capture) return
+  capture.task?.cancel()
+  capture = null
+  document.body.classList.remove('capturing')
+  $('shot-open').setAttribute('aria-pressed','false')
+  shotBar.hidden = shotBox.hidden = true
+  shotInput.value = ''
+  $('shot-preview').removeAttribute('src')
+  $('shot-status').textContent = ''
+}
+function shotStatus(message = '') {
+  $('shot-status').textContent = message
+  $('shot-send').disabled = !capture?.image || !shotInput.value.trim() || !!capture.sending
+}
+$('shot-open').onclick = () => {
+  if (capture) return stopCapture()
+  if (!pdfDoc) return toast('请先打开论文')
+  capture = { paper: current }
+  document.body.classList.add('capturing')
+  $('shot-open').setAttribute('aria-pressed','true')
+  toast('在单页内拖动框选，Esc 取消', 1400)
+}
+$('shot-cancel').onclick = stopCapture
+shotInput.oninput = () => shotStatus($('shot-status').textContent)
+function positionShot(c) {
+  const r = c.div.getBoundingClientRect()
+  const x = r.left + c.left*r.width, y = r.top + c.top*r.height
+  Object.assign(shotBox.style,{left:x+'px',top:y+'px',width:c.w*r.width+'px',height:c.h*r.height+'px'})
+  if (shotBar.hidden) return
+  const clamp = (n,max) => Math.max(8,Math.min(n,max-8))
+  shotBar.style.left = clamp(x, innerWidth-shotBar.offsetWidth)+'px'
+  shotBar.style.top = clamp(y > shotBar.offsetHeight+12 ? y-shotBar.offsetHeight-8 :
+    y+c.h*r.height+8, innerHeight-shotBar.offsetHeight)+'px'
+}
+function dragShot(e) {
+  const c = capture
+  if (c?.pointer !== e.pointerId) return
+  const r = c.div.getBoundingClientRect()
+  const x = Math.max(0,Math.min(1,(e.clientX-r.left)/r.width))
+  const y = Math.max(0,Math.min(1,(e.clientY-r.top)/r.height))
+  c.left = Math.min(c.x,x); c.top = Math.min(c.y,y)
+  c.w = Math.abs(c.x-x); c.h = Math.abs(c.y-y)
+  positionShot(c)
+}
+document.addEventListener('pointerdown',e => {
+  if (!capture || shotBar.contains(e.target) || $('shot-open').contains(e.target)) return
+  const div = e.target.closest('.page')
+  const pane = div?.closest('#pdf-pane, #pdf-pane-zh')
+  const doc = pane?.id === 'pdf-pane-zh' ? pdfDocZh : pdfDoc
+  const lv = pane && doc && { pane, doc }
+  if (!lv || e.button !== 0) return stopCapture()
+  e.preventDefault()
+  e.stopPropagation()
+  if (capture.sending) return
+  capture.task?.cancel()
+  const r = div.getBoundingClientRect()
+  capture = {paper:current,lv,div,page:+div.dataset.page,pointer:e.pointerId,
+    x:(e.clientX-r.left)/r.width,y:(e.clientY-r.top)/r.height}
+  div.setPointerCapture(e.pointerId)
+  shotBar.hidden = true
+  shotBox.hidden = false
+  $('shot-preview').removeAttribute('src')
+  dragShot(e)
+},true)
+document.addEventListener('pointermove', dragShot, true)
+document.addEventListener('pointercancel',e => { if (capture?.pointer === e.pointerId) stopCapture() },true)
+document.addEventListener('pointerup',e => {
+  const c = capture
+  if (c?.pointer !== e.pointerId) return
+  dragShot(e)
+  c.pointer = null
+  const r = c.div.getBoundingClientRect()
+  if (!c.w || !c.h) return stopCapture()
+  shotBar.hidden = false
+  positionShot(c)
+  if (c.w*r.width < 8 || c.h*r.height < 8) return shotStatus('选区过小，请重新框选')
+  c.filter = effectivePdfTheme() === 'dark' ?
+    'invert(1) hue-rotate(180deg) brightness('+dprTheme.curve.brightness+') contrast('+dprTheme.curve.contrast+')' : 'none'
+  c.width = c.w*r.width
+  shotInput.focus({preventScroll:true})
+  void makeShot(c)
+},true)
+document.addEventListener('scroll',e => {
+  const c = capture
+  if (!c?.div || e.target !== c.lv.pane || c.pointer != null) return
+  const r = c.div.getBoundingClientRect()
+  if (r.bottom <= 0 || r.top >= innerHeight) return stopCapture()
+  positionShot(c)
+},true)
+window.addEventListener('keydown',e => {
+  if (capture && e.key === 'Escape' && !e.isComposing) {
+    e.preventDefault(); e.stopImmediatePropagation(); stopCapture()
+  }
+},true)
+async function makeShot(c) {
+  shotStatus('正在生成高清截图…')
+  const canvas = document.createElement('canvas')
+  try {
+    const limits = await api('/ask/image-limits')
+    if (capture !== c) return
+    if (!limits.maxImagesPerMessage) throw new Error('宿主未开放图片消息')
+    const page = await c.lv.doc.getPage(c.page)
+    if (capture !== c || !c.div.isConnected) return
+    const base = page.getViewport({scale:1})
+    const w = base.width*c.w, h = base.height*c.h
+    const edge = Math.min(4096,limits.maxImageDimension)
+    const maxBytes = Math.min(limits.maxImageBytes,limits.maxMessageImageBytes)
+    let scale = Math.min(Math.max(3,c.width*2/w),edge/Math.max(w,h),
+      Math.sqrt(Math.min(10_000_000,limits.maxImagePixels)/(w*h)))
+    const types = ['image/png','image/jpeg','image/webp'].filter(t=>limits.mediaTypes.includes(t))
+    if (!types.length) throw new Error('当前宿主没有可用的截图格式')
+    for (let attempt=0; attempt<4; attempt++,scale*=.75) {
+      if (capture !== c) return
+      const viewport = page.getViewport({scale})
+      canvas.width = Math.floor(w*scale); canvas.height = Math.floor(h*scale)
+      if (!canvas.width || !canvas.height) break
+      const ctx = canvas.getContext('2d')
+      // The viewport already incorporates crop box, page rotation and user units.
+      c.task = page.render({canvasContext:ctx, viewport,
+        transform:[1,0,0,1,-c.left*viewport.width,-c.top*viewport.height],background:'#fff'})
+      await c.task.promise
+      c.task = null
+      if (capture !== c) return
+      if (c.filter !== 'none') {
+        ctx.filter = c.filter
+        ctx.drawImage(canvas,0,0)
+      }
+      for (const type of types) {
+        const blob = await new Promise(resolve => canvas.toBlob(resolve,type,.9))
+        if (!blob || blob.type !== type || blob.size > maxBytes) continue
+        const url = await new Promise((resolve,reject) => {
+          const reader = new FileReader()
+          reader.onload = () => resolve(reader.result)
+          reader.onerror = () => reject(new Error('读取截图失败'))
+          reader.readAsDataURL(blob)
+        })
+        if (capture !== c) return
+        c.image = {mediaType:type,data:url.split(',')[1],name:'screenshot.'+type.slice(6)}
+        $('shot-preview').src = url
+        shotStatus()
+        return
+      }
+    }
+    throw new Error('图片超限，请缩小选区')
+  } catch (err) {
+    if (capture === c) shotStatus(err.message || '无法生成截图，请重画')
+  } finally { canvas.width = canvas.height = 0 }
+}
+$('shot-send').onclick = async () => {
+  const c = capture, question = shotInput.value.trim()
+  if (!c?.image || c.sending || !question || current !== c.paper) return
+  c.sending = true
+  shotStatus('发送中…')
+  try {
+    const n = +localStorage.getItem('dpr.sessionN.'+current.topic+'/'+current.name) || undefined
+    const r = await api('/ask',{method:'POST',headers:{'content-type':'application/json'},
+      body:JSON.stringify({...current,question,page:c.page,n,images:[c.image]})})
+    if (capture !== c) return
+    stopCapture()
+    if ($('bar').classList.contains('focused')) $('focus-toggle').click()
+    toast('截图和问题已发送到会话 '+r.n+'，回答见对话区')
+  } catch (err) {
+    if (capture === c) { c.sending=false; shotStatus(err.message || '请检查会话并重试') }
+  }
+}
+shotInput.onkeydown = e => {
+  if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); $('shot-send').click() }
+  e.stopPropagation()
+}
+
 let lazyView = null; // {doc, pane, container, scale, token, observer, pages: Map<pageNo,{div,page,vp,rendered,painting}>}
 let scannedPdfMode = false; // true = 当前文档无文本层：只作查看，不参与译文/分屏
 const LAZY_MIN_PAGES = 1; // 所有可见滚动视图共用调度器
@@ -4845,6 +5041,7 @@ function dropPane(lv) {
   if (lazyView === lv) lazyView = null
 }
 function teardownLazy() {
+  stopCapture()
   cancelZoom()
   for (const lv of paneViews.values()) dropPane(lv)
 }
@@ -5281,6 +5478,7 @@ async function commitZoom(g) {
   }
   for (const a of g.anchors) restoreZoomAnchor(a)
   if (viewMode === 'split' && syncScroll && pageMode === 'scroll') alignSplit(splitCols().find(c => c.pane === g.source.pane))
+  if (capture?.div) positionShot(capture)
   const done = g.anchors.map(a => refreshPages(a.lv, true))
   await Promise.all(done)
   if (!gesture) {
@@ -5457,6 +5655,7 @@ function updatePager() {
 
 /** 跳到第 n 页（夹取）：paged 重渲单页+闪烁；scroll 平滑滚到该页。 */
 async function goPage(n, restoring = false) {
+  stopCapture()
   cancelZoom()
   if (!pdfDoc) return;
   const p = Math.min(Math.max(1, (n | 0) || 1), pdfDoc.numPages);

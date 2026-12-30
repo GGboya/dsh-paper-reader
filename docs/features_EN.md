@@ -25,6 +25,10 @@ The README lists only the core capabilities; prerequisites, costs, known limitat
 
 Hold **Ctrl (or ⌘) and scroll** to zoom around the pointer from 10% to 300%. Ctrl+0 fits the page width. Ctrl+= and Ctrl+- change the zoom. The split-view sync switch controls both scrolling and zooming. Turn it off to enlarge the translation independently. The four dark presets retain your selected level and increase contrast for fine strokes.
 
+## Ask with a screenshot
+
+Click **Ask with a screenshot** in the toolbar. Drag a rectangle on one page of the original, translation, bilingual PDF or either split pane. Type a question and send it. Redraw to adjust the crop or press Esc to cancel. The preview and attachment reflect the PDF’s current color mode. DSH sends the image with your question to the conversation and model. The plugin saves no copy in the paper library or notes. Only select content you are willing to share with the model. Text questions remain available on hosts without image support.
+
 ## Library search and reading tools
 
 - **Find a paper**  Search titles and topic paths together. Each space-separated term must match. Search ignores case and full-width versus half-width characters. Press ↓ to focus the first visible paper or Enter to open a single result. Escape clears both filters and restores the original folder expansion state.

@@ -11,6 +11,11 @@ on:
       - scripts/engine-smoke.mjs
       - .github/workflows/engine-smoke.yml
   workflow_dispatch:
+    inputs:
+      macos_arm64:
+        description: '在 Apple Silicon 上运行 macOS 冒烟测试'
+        type: boolean
+        default: false
   schedule:
     - cron: '23 2 * * 1' # 每周一 02:23 UTC
 
@@ -32,7 +37,8 @@ jobs:
           - os: windows-latest
             scenario: repair
           # macOS / Linux 防回归，跑全新安装即可
-          - os: macos-latest
+          # 与 ci.yml 一致，自动任务避开经常分配不到机器的 ARM64 队列。
+          - os: ${{ inputs.macos_arm64 && 'macos-26' || 'macos-26-intel' }}
             scenario: clean
           - os: ubuntu-latest
             scenario: clean
