@@ -1,0 +1,21 @@
+.github/workflows/engine-smoke.yml
+  s_9049ba8211a43c::t_caf31c2e67b549 14-18,40-41
+.github/workflows/ci.yml
+  s_9049ba8211a43c::t_ef3ad025c42e16 14-19,28-32
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.10",
+  "base_commit_sha": "6967fa1edcc99e43d0aaaef6d890fec14f5f2cb0",
+  "prompts": {},
+  "sessions": {
+    "s_9049ba8211a43c": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2c7b7-1a2f-72b1-b2a4-a34e32fa227c",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "ggboysongyuhang <ggboysongyuhang@didiglobal.com>"
+    }
+  }
+}
