@@ -15,6 +15,10 @@
   <a href="docs/demo.mp4">高清演示 · 26 秒</a> · <a href="docs/screenshot-reading.png">完整工作区</a> · <a href="docs/screenshot-default.png">默认界面</a>
 </p>
 
+## 截图提问
+
+点击顶栏 **截图提问**，在原文、译文、双栏或分屏的单页内拖出矩形，输入问题并发送。可以重画，按 Esc 取消。预览和附件保留当前 PDF 明暗效果。图片随问题进入 DSH 伴读会话并提交给模型，插件不把截图写入论文库或笔记。仅发送愿意与模型分享的内容。宿主不支持图片时仍可使用文字提问。
+
 ## 安装
 
 当前版本 **[v1.21.0](https://www.npmjs.com/package/@ggboy123/dsh-paper-reader)**。支持 dsh 0.2.x（从 0.2.0-rc.2 起）、0.3.x（从 0.3.0-rc.1 起）和 0.4.x（从 0.4.0-rc.1 起）。
@@ -47,6 +51,8 @@ dsh plugin --profile web add @ggboy123/dsh-paper-reader@latest
 ## 在原来的版面读中文
 
 打开论文，在顶栏选 **视图 → 中文**。首次使用时，插件会准备 BabelDOC 引擎并翻译整篇 PDF。翻译默认跟随 Harness 当前模型，原文件保留。完成后，切回英文就能核对图注、公式和专业术语。
+
+需要改善目录、封面、术语列表或中文强调字形时，可查看 [BabelDOC 可选补丁与 PDF 对比](docs/evidence/babeldoc/README.md)。默认安装流程不变。
 
 | 阅读时遇到的情况 | 可以这样做 |
 | --- | --- |
