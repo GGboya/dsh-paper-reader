@@ -5603,6 +5603,8 @@ $('zoom-label').addEventListener('click', () => {
 
 fitBtn.onclick = () => {
   if (!pdfDoc) return
+  // 手动适宽已按当前尺寸重排，取消尚未触发的 resize，避免它再次清空定位队列。
+  clearTimeout(resizeTimer)
   if (viewMode === 'split' && (syncScroll || primaryZoomView() !== lazyView)) zhFit = true
   if (viewMode !== 'split' || syncScroll || primaryZoomView() === lazyView) fitMode = true
   fitBtn.classList.add('active'); fitBtn.blur(); fitToWidth()
