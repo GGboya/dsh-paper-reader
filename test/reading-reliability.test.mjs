@@ -822,3 +822,30 @@ test('段落索引绑定不可变译文版本，预览、重译、损坏和无�
   assert.ok(existsSync(join(rootDir, one.id, 'alignment.json')))
   assert.equal(await collectAlignment(work, '..'), null)
 })
+
+test('对照 PDF 仅原文半边提供翻译（Chromium）', {
+  skip: process.env.DPR_BROWSER ? false : '需要 Chromium 和 playwright-core',
+}, async () => {
+  const { createRequire } = await import('node:module')
+  const { chromium } = createRequire(import.meta.url)('playwright-core')
+  const browser = await chromium.launch({ channel: process.env.DPR_BROWSER, headless: true })
+  try {
+    const ref = { topic: 'Browser', name: 'TwoColumns' }
+    const base = paper(ref.topic, ref.name, 'original')
+    const page = await browser.newPage()
+    page.setDefaultTimeout(8000)
+    await page.setContent('<div style="display:flex;font:24px Arial"><span style="width:50%">Original</span><span>Translated</span></div>')
+    await page.pdf({ path: base + '.pdf', format: 'A4', landscape: true })
+    writeFileSync(base + '-dual.pdf', readFileSync(base + '.pdf'))
+    await page.goto('http://127.0.0.1:' + server.address().port + '/paper-reader/?' + new URLSearchParams(ref))
+    await page.waitForFunction(() => !openingPaper && !!pdfDoc && !!document.querySelector('.textLayer span'))
+    await page.evaluate(() => setViewMode('dual'))
+    for (const word of ['Original', 'Translated']) {
+      const span = page.locator('.page[data-variant="dual"] .textLayer span').filter({hasText:word}).first()
+      await span.dblclick()
+      await page.waitForSelector('#ask-pop.compact:visible')
+      assert.equal(await page.locator('#ask-translate').isVisible(), word === 'Original')
+      await page.keyboard.press('Escape')
+    }
+  } finally { await browser.close() }
+})
