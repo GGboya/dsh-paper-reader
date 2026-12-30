@@ -220,6 +220,6 @@ test('RD2 下载/导出不受客户端滤镜影响：下载走服务端字节流
   // 而不是写死的 '/paper-reader/api/pdf?' 字面量。
   assert.match(script, /PR_API_BASE\s*\}\/pdf\?|\/api\/pdf\?/, '下载必须走服务端 PDF 字节流')
   // 绝不能把画布内容当导出源（那会把反色后的像素导出去）
-  assert.ok(!/toDataURL|toBlob\s*\(/.test(script), '不得用 canvas.toDataURL/toBlob 作为导出路径')
+  assert.ok(!/toDataURL|toBlob\s*\(/.test(script.replace(/async function makeShot\(c\)[\s\S]*?\n\}/, '')), '不得用 canvas.toDataURL/toBlob 作为导出路径')
   assert.ok(!/\/api\/pdf[^\n]*filter/.test(script), '下载 URL 不得掺入客户端滤镜参数')
 })

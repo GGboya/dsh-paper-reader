@@ -21,6 +21,10 @@ The README lists only the core capabilities; prerequisites, costs, known limitat
 - [Long-document performance & view switching](#long-document-performance--view-switching)
 - [Library management details](#library-management-details)
 
+## Ask with a screenshot
+
+Click **Ask with a screenshot** in the toolbar. Drag a rectangle on one page of the original, translation, bilingual PDF or either split pane. Type a question and send it. Redraw to adjust the crop or press Esc to cancel. The preview and attachment reflect the PDF’s current color mode. DSH sends the image with your question to the conversation and model. The plugin saves no copy in the paper library or notes. Only select content you are willing to share with the model. Text questions remain available on hosts without image support.
+
 ## Library search and reading tools
 
 - **Find a paper**  Search titles and topic paths together. Each space-separated term must match. Search ignores case and full-width versus half-width characters. Press ↓ to focus the first visible paper or Enter to open a single result. Escape clears both filters and restores the original folder expansion state.

@@ -78,9 +78,10 @@ function loneSurrogateIndexes(s) {
   return bad
 }
 
-async function bootAsk(data, { prompt } = {}) {
+async function bootAsk(data, { prompt, attachments } = {}) {
   let spec = null
   registerRoutes({
+    attachments,
     webServer: { register: (s) => { spec = s; return () => {} } },
     connection: { requestRejection: () => undefined },
     sessionController: {
@@ -294,6 +295,47 @@ test('G2a 【评审 G】多篇同名论文不再静默消失：进 omitted 并�
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
+})
+
+test('截图提问校验 DSH 限额、原样传图、拒收不泄露数据，并保持无图请求兼容', async () => {
+  const { root, data } = newLib()
+  putPaper(data, 'A', 'P1')
+  const fields = { topic:'A', name:'P1', question:'解释图中的参数', page:8 }
+  const image = {mediaType:'image/png',data:'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',name:'shot.png'}
+  const sent = []
+  const attachments = {
+    imageLimits:{ mediaTypes:['image/png'], maxImagesPerMessage:1, maxImageBytes:128,
+      maxMessageImageBytes:128,maxImagePixels:1,maxImageDimension:1 },
+    validateImage: async ({data}) => {
+      if (data.toString('base64') !== image.data) throw Error(data.toString('base64'))
+    },
+  }
+  const prompt = async req => { sent.push(req); return { accepted:true } }
+  const svc = await bootAsk(data,{prompt,attachments})
+  const post = images => svc.postJson('/api/ask',{...fields,images})
+  try {
+    assert.equal((await post()).status,200)
+    assert.equal(sent[0].content.length,1)
+    assert.equal((await post([image])).status,200)
+    assert.deepEqual(sent[1].content[1],{type:'image',...image})
+    assert.match(sent[1].content[0].text,/论文伴读.*A\/P1[\s\S]*第 8 页/)
+    assert.equal(sent[1].mode,'queue')
+    for (const images of [[],[image,image],[null],[{...image,data:''}],[{...image,data:'abcd'}],
+      [{...image,data:image.data.repeat(5)}],[{...image,mediaType:'text/html'}]]) {
+      const r = await post(images)
+      assert.equal(r.status,400)
+      assert.equal(r.txt.includes(image.data),false)
+    }
+    attachments.imageLimits.maxMessageImageBytes=1
+    assert.equal((await post([image])).status,400)
+    assert.equal(sent.length,2)
+    const old = await bootAsk(data,{prompt})
+    try {
+      assert.equal((await old.postJson('/api/ask',{...fields,images:[image]})).status,422)
+      assert.equal((await old.postJson('/api/ask',fields)).status,200)
+      assert.deepEqual(sent[2].content,sent[0].content)
+    } finally { old.srv.close() }
+  } finally { svc.srv.close(); rmSync(root,{recursive:true,force:true}) }
 })
 
 test('G2b 【评审 G】kind:"topic" 指向不存在的专题：模块层 404，路由层不许空 200 假成功', async () => {
