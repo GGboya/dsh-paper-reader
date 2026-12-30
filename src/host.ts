@@ -4,7 +4,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { createReadStream, existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs'
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { pipeline } from 'node:stream'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import type { PluginConfig } from './tools.ts'
@@ -288,6 +288,7 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
   const agentDefaultModel = (ctx as unknown as { agentDefaultModel?: AgentDefaultModelLike }).agentDefaultModel
   const llm = (ctx as unknown as { llm?: HarnessLlmLike }).llm
   /** 生效的文献库根目录：每次现算——设置页改了存储目录立刻生效，不用重启（见 src/storage-config.ts）。 */
+  const libraryId = (dir: string) => createHash('sha256').update(dir).digest('hex')
   const libDir = (): string => resolveLibraryDir(config.dataDir).dir
   // 基准位置（profile / 环境变量 / 默认）是我们自己的目录：启动时不存在就建（与改造前一致）。
   // 设置页指定的目录不代建：磁盘没接上时界面要如实显示「不可用」，而不是悄悄建出一个空库。
@@ -758,7 +759,7 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
         ? { dir: loc.dir, source: loc.source, available: true }
         : { dir: loc.dir, source: loc.source, available: false, error: avail.error }
       const snapshot = avail.ok ? librarySnapshot(loc.dir) : { topics: [], papers: [], tree: [] }
-      json(res, 200, { dataDir: loc.dir, ...snapshot, storage })
+      json(res, 200, { dataDir: loc.dir, libraryId: libraryId(loc.dir), ...snapshot, storage })
       return
     }
 
@@ -826,6 +827,14 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
     // 上传 PDF 到专题（raw body；文件名/专题走 header，避免 multipart 解析。
     // header 值不允许非 Latin-1 字符，中文一律 encodeURIComponent 编码传输，这里解码）
     if (sub === '/api/library/upload' && req.method === 'POST') {
+      const uploadDir = libDir()
+      const expected = req.headers['x-dpr-library']
+      const changed = () => {
+        if (expected === undefined || (expected === libraryId(uploadDir) && libDir() === uploadDir)) return false
+        json(res, 409, { code: 'library-changed', error: '文献库已切换，请确认目标库后重试' })
+        return true
+      }
+      if (changed()) return
       const topic = decodeHdr(req.headers['x-dpr-topic'])
       const filename = decodeHdr(req.headers['x-dpr-name'])
       if (typeof topic !== 'string' || typeof filename !== 'string' || !topic.trim() || !filename.trim()) {
@@ -852,12 +861,12 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
       // 顺序：目标目录的全部校验都在**读 body 之前**——越界目标不消费请求体、不碰盘。
       let dir: string
       try {
-        dir = resolveUploadTopic(libDir(), topicPath)
+        dir = resolveUploadTopic(uploadDir, topicPath)
       } catch (err) { json(res, 400, { error: readableError(err), code: 'escape-rejected' }); return }
       // 我们的加严：上游放行「real 落在库内」的符号链接专题，我们一律拒（评审 §B 点名表扬）。
       try {
-        if (existsSync(dir)) resolveTopicDir(libDir(), topicPath)
-        else assertInside(realDataDir(libDir()), dir)
+        if (existsSync(dir)) resolveTopicDir(uploadDir, topicPath)
+        else assertInside(realDataDir(uploadDir), dir)
       } catch (err) {
         if (libFail(res, err)) return
         throw err
@@ -871,7 +880,7 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
       //    「文件夹优先」规则会永久遮蔽它们（学习进度不可见、产物从 API 不可删）。
       // ④ B3：仅大小写不同的同名目录 / 平铺文件 ⇒ 409，文案点名磁盘上的真实冲突对象。
       try {
-        const root = realDataDir(libDir())
+        const root = realDataDir(uploadDir)
         const paperSeg = paperDirAncestor(root, topicPath.split('/'))
         if (paperSeg) {
           throw new ManageError('target-exists', 409, `专题路径落在论文目录里，不能上传：${paperSeg}`, { conflicts: [paperSeg] })
@@ -906,6 +915,7 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
       }
       const chunks: Buffer[] = []
       for await (const c of req) chunks.push(c as Buffer)
+      if (changed()) return
       const buf = Buffer.concat(chunks)
       if (buf.length < 100) {
         json(res, 400, { error: '文件内容为空', code: 'bad-request' })
