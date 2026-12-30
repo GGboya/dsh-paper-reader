@@ -697,3 +697,25 @@ test('U4 README（中英）与 docs/features（中英）都交代：入口、立
   assert.match(fz, /存储目录不可用/)
   assert.match(fe, /storage directory unavailable/i)
 })
+
+test('批量上传时另一窗口切库，首份保留，余下文件不写入新库', async () => {
+  const lib = newLibrary()
+  const { call, post, close } = await boot(lib)
+  try {
+    const { libraryId } = (await call('/api/library')).body
+    assert.ok(libraryId)
+    const upload = name => call('/api/library/upload', {
+      method: 'POST', headers: { 'x-dpr-topic': 'A', 'x-dpr-name': name + '.pdf', 'x-dpr-library': libraryId },
+      body: '%PDF-' + 'x'.repeat(120),
+    })
+    assert.equal((await upload('First')).status, 200)
+    const dir = freshTarget()
+    assert.equal((await post('/api/storage/relocate', { dir, migrate: false, confirm: 'relocate-library' })).status, 200)
+    const rejected = await upload('Second')
+    assert.equal(rejected.status, 409)
+    assert.equal(rejected.body.code, 'library-changed')
+    assert.ok(existsSync(join(lib, 'A', 'First', 'First.pdf')))
+    assert.ok(!existsSync(join(lib, 'A', 'Second')))
+    assert.deepEqual((await call('/api/library')).body.papers, [])
+  } finally { await close() }
+})
