@@ -352,6 +352,12 @@ test('V4 长文档滚动模式懒渲染：只画当前页，进入视口补画�
   assert.equal(kids[1].dataset.rendered, '0')
 
   // 模拟第 2 页进入视口：补画（第 0 个 observer 是懒渲染的，第 1 个是当前页探测）
+  lv.pane.clientHeight = 800
+  lv.pane.getBoundingClientRect = () => ({top:0,bottom:800,height:800})
+  kids.forEach((node,i) => {
+    node.getBoundingClientRect = () => ({top:i*800,bottom:(i+1)*800})
+  })
+  kids[1].getBoundingClientRect = () => ({top:100,bottom:700})
   ctx.__ios[0]([{ target: kids[1], isIntersecting: true, intersectionRatio: 1 }])
   for (let i = 0; i < 20 && kids[1].children.length === 0; i++) await new Promise((r) => setTimeout(r, 0))
   await new Promise((r) => setTimeout(r, 10)) // 等 paintPage 收尾（painting 标记清除）
@@ -359,8 +365,10 @@ test('V4 长文档滚动模式懒渲染：只画当前页，进入视口补画�
   assert.equal(kids[1].dataset.rendered, '1')
 
   // 模拟第 2 页远离视口：释放 canvas/TextLayer，恢复占位
+  kids[1].getBoundingClientRect = () => ({top:3000,bottom:3800})
+  kids[1].firstChild.remove = () => kids[1].children.shift()
   ctx.__ios[0]([{ target: kids[1], isIntersecting: false, intersectionRatio: 0 }])
-  assert.equal(kids[1].children.length, 0, '远离视口后必须释放该页')
+  assert.equal(kids[1].children.some(c => c.tagName === 'CANVAS'), false, '远离视口后释放画布，保留定位层')
   assert.equal(kids[1].dataset.rendered, '0')
 })
 

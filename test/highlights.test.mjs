@@ -412,7 +412,7 @@ test('R6 锚点记在哪一份文档上：页节点的 data-variant 说了算（
   assert.equal(pageAnchorDoc(null), 'orig')
   // 页节点两份都记：data-doc 维持两档（公式几何、选区归属在用），data-variant 记精确身份
   const nodeSrc = SCRIPT_SRC.slice(SCRIPT_SRC.indexOf('function appendPageVisuals('), SCRIPT_SRC.indexOf('/** 渲染单页内容'))
-  const mk = vm.runInNewContext(nodeSrc + '\n;({ makePageNode, makeLazyPageNode })', { document: miniDom().document, dpr: 1 })
+  const mk = vm.runInNewContext(nodeSrc + '\n;({ makePageNode, makeLazyPageNode })', { document: miniDom().document, dpr: 1, paintRatio: () => 1 })
   const vp = { width: 500, height: 700, scale: 1.5 }
   const dual = mk.makePageNode(3, vp, 'zh', 'dual')
   assert.equal(dual.dataset.doc, 'zh'); assert.equal(dual.dataset.variant, 'dual')
@@ -424,7 +424,7 @@ test('R6 锚点记在哪一份文档上：页节点的 data-variant 说了算（
     assert.match(body, /const docKey = opts\.docKey \|\| zhVariant \|\| 'orig'/, `${name} 的默认身份要精确到 'dual'`)
     assert.match(body, /make(?:Lazy)?PageNode\([^)]*docKeyOf\(docKey\), docKey\)/, `${name} 建节点要带上精确身份`)
   }
-  assert.match(fnBlock('async function renderColumn('), /makePageNode\(i, viewport, docKeyOf\(docKey\), docKey\)/, '分屏的中文列也记身份')
+  assert.match(fnBlock('async function renderColumn('), /makeLazyPageNode\(i, vp, docKey, docKey\)/, '分屏的中文列也记身份')
   assert.doesNotMatch(SCRIPT_SRC, /docKey: docKeyOf\(key\)/, '传给渲染入口的必须是精确身份，不能先压成两档')
   // 划词锚点：记的是划词时铺在屏上的那一份
   const anchorFn = fnBlock('function noteAnchorFromSelection(')

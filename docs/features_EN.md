@@ -21,6 +21,10 @@ The README lists only the core capabilities; prerequisites, costs, known limitat
 - [Long-document performance & view switching](#long-document-performance--view-switching)
 - [Library management details](#library-management-details)
 
+## Zoom
+
+Hold **Ctrl (or ⌘) and scroll** to zoom around the pointer from 10% to 300%. Ctrl+0 fits the page width. Ctrl+= and Ctrl+- change the zoom. The split-view sync switch controls both scrolling and zooming. Turn it off to enlarge the translation independently. The four dark presets retain your selected level and increase contrast for fine strokes.
+
 ## Library search and reading tools
 
 - **Find a paper**  Search titles and topic paths together. Each space-separated term must match. Search ignores case and full-width versus half-width characters. Press ↓ to focus the first visible paper or Enter to open a single result. Escape clears both filters and restores the original folder expansion state.

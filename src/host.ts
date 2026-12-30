@@ -710,7 +710,7 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
     }
 
     // 仅暴露阅读器模块，不把静态路由扩展到整个插件目录。
-    if (['/desk.js', '/desk.css', '/evidence.js'].includes(sub) && req.method === 'GET') {
+    if (['/desk.js', '/desk.css', '/evidence.js', '/preview-worker.js'].includes(sub) && req.method === 'GET') {
       const asset = await readFile(new URL('.' + sub, readerHtml))
       res.writeHead(200, {
         'content-type': sub.endsWith('.js') ? 'text/javascript; charset=utf-8' : 'text/css; charset=utf-8',

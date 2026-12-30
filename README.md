@@ -15,6 +15,10 @@
   <a href="docs/demo.mp4">高清演示 · 26 秒</a> · <a href="docs/screenshot-reading.png">完整工作区</a> · <a href="docs/screenshot-default.png">默认界面</a>
 </p>
 
+## 平滑缩放
+
+按住 **Ctrl（或 ⌘）+ 滚轮**，围绕鼠标位置缩放到 10%–300%。Ctrl+0 恢复适宽，Ctrl+= 和 Ctrl+- 调整倍率。分屏的同步开关同时控制滚动和缩放，关闭后可单独放大译文。双栏字小可切换到「中」满宽阅读。四档深色模式保留原有强度设置，提高细笔画对比度。
+
 ## 安装
 
 当前版本 **[v1.21.0](https://www.npmjs.com/package/@ggboy123/dsh-paper-reader)**。支持 dsh 0.2.x（从 0.2.0-rc.2 起）、0.3.x（从 0.3.0-rc.1 起）和 0.4.x（从 0.4.0-rc.1 起）。

@@ -1173,7 +1173,8 @@ test('E5 data-doc 作用域：中文列不铺热区、不污染 EQ_BY_PAGE、命
   R.t.setPdfDocZh(docStub(2))
   await R.t.renderSplit()
   const origPages = R.t.EQ_BY_PAGE
-  assert.equal(origPages.size, 2, '原文列每页都要写几何（含空数组）')
+  assert.equal(origPages.size, 1, '只为可见原文页写入几何，第二页仍为占位')
+  assert.equal(origPages.has(2), false)
   assert.equal(origPages.get(1).length, 1, '原文列第 1 页有 1 个公式')
   const zhBox = R.els.get('pdf-pages-zh')
   // R-05：**后代口径**——.eqLayer 挂在页节点之下，用直接子节点过滤永远数不到（原断言空转）

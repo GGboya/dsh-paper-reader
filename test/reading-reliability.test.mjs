@@ -634,6 +634,25 @@ test('同一条引用跟随当前视图，中文版重开、返回、歧义、�
       savePosNow()
       return readPos(current.topic, current.name)
     })
+    const oldSize = page.viewportSize()
+    await page.setViewportSize({width: 1000, height: 800})
+    await page.locator('#zoom-fit').click()
+    const wheelZoom = async (clientX, clientY, deltaY) => {
+      await page.evaluate(init => document.querySelector('#pdf-pane').dispatchEvent(
+        new WheelEvent('wheel', { ...init, ctrlKey: true, cancelable: true })), {clientX, clientY, deltaY})
+      await page.waitForFunction(() => !gesture && !runningPaint.size && !pendingPaint.size)
+    }
+    await wheelZoom(80, 122, 350)
+    await wheelZoom(530, 130, -350)
+    assert.ok(await page.evaluate(() => {
+      const pane = document.querySelector('#pdf-pane')
+      const p = pane.querySelector('.page').getBoundingClientRect()
+      const b = pane.getBoundingClientRect()
+      return p.left + pane.scrollLeft >= b.left - 1 && p.top + pane.scrollTop >= b.top - 1 &&
+        p.right + pane.scrollLeft <= b.left + pane.scrollWidth + 1 && !lazyView.container.style.translate
+    }), '连续反向缩放后边界仍可达')
+    await page.setViewportSize(oldSize)
+    await page.locator('#zoom-fit').click()
     assert.match((await peek(3, quote)).text, /1234/)
     assert.equal(await peek(3, quote, {}, 'Other'), null)
     assert.equal(await peek(8, quote), null)
@@ -694,6 +713,8 @@ test('同一条引用跟随当前视图，中文版重开、返回、歧义、�
     assert.match(await page.locator('#toast').textContent(), /对应中文段落/)
     await page.locator('#zoom-in').click()
     await page.waitForFunction(() => !activeRender && activeEvidence?.band.isConnected)
+    await match('zh', 2).waitFor({ state: 'visible' })
+    await wheelZoom(320, 260, -60)
     await match('zh', 2).waitFor({ state: 'visible' })
     await page.evaluate(() => setViewMode('orig'))
     await match('orig', 2).waitFor({ state: 'visible' })
@@ -762,6 +783,25 @@ test('同一条引用跟随当前视图，中文版重开、返回、歧义、�
     await page.locator('#page-next').click()
     await page.waitForFunction(() => curPage === 4 && !activeRender)
     assert.equal((await saved()).p, 4)
+    await page.evaluate(() => setViewMode('orig'))
+    await page.locator('#mode-toggle').click()
+    await page.waitForSelector('#pdf-pages:not(.paged) .textLayer span')
+    await jump(3)
+    await match('orig').waitFor({ state: 'visible' })
+    await page.evaluate(() => { document.querySelector('#pdf-pane').scrollTop = 0 })
+    await page.waitForFunction(() => !visibleEvidence())
+    await wheelZoom(160, 110, -60)
+    assert.ok(await page.evaluate(() => document.querySelector('#pdf-pane').scrollTop < 100),
+      '滚离引用后缩放不会拉回旧页')
+    await jump(3)
+    await page.evaluate(() => {
+      document.querySelector('#pdf-pane').dispatchEvent(new WheelEvent('wheel', {
+        ctrlKey: true, clientX: 330, clientY: 300, deltaY: -40, cancelable: true,
+      }))
+      return jumpTo(2, 'Workers read the input.')
+    })
+    await page.waitForFunction(() => !gesture && activeEvidence?.page === 2 && activeEvidence.band.isConnected)
+    assert.equal(await match('orig', 3).count(), 0, '缩放期间换到另一条引用不会恢复旧高亮')
     assert.deepEqual(posts, [])
     assert.deepEqual(errors, [])
   } finally { await browser.close() }
