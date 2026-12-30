@@ -48,6 +48,8 @@ dsh plugin --profile web add @ggboy123/dsh-paper-reader@latest
 
 Open a paper and choose **视图 → 中文** (View → Chinese). On first use, the plugin sets up BabelDOC and translates the PDF using the current Harness model by default. It keeps the original file, so you can switch back to check figure captions, formulas and terminology.
 
+See the [optional BabelDOC patches and PDF comparisons](docs/evidence/babeldoc/README.md) for contents pages, covers, glossaries and Chinese emphasis. The default installer is unchanged.
+
 | Goal | How to do it |
 | --- | --- |
 | Look up a sentence | Select text in the original and click **译** to translate the selection. |
