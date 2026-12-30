@@ -366,9 +366,9 @@ test('V4 长文档滚动模式懒渲染：只画当前页，进入视口补画�
 
   // 模拟第 2 页远离视口：释放 canvas/TextLayer，恢复占位
   kids[1].getBoundingClientRect = () => ({top:3000,bottom:3800})
-  kids[1].firstChild.remove = () => kids[1].children.shift()
   ctx.__ios[0]([{ target: kids[1], isIntersecting: false, intersectionRatio: 0 }])
-  assert.equal(kids[1].children.some(c => c.tagName === 'CANVAS'), false, '远离视口后释放画布，保留定位层')
+  assert.equal(kids[1].children.length, 0, '远离视口后只留占位')
+  assert.equal(T.getEqByPage().has(2), false)
   assert.equal(kids[1].dataset.rendered, '0')
 })
 

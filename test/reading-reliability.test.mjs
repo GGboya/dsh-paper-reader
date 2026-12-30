@@ -780,6 +780,18 @@ test('同一条引用跟随当前视图，中文版重开、返回、歧义、�
     await match('orig').waitFor({ state: 'visible' })
     await page.evaluate(() => setViewMode('split'))
     for (const variant of ['orig', 'zh']) await match(variant).waitFor({ state: 'visible' })
+    await page.evaluate(() => {
+      setSyncScroll(false)
+      $('pdf-pane-zh').dispatchEvent(new WheelEvent('wheel', {
+        ctrlKey:true, clientX:800, clientY:310, deltaY:-60, cancelable:true,
+      }))
+    })
+    await page.waitForFunction(() => !gesture && !runningPaint.size && !pendingPaint.size)
+    for (const variant of ['orig','zh']) await match(variant).waitFor({state:'visible'})
+    await page.evaluate(() => setViewMode('orig'))
+    assert.ok(await page.evaluate(() => Math.abs(
+      document.querySelector('#pdf-pages .page').getBoundingClientRect().width - fitPaneWidth()) < 2),
+      '退出分屏时适宽恢复到整栏')
     await page.locator('#page-next').click()
     await page.waitForFunction(() => curPage === 4 && !activeRender)
     assert.equal((await saved()).p, 4)
@@ -854,4 +866,45 @@ test('段落索引绑定不可变译文版本，预览、重译、损坏和无�
   assert.deepEqual(await get(two.id), [])
   assert.ok(existsSync(join(rootDir, one.id, 'alignment.json')))
   assert.equal(await collectAlignment(work, '..'), null)
+})
+
+test('连续滚动 30 页后回收远页文本、批注和公式，返回时重建', {
+  skip: process.env.DPR_BROWSER ? false : '需要 Chromium 和 playwright-core',
+}, async () => {
+  const { createRequire } = await import('node:module')
+  const { chromium } = createRequire(import.meta.url)('playwright-core')
+  const browser = await chromium.launch({channel:process.env.DPR_BROWSER})
+  try {
+    const ref = {topic:'Browser', name:'LongScroll'}
+    const base = paper(ref.topic, ref.name, 'long')
+    const page = await browser.newPage({viewport:{width:1280,height:760}})
+    page.setDefaultTimeout(10000)
+    await page.setContent('<style>section+section{break-before:page}</style>' +
+      Array.from({length:30}, (_,i) => '<section>Chapter ' + (i+1) + '<br>' +
+        'The motor controller receives the input signal.<br>'.repeat(26) + '</section>').join(''))
+    await page.pdf({path:base+'.pdf',format:'A4'})
+    await api('highlights', {...ref,highlight:{body:'test',color:'green',quote:'Chapter',anchor:{page:1,start:0,end:7,doc:'orig'}}})
+    await page.goto('http://127.0.0.1:'+server.address().port+'/paper-reader/?'+new URLSearchParams(ref))
+    const visit = async n => {
+      const node = page.locator('#pdf-pages .page[data-page="'+n+'"]')
+      await node.evaluate(el => el.scrollIntoView({behavior:'instant'}))
+      await node.locator('.textLayer span').first().waitFor()
+    }
+    await page.waitForSelector('.hlLayer .hl-band')
+    const start = Date.now()
+    for (let n=2;n<=30;n++) await visit(n)
+    await page.waitForFunction(() => !resumeAt && !runningPaint.size && !pendingPaint.size)
+    const stats = await page.evaluate(() => ({
+      layers: document.querySelectorAll('#pdf-pages .textLayer').length,
+      spans: document.querySelectorAll('#pdf-pages .textLayer span').length,
+      geometry: EQ_BY_PAGE.size,
+    }))
+    console.log('30-page scroll', stats, Date.now()-start, 'ms')
+    assert.ok(stats.layers <= 5 && stats.spans <= 150 && stats.geometry <= 5)
+    assert.equal(await page.locator('#pdf-pages .page[data-page="1"] > :not(canvas)').count(),0)
+    assert.equal(await page.evaluate(() => EQ_BY_PAGE.has(1)),false)
+    await visit(1)
+    await page.waitForSelector('.hlLayer .hl-band')
+    assert.ok(await page.evaluate(() => EQ_BY_PAGE.has(1)))
+  } finally { await browser.close() }
 })

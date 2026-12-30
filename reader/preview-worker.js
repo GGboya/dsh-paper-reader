@@ -35,6 +35,7 @@ async function pump() {
       self.postMessage({i,bitmap},[bitmap])
       page.cleanup()
     }
+    if (!order.length) self.postMessage({complete:true})
   } catch (err) {
     self.postMessage({error:err.name})
   } finally { running = false }

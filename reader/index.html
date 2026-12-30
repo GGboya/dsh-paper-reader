@@ -3511,6 +3511,7 @@ function applyViewMode(mode) {
 
 async function setViewMode(mode) {
   cancelZoom()
+  const leavingSplit = viewMode === 'split' && mode !== 'split';
   const evidence = visibleEvidence();
   const position = !evidence && !openingPaper && pdfDoc ? livePos() : null;
   if (!applyViewMode(mode)) return;
@@ -3541,6 +3542,7 @@ async function setViewMode(mode) {
     toast('打开译文失败，已退回原文', 5000);
     return;
   }
+  if (leavingSplit && fitMode && viewMode === mode) await fitToWidth();
   await restore();
   schedulePreload();
 }
@@ -4683,8 +4685,11 @@ async function paintPage(page, div, viewport, token, entry, live = () => token =
   if (!live()) return
   if (entry) {
     const target = entry.div
+    // 引文色带使用页内百分比。只保留本页此刻仍挂载的色带，清除或切换过的引用不会复活。
+    const bands = Array.from(target.querySelectorAll?.('.evidenceLayer') || [])
     target.innerHTML = ''
     target.appendChild(canvas)
+    for (const layer of bands) target.appendChild(layer)
     target.appendChild(tl)
     div = target
   }
@@ -4807,7 +4812,7 @@ async function preparePreviews(lv) {
     const close = () => { worker.terminate(); lv.worker = null }
     worker.onerror = close
     worker.onmessage = ({data}) => {
-      if (data.error) { close(); return }
+      if (data.error || data.complete) { close(); return }
       if (!data.bitmap) return // PDF.js worker readiness/control message
       const e = lv.pages.get(data.i)
       if (!validView(lv) || !e) { data.bitmap.close();return }
@@ -4869,7 +4874,6 @@ function pumpPaint() {
     if (!live()) return
     e.page ??= await lv.doc.getPage(i)
     if (!live()) return
-    e.base ??= e.page.getViewport({ scale: 1 })
     e.vp = e.page.getViewport({ scale: lv.scale })
     const stage = document.createElement('div')
     appendPageVisuals(stage, e.vp)
@@ -4912,6 +4916,7 @@ function ensureLazyPage(i, lv = lazyView, rank = -1) {
   if (!j) {
     j = { i: +i, e, lv, rank }
     j.promise = new Promise(resolve => { j.resolve = resolve })
+    lv.resident.add(+i)
     pendingPaint.set(e, j)
   } else j.rank = Math.min(j.rank, rank)
   pumpPaint()
@@ -4919,10 +4924,19 @@ function ensureLazyPage(i, lv = lazyView, rank = -1) {
 }
 function unrenderLazyPage(i, lv = lazyView) {
   const e = lv?.pages.get(+i)
-  if (!e) return
+  if (!e || e.pins || (pendingPaint.get(e) || e.job)?.rank < 0) return
   abortPage(e)
-  if (!e.div.firstChild) return
-  if (e.div.firstChild.tagName === 'CANVAS') e.div.firstChild.remove()
+  lv.resident.delete(+i)
+  const canvas = e.div.querySelector('canvas')
+  if (canvas) canvas.width = canvas.height = 0
+  e.div.innerHTML = ''
+  if (e.div.dataset.doc === 'orig' && !lv.hidden) EQ_BY_PAGE.delete(+i)
+  if (activeEvidence?.page === +i) {
+    const bands = activeEvidence.bands.filter(b => b.isConnected)
+    activeEvidence = bands.length ? { ...activeEvidence, bands, band: bands[0] } : null
+  }
+  e.page?.cleanup?.()
+  e.page = null // 保留轻量 viewport，窗口改变时需要首张纸的宽度
 
   e.div.dataset.rendered = '0'
   e.rendered = false
@@ -4930,13 +4944,14 @@ function unrenderLazyPage(i, lv = lazyView) {
 function trimCanvases() {
   let pixels = 0
   const cold = []
-  for (const lv of paneViews.values()) for (const [i, e] of lv.pages) {
+  for (const lv of paneViews.values()) for (const i of lv.resident) {
+    const e = lv.pages.get(i)
     if (!e.div.firstChild) continue
     const c = e.div.querySelector('canvas')
     if (!c) continue
     const size = c.width * c.height
     pixels += size
-    if (!e.visible) cold.push({lv, i, size, used: e.used || 0})
+    if (!e.visible && !e.pins && !e.job && !pendingPaint.has(e)) cold.push({lv, i, size, used: e.used || 0})
   }
   for (const item of cold.sort((a,b) => a.used - b.used)) {
     if (pixels <= 32_000_000) break
@@ -4948,14 +4963,29 @@ function refreshPages(lv, visibleOnly = false) {
   if (!validView(lv) || !lv.pane.clientHeight || gesture || lv.hidden) return
   const r = lv.pane.getBoundingClientRect()
   const h = lv.pane.clientHeight
-  const jobs = []
-  for (const [i, e] of lv.pages) {
-    const b = e.div.getBoundingClientRect()
+  // 页面按纵向排列。二分定位预取区的起点，只测量附近页和待回收页。
+  const jobs = [], rects = new Map()
+  const rect = i => {
+    if (!rects.has(i)) rects.set(i, lv.pages.get(i).div.getBoundingClientRect())
+    return rects.get(i)
+  }
+  let lo = 0, hi = lv.order.length
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1
+    if (rect(lv.order[mid]).bottom < r.top - h * .8) lo = mid + 1
+    else hi = mid
+  }
+  for (let k = lo; k < lv.order.length; k++) {
+    if (rect(lv.order[k]).top > r.bottom + h * .8) break
+  }
+  for (const i of lv.resident) rect(i)
+  for (const [i, b] of rects) {
+    const e = lv.pages.get(i)
     const gap = Math.max(r.top - b.bottom, b.top - r.bottom)
     e.visible = gap < 0
     // 查找、目录和引文会先请求远处页的文本层再滚动。视口刷新不能取消显式定位。
-    if ((pendingPaint.get(e) || e.job)?.rank < 0) continue
-    if (gap > 2*h) unrenderLazyPage(i, lv)
+    if (e.pins || (pendingPaint.get(e) || e.job)?.rank < 0) continue
+    if (gap > 2*h && lv.resident.has(i)) unrenderLazyPage(i, lv)
     else if (gap > h * .8) abortPage(e)
     else if (!visibleOnly || e.visible) {
       if (e.visible) e.used = Date.now()
@@ -4966,6 +4996,8 @@ function refreshPages(lv, visibleOnly = false) {
 }
 function setupLazyObserver(lv) {
   if (paneViews.get(lv.container) === lv) return
+  lv.order = [...lv.pages.keys()]
+  lv.resident = new Set(lv.order.filter(i => lv.pages.get(i).div.firstChild))
   paneViews.set(lv.container, lv)
   if (lv.container === $('pdf-pages')) lazyView = lv
   if (lv.hidden) return
@@ -5221,7 +5253,6 @@ async function commitZoom(g) {
   if (gesture !== g) return
   clearTimeout(g.timer)
   crafFn(g.frame)
-  const evidence = visibleEvidence(), seq = evidenceSeq
   gesture = null
   pausePreviews(false)
   clearTimeout(quietTimer)
@@ -5238,7 +5269,9 @@ async function commitZoom(g) {
       const d = e.div
       d.style.width = parseFloat(d.style.width)*ratio+'px'
       d.style.height = parseFloat(d.style.height)*ratio+'px'
-      for (const node of d.children) node.style.zoom = (parseFloat(node.style.zoom)||1)*ratio
+      for (const node of d.children) {
+        if (!node.classList.contains('evidenceLayer')) node.style.zoom = (parseFloat(node.style.zoom)||1)*ratio
+      }
       e.rendered = false
       d.dataset.rendered = '0'
     }
@@ -5250,11 +5283,6 @@ async function commitZoom(g) {
   if (viewMode === 'split' && syncScroll && pageMode === 'scroll') alignSplit(splitCols().find(c => c.pane === g.source.pane))
   const done = g.anchors.map(a => refreshPages(a.lv, true))
   await Promise.all(done)
-  // 只重绘仍有效的引文，避免 jumpTo 改变滚动位置或覆盖后来的引文。
-  if (!gesture && evidence && evidence === activeEvidence && seq === evidenceSeq &&
-      evidence.mode === viewMode && evidence.paper === current && !evidence.band.isConnected) {
-    await highlightEvidence(evidence.page, evidence.q, evidence.hints, true, true).catch(() => {})
-  }
   if (!gesture) {
     pumpPaint()
     for (const v of paneViews.values()) {
@@ -5531,9 +5559,12 @@ document.addEventListener('mousedown', e => {
 // 只有当前仍在眼前的引文才跟随视图变化，手动滚走后缩放不能把人拉回去。
 function visibleEvidence() {
   const item = activeEvidence;
-  if (!item || !item.band.isConnected || item.paper !== current) return null;
-  const rect = item.band.getBoundingClientRect(), pane = $('pdf-pane').getBoundingClientRect();
-  return rect.top < pane.bottom && rect.bottom > pane.top ? item : null;
+  if (!item || item.paper !== current) return null;
+  return item.bands.some(band => {
+    const pane = band.closest('#pdf-pane, #pdf-pane-zh')?.getBoundingClientRect();
+    const rect = band.getBoundingClientRect();
+    return pane && rect.top < pane.bottom && rect.bottom > pane.top;
+  }) ? item : null;
 }
 function evidenceNotice(msg, ms) {
   activeEvidence.notice = msg;
@@ -5693,13 +5724,12 @@ async function previewCitation(topic, name, page, q, hints = {}) {
     kind: !zh && right.length ? (hints.chunk && result.retrieved ? 'excerpt' : 'exact') : result.kind };
 }
 
-async function highlightEvidence(page, q, hints, quiet, repaint = false) {
+async function highlightEvidence(page, q, hints, quiet) {
   const alive = evidenceGuard();
   const result = await resolveEvidence(page, q, hints, false, alive);
   if (!result || !alive() || !result.div.isConnected || result.div !== origPageNode(page)) return false;
   const { div, zhDiv, kind } = result;
   if (result.nearby !== undefined) {
-    if (repaint) return false;
     const pane = $('pdf-pane'), rect = div.getBoundingClientRect();
     pane.scrollTo({ top: pane.scrollTop + rect.top - pane.getBoundingClientRect().top +
       rect.height * result.nearby - pane.clientHeight / 2, behavior: 'instant' });
@@ -5722,20 +5752,17 @@ async function highlightEvidence(page, q, hints, quiet, repaint = false) {
     }
     return true;
   }
-  if (repaint) {
-    if (gesture) return false;
-    for (const node of [div, zhDiv]) node?.querySelector('.evidenceLayer')?.remove();
-  }
-  let band = null;
+  const bands = [];
   for (const [node, hits] of [[div, result.first], [zhDiv, result.second]]) {
     for (const hit of hits) {
       const painted = globalThis.dprEvidence.paint(node, hit, hlLineRects);
-      if (!band) band = painted;
+      if (painted) bands.push(painted);
     }
   }
+  const band = bands[0];
   if (!band) return false;
-  activeEvidence = { paper: current, mode: viewMode, page, q, hints, band };
-  if (!repaint) centerEvidence(band);
+  activeEvidence = { paper: current, mode: viewMode, page, q, hints, band, bands };
+  centerEvidence(band);
   if (!quiet) {
     const message = kind === 'excerpt' ? '已标出引用片段的节选，请核对上下文。' :
       kind === 'estimate' ? evidenceMessages.estimate :
@@ -5759,21 +5786,29 @@ async function jumpTo(page, q, options = {}) {
     const p = doc && Math.min(requested, doc.numPages);
     if (p && pageMode === 'paged' && p !== curPage) { curPage = p; await rerender(); }
     if (p && origPageNode(p)) {
-      if (lazyView) await ensureLazyPage(p);
-      const right = viewMode === 'split' && paneViews.get($('pdf-pages-zh'));
-      if (right && seq === evidenceSeq && pdfDoc === doc) await ensureLazyPage(p, right);
-      if (activeRender) await activeRender.catch(() => {});
-      if (seq !== evidenceSeq || pdfDoc !== doc) return;
-      if (p !== requested) toast('引用页码超出当前文档范围，已跳至末页。', 4000);
-      else if (q || hints.values?.length || hints.label || hints.includes || hints.fragments?.length) {
-        try { if (await highlightEvidence(p, q, hints, quiet)) return; } catch { /* 无文字层或原文加载失败时退回页码 */ }
+      // 跨栏匹配需等待另一列和段落索引，直到定位结束都不能回收目标页。
+      const pinned = [...paneViews.values()].map(v => v.pages.get(p)).filter(Boolean);
+      for (const e of pinned) e.pins = (e.pins || 0) + 1;
+      try {
+        if (lazyView) await ensureLazyPage(p);
+        const right = viewMode === 'split' && paneViews.get($('pdf-pages-zh'));
+        if (right && seq === evidenceSeq && pdfDoc === doc) await ensureLazyPage(p, right);
+        if (activeRender) await activeRender.catch(() => {});
         if (seq !== evidenceSeq || pdfDoc !== doc) return;
-        const reason = q ? (viewMode === 'zh' ? '未能可靠匹配中文译句' : '未能唯一定位引文') : '本页没有可唯一匹配的内容';
-        toast(reason + '，已跳到第 ' + p + ' 页。', 4000);
+        if (p !== requested) toast('引用页码超出当前文档范围，已跳至末页。', 4000);
+        else if (q || hints.values?.length || hints.label || hints.includes || hints.fragments?.length) {
+          try { if (await highlightEvidence(p, q, hints, quiet)) return; } catch { /* 无文字层或原文加载失败时退回页码 */ }
+          if (seq !== evidenceSeq || pdfDoc !== doc) return;
+          const reason = q ? (viewMode === 'zh' ? '未能可靠匹配中文译句' : '未能唯一定位引文') : '本页没有可唯一匹配的内容';
+          toast(reason + '，已跳到第 ' + p + ' 页。', 4000);
+        }
+        if (pageMode === 'paged') flashPage();
+        else jumpToPage(p);
+        return;
+      } finally {
+        for (const e of pinned) e.pins--;
+        if (!gesture) for (const lv of paneViews.values()) refreshPages(lv);
       }
-      if (pageMode === 'paged') flashPage();
-      else jumpToPage(p);
-      return;
     }
     await new Promise((r) => setTimeout(r, 100));
   }
@@ -7006,8 +7041,13 @@ const crafFn = (id) => { if (typeof window.cancelAnimationFrame === 'function') 
  *  pages: [{page, offsetTop, offsetHeight}]，按 DOM 序。 */
 function anchorOf(pages, scrollTop) {
   if (!pages || !pages.length) return null;
-  let page = pages[pages.length - 1];
-  for (const p of pages) { if (p.offsetTop + p.offsetHeight > scrollTop) { page = p; break; } }
+  let lo = 0, hi = pages.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1, p = pages[mid];
+    if (p.offsetTop + p.offsetHeight > scrollTop) hi = mid;
+    else lo = mid + 1;
+  }
+  const page = pages[lo];
   return { page: page.page, ratio: (scrollTop - page.offsetTop) / Math.max(1, page.offsetHeight) };
 }
 
@@ -7017,7 +7057,8 @@ function syncTargetOf(anchor, targetPages, srcPageCount) {
   if (!anchor || !targetPages || !targetPages.length) return null;
   const n = targetPages.length;
   let mismatch = false;
-  let idx = targetPages.findIndex((p) => p.page === anchor.page);
+  const direct = anchor.page - 1;
+  let idx = targetPages[direct]?.page === anchor.page ? direct : targetPages.findIndex((p) => p.page === anchor.page);
   if (idx < 0) {
     mismatch = true;
     idx = Math.min(n - 1, Math.max(0, Math.round((anchor.page - 1) * n / Math.max(1, srcPageCount | 0))));
@@ -7030,6 +7071,14 @@ function syncTargetOf(anchor, targetPages, srcPageCount) {
 
 /** 一列的页几何（DOM 序）。 */
 function columnPages(box) {
+  // 只缓存节点引用，坐标按需读取；分屏滚动每帧无需遍历并测量两列所有页面。
+  const lv = paneViews.get(box);
+  if (lv && validView(lv) && lv.order.length === box.children.length) {
+    return lv.geometry ??= lv.order.map(page => {
+      const { div } = lv.pages.get(page);
+      return { page, get offsetTop() { return div.offsetTop }, get offsetHeight() { return div.offsetHeight } };
+    });
+  }
   // 懒渲染的占位页和跳转时暂时带有其他 class 的页也有完整几何，漏掉会把位置记到下一页。
   return [...box.children].filter((c) => c.classList.contains('page'))
     .map((d) => ({ page: +d.dataset.page || 1, offsetTop: d.offsetTop, offsetHeight: d.offsetHeight }));
