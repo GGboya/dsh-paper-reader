@@ -33,18 +33,25 @@
     }
   }
 
-  // 只接受唯一命中。第二次匹配仅处理英文字母之间的排版断词，保留负号和数字范围。
-  function exact(rows, quote) {
+  // 只接受唯一命中。兼容排版断词，保留负号、数字区间和同一行内的字母数字连字符。
+  function exact(rows, quote, anchor, indexed) {
     let needle = clean(quote)
     if (!needle || needle.length > 8192) return null
-    const page = index(rows)
+    const page = indexed ? { ...indexed } : index(rows)
     let start = page.text.indexOf(needle)
-    if (start < 0) {
-      const hyphens = /(?<=[a-z])[-‐](?=[a-z])/g
+    const hyphens = /(?<=[a-z])[-‐](?=[a-z])/g
+    const joined = start < 0 || (anchor && page.text.indexOf(needle, start + 1) >= 0)
+    if (joined) {
       needle = needle.replace(hyphens, '')
       const offsets = []
       let prev = 0
-      page.text = page.text.replace(hyphens, (_, i) => {
+      page.text = page.text.replace(/(?<=[a-z])[-‐](?=[a-z0-9])/g, (dash, i) => {
+        if (/\d/.test(page.text[i + 1])) {
+          // 转录会合并跨行的型号，如 ABC-\n12B。只在长原句内恢复这种明确的行末断词。
+          const a = page.offsets[i].row, b = page.offsets[i + 1].row
+          if (!anchor || needle.length < 40 || b.y - a.y < .006 ||
+              !/[A-Z][A-Za-z]*[A-Z][A-Za-z]*-$/.test(a.str) || !/^\d[\d/]*[A-Za-z]/.test(b.str)) return dash
+        }
         for (let j = prev; j < i; j++) offsets.push(page.offsets[j])
         prev = i + 1
         return ''
@@ -52,7 +59,23 @@
       page.offsets = offsets.concat(page.offsets.slice(prev))
       start = page.text.indexOf(needle)
     }
-    if (start < 0 || page.text.indexOf(needle, start + 1) >= 0) return null
+    if (start < 0) return null
+    if (page.text.indexOf(needle, start + 1) >= 0) {
+      // 同一行内容可能在表格、对照实验或附录中出现多次。须连同工具给出的上下文唯一命中。
+      if (!anchor) return null
+      const key = s => joined ? clean(s).replace(hyphens, '') : clean(s)
+      const before = key(anchor.before), after = key(anchor.after)
+      start = -1
+      for (const length of [160, Math.max(before.length, after.length)]) {
+        const left = before.slice(-length), full = left + needle + after.slice(0, length)
+        const pos = page.text.indexOf(full)
+        if (pos >= 0 && page.text.indexOf(full, pos + 1) < 0) {
+          start = pos + left.length
+          break
+        }
+      }
+      if (start < 0) return null
+    }
     return span(page, start, start + needle.length)
   }
 
@@ -103,6 +126,113 @@
     return choices.size === 1 ? choices.values().next().value : ''
   }
 
+  // 论文常用英文小数词写区间，回答用数字，译文则可能用汉字。只认完整的非负整数区间。
+  const smallNumbers = 'zero one two three four five six seven eight nine ten'.split(' ')
+  const hanNumbers = '零一二三四五六七八九十'
+  function* numberRanges(text) {
+    const digit = s => /^\d+$/.test(s) ? s : Math.max(smallNumbers.indexOf(s.toLowerCase()), hanNumbers.indexOf(s))
+    for (const m of text.matchAll(/(?<![.\w−–零一二三四五六七八九十百千万-])(\d+|[a-z]+|[零一二三四五六七八九十])\s*(?:\bto\b|[至到–~-])\s*(\d+|[a-z]+|[零一二三四五六七八九十])(?![\w零一二三四五六七八九十百千万]|\.\d)/gi)) {
+      const from = digit(m[1]), to = digit(m[2])
+      if (from >= 0 && to >= 0) yield { key: from + '~' + to, at: m.index }
+    }
+  }
+
+  // 优先沿句子边界截取，遇到长句、表格、分号列表时保留命中处和两侧的完整单词。
+  function clipPassage(text, focus) {
+    const limit = 300
+    if (text.length <= limit) return text.trim()
+    let start = Math.max(0, Math.min(focus - 90, text.length - limit))
+    if (start) {
+      const prior = text.slice(start, focus)
+      const boundary = prior.search(/(?<=[;；。!?])\s*|\s+(?=\(\d+\))/u)
+      const space = prior.search(/\s/u)
+      start += boundary >= 0 ? boundary : Math.max(0, space)
+    }
+    let part = text.slice(start, start + limit)
+    if (start + limit < text.length) {
+      const boundary = Math.max(part.lastIndexOf(';'), part.lastIndexOf('。'), part.lastIndexOf('. '))
+      if (boundary >= Math.max(focus - start, 100)) part = part.slice(0, boundary + 1)
+      else if (part.lastIndexOf(' ') > focus - start) part = part.slice(0, part.lastIndexOf(' '))
+    }
+    return part.trim()
+  }
+
+  // 旧记录的编号只能确定片段。多次检索同一块可能给出不同原句，不能据查询词选一句。
+  // 只在本块内挑选节选。没有明显线索时保留整块，最终都要在实际 PDF 中唯一命中。
+  function passageExcerpt({ chunk, fragments, values = [], hasTerm, includes }, original = [], translation = []) {
+    if (!chunk || !fragments?.length || fragments.length >= 24) return ''
+    const body = fragments[0].body
+    if (!body || body.length > 4000 || fragments.some(f => f.chunk !== chunk || f.body !== body)) return ''
+    const text = body.replace(/\s+/gu, ' ').trim()
+    if (clean(text).length < 24) return ''
+    if (!globalThis.Intl?.Segmenter) return text
+    const numbers = new Set(values.map(normalizeValue))
+    // 译文只参与节选排序。仅使用已打开的同页译文，不能用相近坐标直接生成高亮。
+    const local = []
+    if (translation.length && hasTerm) {
+      const zh = index(translation)
+      const words = new Intl.Segmenter('zh', { granularity: 'word' })
+      for (const m of zh.text.matchAll(/[^。！？]+/gu)) {
+        if (m[0].length > 320) continue
+        const shared = new Set()
+        for (const { segment } of words.segment(m[0])) {
+          if (/^\p{Script=Han}{2,}$/u.test(segment) && hasTerm(segment) &&
+              !/^(?:可以|通过|我们|一个|进行|这种|论文|方法|模型|使用|此外|如何|结果|作者)$/u.test(segment)) shared.add(segment)
+        }
+        if (shared.size < 2) continue
+        const hit = span(zh, m.index, m.index + m[0].length)
+        local.push({ hit, score: shared.size })
+      }
+    }
+    let best = '', score = 0
+    const sentences = new Intl.Segmenter('en', { granularity: 'sentence' })
+    // 把分号枚举分开，避免长列表只显示第一项。摘要前的作者信息单列。
+    const page = local.length ? index(original) : null
+    const prose = body.replace(/(?<=[;；])\s*(?=\(\d+\)|[A-Z]\))/gu, '\n\n')
+    for (const block of prose.split(/\n\n+|^(?:abstract|摘\s*要)[ \t]*$/im)) {
+      for (const { segment } of sentences.segment(block.replace(/\s+/gu, ' '))) {
+        if (clean(segment).length < 20) continue
+        const cues = new Map()
+        function add(key, at, weight) {
+          if (!cues.has(key)) cues.set(key, { at, weight })
+        }
+        for (const m of segment.matchAll(numericPattern)) {
+          if (numbers.has(normalizeValue(m[0]))) add(m[0], m.index, 5)
+        }
+        if (hasTerm) {
+          for (const { key, at } of numberRanges(segment)) if (hasTerm(key)) add(key, at, 8)
+          for (const m of segment.matchAll(/\b[A-Za-z][A-Za-z0-9-]{2,}\b/g)) {
+            if (hasTerm(m[0])) add(m[0].toLowerCase(), m.index, m[0].includes('-') ? 3 : 1)
+          }
+        }
+        if (includes && includes(clean(segment))) add('literal', 0, 12)
+        let total = 0, focus = 0, strongest = 0
+        for (const { weight, at } of cues.values()) {
+          total += weight
+          if (weight > strongest) { strongest = weight; focus = at }
+        }
+        if (local.length) {
+          const source = exact(original, segment, null, page)
+          let overlap = 0
+          if (source) for (const { hit, score } of local) {
+            const delta = Math.abs(source.y - hit.y)
+            if (delta < .055 && hit.x < source.right && hit.right > source.x) {
+              overlap = Math.max(overlap, score * (1 - delta / .055))
+            }
+          }
+          total += overlap
+        }
+        if (total > score) {
+          score = total
+          best = clipPassage(segment.trimEnd(), focus)
+        }
+      }
+    }
+    // 无法细分时保留片段范围。首页优先展示摘要正文，避免预览被作者单位占满。
+    const abstract = body.split(/^(?:abstract|摘\s*要)[ \t]*$/im)[1]?.trim()
+    return best || (abstract && clean(abstract).length >= 24 ? abstract.replace(/\s+/gu, ' ') : text)
+  }
+
   function hintMatches(rows, { label, includes, values = [] }) {
     const title = label && caption(rows, label)
     if (title) return { hits: [title], kind: 'caption' }
@@ -112,7 +242,7 @@
     return { hits: result.hits, kind: result.sentence ? 'sentence' : 'number' }
   }
 
-  function excerpt(hit) {
+  function excerpt(hit, limit = 360) {
     const text = hit.rows.map((r, i) => {
       const s = r.str.slice(r === hit.first.row ? hit.first.offset : 0, r === hit.last.row ? hit.last.end : undefined)
       const prev = hit.rows[i - 1]
@@ -120,7 +250,15 @@
       return gap && /[A-Za-z0-9]$/.test(prev.str) && /^[a-zA-Z0-9]/.test(s) ? ' ' + s : s
     // 部分 PDF 将汉字编码为康熙部首。只规整部首和拉丁合字，保留科学记号里的上下标。
     }).join('').normalize('NFC').replace(/[\u2f00-\u2fd5\ufb00-\ufb06]/gu, ch => ch.normalize('NFKC')).replace(/\s+/gu, ' ').trim()
-    return text.length > 360 ? text.slice(0, 359) + '…' : text
+    return text.length > limit ? text.slice(0, limit - 1) + '…' : text
+  }
+
+  // PDF 字体切换可能吞掉词间空格。仅当非空白字符逐字相同时沿用转录里的分词。
+  function sourceExcerpt(hit, quote) {
+    if (quote && quote.length <= 440 && hitText(hit).replace(/\s/g, '') === quote.replace(/\s/g, '')) {
+      return quote.replace(/\s+/gu, ' ').trim()
+    }
+    return excerpt(hit, quote?.length > 360 ? 480 : 360)
   }
 
   // 只在连续的同栏正文里扩展到完整句。按原 PDF 节点和字符偏移核对，不能重新搜一个相似数字。
@@ -233,6 +371,7 @@
     const text = s.normalize('NFKC').replace(/[−–]/g, '-').replace(/(?<=\d),(?=\d{3}\b)/g, '').replace(/\s+%/g, '%')
     const numbers = text.match(/-?\d+(?:\.\d+)?%?/g) || []
     const terms = text.match(/\b(?:[A-Z]{3,}|[A-Z][a-z]+[A-Z][A-Za-z]+)\b/g) || []
+    for (const { key } of numberRanges(text)) terms.push(key)
     for (const m of text.matchAll(/(?:\bfig(?:ure)?\.?|图)\s*(\d+(?:\.\d+)*)\s*\(\s*([a-z])\s*\)/gi)) {
       terms.push('图' + m[1] + '(' + m[2].toLowerCase() + ')')
     }
@@ -372,6 +511,21 @@
     return original && !anchored && !numbers.length ? alignedPassage(rows, source) : null
   }
 
+  // 字体替换或缩放后，透明文本层的实际行宽可能与画布相差几个字。仅校正临时色带。
+  const pdfWidths = new WeakMap()
+  function rememberWidths(spans, items, viewport) {
+    if (!spans || viewport.rotation || !viewport.width) return
+    let i = 0
+    for (const item of items) {
+      if (item.str === undefined) continue
+      const el = spans[i++]
+      if (!el || el.textContent !== item.str) return
+      if (item.dir === 'ltr' && item.width > 0 && item.str.length > 1 && !item.transform[1]) {
+        pdfWidths.set(el, item.width * viewport.scale / viewport.width)
+      }
+    }
+  }
+
   function visible(div) {
     const layer = div?.querySelector('.textLayer')
     const rect = layer?.getBoundingClientRect()
@@ -380,8 +534,10 @@
     const rows = []
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
       const r = node.parentElement.getBoundingClientRect()
+      const scale = pdfWidths.get(node.parentElement) * rect.width / r.width
       rows.push({ node, str: node.nodeValue, x: (r.left - rect.left) / rect.width,
-        y: (r.bottom - rect.top) / rect.height, w: r.width / rect.width })
+        y: (r.bottom - rect.top) / rect.height, w: r.width / rect.width,
+        correction: scale > .8 && scale < 1.2 ? scale : 1 })
     }
     return rows
   }
@@ -411,6 +567,11 @@
       range.setStart(row.node, row === hit.first.row ? hit.first.offset : 0)
       range.setEnd(row.node, row === hit.last.row ? hit.last.end : row.str.length)
       for (const r of lineRects(range.getClientRects(), base)) {
+        if (row.correction && row.correction !== 1) {
+          const x = row.x * base.width
+          r.left = x + (r.left - x) * row.correction
+          r.width *= row.correction
+        }
         const band = document.createElement('span')
         band.className = 'dpr-hl'
         for (const key of ['left', 'width', 'top', 'height']) {
@@ -424,5 +585,5 @@
     return layer.firstChild
   }
 
-  globalThis.dprEvidence = { exact, complete, hitText, excerpt, retrievedQuote, hintMatches, numericPattern, numeric, numericContext, wording, caption, mapped, translated, visible, originalPage, paint }
+  globalThis.dprEvidence = { exact, complete, hitText, excerpt, sourceExcerpt, retrievedQuote, passageExcerpt, hintMatches, numericPattern, numeric, numericContext, wording, caption, mapped, translated, rememberWidths, visible, originalPage, paint }
 })()

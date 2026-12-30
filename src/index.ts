@@ -14,7 +14,7 @@ export const inject = ['tools']
 
 export function apply(ctx: Context, config: PluginConfig = {}) {
   registerTools(ctx, config)
-  console.log(`[dsh-paper-reader] registered tools: list_papers, transcribe_pdf, search_paper, study_progress, study_update`)
+  console.log(`[dsh-paper-reader] registered tools: list_papers, transcribe_pdf, search_paper, check_paper_citations, study_progress, study_update`)
 
   // dsh 0.2 / 0.3 的提示词服务是可选能力。自定义完整 persona 仍由宿主优先处理。
   ctx.inject(['systemPrompt'], scope => {

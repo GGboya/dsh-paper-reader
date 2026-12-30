@@ -85,6 +85,42 @@ export interface SearchHit {
   page: number | null
 }
 
+/** 整篇概览一次取材。选原有分块，不拼接或重新编号，细节仍走普通检索。 */
+export function overviewChunks(chunks: Chunk[], pages: PageSpan[] | null, k: number): SearchHit[] {
+  const end = chunks.findIndex(c => /^[ \t#\d.]*(?:references|bibliography|参考文献)[ \t]*$/im.test(c.text))
+  const body = end > 0 ? chunks.slice(0, end) : chunks
+  const chosen = new Set<Chunk>()
+  const pick = (chunk?: Chunk) => {
+    if (chunk && chosen.size < k) chosen.add(chunk)
+  }
+  // 不依赖固定页序。标题优先，缺少标准标题时按内容特征和原文位置补齐。
+  pick(body.find(c => /\babstract\b|摘\s*要/i.test(c.text)) ?? body[0])
+  const sections = [
+    [/\b(?:results?|findings|evaluation)\b|实验结果|研究结果/i, /\d(?:%|％|\.\d)/, /\b(?:outperform\w*|achieve\w*|improv\w*)\b|优于|提升/i, /\bvs\.|\bcompared (?:to|with)\b|相比/i],
+    [/\b(?:methods?|approach|framework|model)\b|方法|框架/i, /\bwe (?:propose|present|introduce|develop)\b|本文提出|我们提出/i],
+    [/\b(?:limitations?|failures?|weakness\w*|drawbacks?)\b|局限|不足|失败/i, /\b(?:errors?|fails?|challeng\w*)\b|错误|挑战/i, /\d[%％]|\bdue to\b|导致|原因/i],
+    [/\b(?:conclusions?|discussion|contributions?)\b|结论|总结|主要贡献/i, /^[ \t#\d.]*(?:conclusions?|discussion|结论|总结)[ \t]*$/im],
+    [/\b(?:experiments?|evaluat\w*|benchmarks?)\b|实验|评测/i, /\b(?:outperform\w*|improv\w*)\b|优于|提升/i, /\d[%％]/, /\bperformance\b|性能/i],
+  ]
+  for (const signals of sections) {
+    if (chosen.size >= k) break
+    let best: Chunk | undefined, score = 0
+    for (const c of body) {
+      if (chosen.has(c)) continue
+      const weight = signals.filter(pattern => pattern.test(c.text)).length
+      if (weight > score) { best = c; score = weight }
+    }
+    pick(best)
+  }
+  for (let i = 0; i < k; i++) pick(body[Math.floor(i * body.length / k)])
+  for (const c of body) {
+    if (chosen.size >= k) break
+    pick(c)
+  }
+  return [...chosen].sort((a, b) => a.index - b.index)
+    .map(chunk => ({ chunk, score: 0, page: pageForOffset(pages, chunk.start) }))
+}
+
 /** 关键词检索：按词项出现频次 × 词长打分，top-k 后按原文顺序返回（移植 pdfqa）。 */
 export function searchChunks(chunks: Chunk[], pages: PageSpan[] | null, query: string, k = 5): SearchHit[] {
   const phrase = query.toLowerCase().trim().replace(/\s+/g, ' ')
@@ -120,13 +156,18 @@ function countOccurrences(haystack: string, needle: string): number {
 }
 
 /** 格式化检索结果给模型消费（带页码 + 片段编号）。 */
-export function formatHits(hits: (SearchHit & { citation?: string | undefined; quote?: string | undefined })[], totalChunks: number, query: string): string {
+export function formatHits(hits: (SearchHit & { citation?: string | undefined; quote?: string | undefined; units?: (string | null)[] })[], totalChunks: number, query: string): string {
   if (hits.length === 0) {
     return `没有找到与 "${query}" 相关的片段，请换关键词（建议用英文术语或章节号）`
   }
   const parts = [`共 ${totalChunks} 个片段，以下按原文顺序返回最相关的 ${hits.length} 个：\n`]
   for (const h of hits) {
     const where = h.page != null ? `（第 ${h.page} 页）` : ''
+    if (h.units?.length && h.page != null) {
+      const lines = h.units.map((line, i) => line === null ? '…' : `〔引文 ${h.chunk.index}.${i + 1}〕 ${line}`)
+      parts.push(`=== 片段 ${h.chunk.index}/${totalChunks}${where} ===\n${lines.join('\n')}\n`)
+      continue
+    }
     if (h.citation) parts.push('可引用 ' + h.citation + (h.quote ? ' 对应原句「' + h.quote + '」' : '（仅定位到页）'))
     parts.push(`=== 片段 ${h.chunk.index}/${totalChunks}${where} ===\n${h.chunk.text}\n`)
   }

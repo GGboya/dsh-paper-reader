@@ -71,13 +71,13 @@ Open the [MapReduce paper](https://research.google/pubs/mapreduce-simplified-dat
 
 > How much longer did the sort take with backup tasks disabled? Cite the experimental results in the paper.
 
-1. **Preview the source.** Once the answer is complete, hover over the book icon next to the figure or focus it with Tab. Check the paper, page and passage. Press Esc to dismiss the preview.
+1. **Preview the source.** Once the answer is complete, hover over the book icon next to the figure or focus it with Tab. Even when the answer paraphrases the paper, you can preview the sentence or data row it cites. Press Esc to dismiss the preview.
 2. **Read the evidence.** Click the book to see the passage highlighted in the PDF tab. Follow citations in Chinese when reading the translation or in English when reading the original. Different quotes on the same page can lead to different highlights.
 3. **Resume reading.** Click the back arrow beside the page number to return from Section 5.4 on page 10 to Figure 3 on page 9.
 
 To compare papers, select a passage and click **提问** (Ask). Switch the scope from the current paper to its topic, including subtopics. The reader lists papers it truncated or omitted to fit the context window.
 
-> The demo uses an existing translation and a locally replayed exchange. It skips the translation wait. Models can omit citations or choose the wrong source. The reader labels estimated matches in older translations and falls back to the page or approximate location when it cannot verify a sentence.
+> The demo uses an existing translation and a locally replayed exchange. It skips the translation wait. Models can omit citations or choose the wrong source. Older answers may identify only a passage. The reader labels excerpts and estimated matches in older translations and falls back to the page or approximate location when it cannot verify a sentence.
 
 Enable MinerU to search scanned pages and use **Click to cite a formula** to include LaTeX in a question. Embeddings enable semantic search. A guided reading preset offers step-by-step practice. See the [user guide](docs/features_EN.md) for setup, costs and limitations.
 

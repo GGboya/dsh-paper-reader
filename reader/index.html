@@ -620,6 +620,7 @@
   @media (max-width: 520px) { #cfg-provider-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .cfg-modes { flex-direction: column; } }
 
   #toast { position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%); background: rgba(30,30,30,.92); color: #fff; padding: 8px 16px; border-radius: 8px; font-size: 13px; display: none; z-index: 99; max-width: 70%; }
+  #toast .show-source { margin-left: 8px; padding: 3px 6px; color: #c3ddff; background: transparent; border: 0; font: inherit; white-space: nowrap; text-decoration: underline; cursor: pointer; }
   /* ---------- 深色模式（方案 §A2.1；设置项 §A2.3）----------
      ⚠️ 滤镜只挂 `canvas`，**绝不挂 `.page`**：挂 .page 会连 `.eqLayer` 的热区描边与
      `.textLayer ::selection` 一起反转（热区框变怪色、选中高亮从蓝变橙），
@@ -4662,7 +4663,9 @@ async function paintPage(page, div, viewport, token) {
   if (token !== renderToken) return;
   // pdf.js 6.x: renderTextLayer() 移除，改 TextLayer 类
   try {
-    await new pdfjsLib.TextLayer({ textContentSource: tc, container: tl, viewport }).render();
+    const textLayer = new pdfjsLib.TextLayer({ textContentSource: tc, container: tl, viewport });
+    await textLayer.render();
+    globalThis.dprEvidence?.rememberWidths?.(textLayer.textDivs, tc.items, viewport);
   } catch (e) {
     if (token !== renderToken) return;
     throw e;
@@ -5140,13 +5143,14 @@ let evidenceSeq = 0;
 let activeEvidence = null;
 function clearHighlights() {
   evidenceSeq++;
+  if ($('toast').querySelector('.show-source')) { $('toast').replaceChildren(); $('toast').style.display = 'none'; }
   if (activeEvidence?.notice && activeEvidence.notice === $('toast').textContent) $('toast').style.display = 'none';
   activeEvidence = null;
   document.querySelectorAll('.evidenceLayer').forEach(el => el.remove());
   clearEqHit();
 }
 document.addEventListener('mousedown', e => {
-  if (!e.target.closest?.('.zoom-set, #view-menu, #view-menu-btn, #mode-toggle')) clearHighlights();
+  if (!e.target.closest?.('.zoom-set, #view-menu, #view-menu-btn, #mode-toggle, #toast .show-source')) clearHighlights();
 });
 
 // 只有当前仍在眼前的引文才跟随视图变化，手动滚走后缩放不能把人拉回去。
@@ -5200,9 +5204,31 @@ async function resolveEvidence(page, q, hints, preview, alive) {
       target = rows.filter(r => r.x >= 0.5);
     }
   }
-  let fallback = null;
-  const retrieved = !q && ev.retrievedQuote(hints.fragments, hints.values || [], hints.label);
+  const readOriginal = async () => {
+    const origDoc = viewCache.get('orig')?.doc || viewDocs.get('orig') ||
+      (preview && !hints.chunk ? await viewLoads.get('orig') : await loadViewDoc('orig'));
+    if (!alive() || !origDoc || origDoc.numPages !== doc.numPages) return [];
+    return ev.originalPage(origDoc, page, div);
+  };
+  // 编号引用只在自己的原文范围内定位。即使同页有唯一的数字或术语也不能串到另一块。
+  let fallback = null, passage = '', retrieved = '';
+  if (mode === 'zh' && hints.chunk) {
+    original = await readOriginal();
+    if (!alive() || !original.length) return null;
+  }
+  if (!q && hints.chunk) {
+    let translation = mode === 'zh' ? rows : mode === 'split' ? target : [];
+    if (mode === 'orig' && !hints.previewed) {
+      const zhDoc = viewCache.get('zh')?.doc || viewDocs.get('zh');
+      if (zhDoc?.numPages === doc.numPages) translation = await ev.originalPage(zhDoc, page).catch(() => []);
+    }
+    if (!alive() || !original.length) return null;
+    passage = hints.previewed || ev.passageExcerpt(hints, original, translation);
+    if (!passage) return null;
+    q = retrieved = passage;
+  }
   if (!q) {
+    retrieved = ev.retrievedQuote(hints.fragments, hints.values || [], hints.label);
     const first = ev.hintMatches(original, hints);
     const second = target.length ? ev.hintMatches(target, hints) : null;
     const primary = first.hits.length ? first : second;
@@ -5215,21 +5241,21 @@ async function resolveEvidence(page, q, hints, preview, alive) {
     q = retrieved;
   }
   const expand = (items, hit) => {
+    // 新的原句和数据行已有明确边界，不能扩成包含相邻数值的整段。
+    if (hints.chunk && !passage) return hit;
     const full = ev.complete(items, hit, q);
     if (full !== hit) q = ev.hitText(full);
     return full;
   };
-  let main = expand(rows, ev.exact(rows, q)), other = null, source = main, kind = 'exact';
-  if (mode === 'zh' && !main) {
-    const origDoc = viewCache.get('orig')?.doc || viewDocs.get('orig') ||
-      (preview ? await viewLoads.get('orig') : await loadViewDoc('orig'));
-    if (!alive() || !origDoc || origDoc.numPages !== doc.numPages) return fallback;
-    original = await ev.originalPage(origDoc, page, div);
+  let main = expand(rows, ev.exact(rows, q, hints.anchor)), other = null, source = main, kind = passage ? 'excerpt' : 'exact';
+  if (mode === 'zh' && (!main || hints.chunk)) {
+    if (!hints.chunk) original = await readOriginal();
     if (!alive()) return null;
-    source = expand(original, ev.exact(original, q));
-    target = rows;
+    source = expand(original, ev.exact(original, q, hints.anchor));
+    if (!source) return fallback;
+    if (!main) target = rows;
   } else if (mode === 'split') {
-    other = ev.exact(target, q);
+    other = ev.exact(target, q, hints.anchor);
   } else if (mode === 'dual' && main && main.right <= 0.51) {
     source = { ...main, x: main.x + 0.5, right: main.right + 0.5 };
   } else if (mode === 'dual') {
@@ -5251,12 +5277,12 @@ async function resolveEvidence(page, q, hints, preview, alive) {
       kind = match?.kind || 'estimate';
       if (mode === 'zh') main = hit;
       else other = hit;
-    } else if (mode === 'zh' && !retrieved && source.y >= 0 && source.y <= 1) {
-      return { div, nearby: source.y };
+    } else if (mode === 'zh' && (!retrieved || passage) && source.y >= 0 && source.y <= 1) {
+      return { div, nearby: source.y, original: hints.chunk ? source : null, kind, passage };
     }
   }
   if (!main && !other) return fallback;
-  return { div, zhDiv, first: main ? [main] : [], second: other ? [other] : [], kind, retrieved: !!retrieved };
+  return { div, zhDiv, first: main ? [main] : [], second: other ? [other] : [], kind, retrieved: !!retrieved, passage };
 }
 
 const evidenceMessages = {
@@ -5280,13 +5306,16 @@ async function previewCitation(topic, name, page, q, hints = {}) {
   const alive = evidenceGuard();
   const result = await resolveEvidence(page, q, hints, true, alive);
   if (!alive()) return null;
+  const passage = result?.passage;
+  const excerpt = hit => globalThis.dprEvidence.sourceExcerpt(hit, passage || q);
+  if (result?.original) return { text: excerpt(result.original), zh: false, kind: result.kind, nearby: true, passage };
   const left = result?.first || [], right = result?.second || [];
   const hits = left.length ? left : right;
   const zh = viewMode === 'zh' || (!left.length && right.length);
   // 同一行的多个实验数据可分别命中不同句子，显式隔开；只有散落数值时留给点击查阅。
   if (!hits.length || result.kind === 'number') return { kind: 'page' };
-  return { text: hits.map(globalThis.dprEvidence.excerpt).join(' … '), zh, retrieved: result.retrieved,
-    kind: !zh && right.length ? 'exact' : result.kind };
+  return { text: hits.map(excerpt).join(' … '), zh, retrieved: result.retrieved, passage,
+    kind: !zh && right.length ? (hints.chunk && result.retrieved ? 'excerpt' : 'exact') : result.kind };
 }
 
 async function highlightEvidence(page, q, hints, quiet) {
@@ -5298,7 +5327,23 @@ async function highlightEvidence(page, q, hints, quiet) {
     const pane = $('pdf-pane'), rect = div.getBoundingClientRect();
     pane.scrollTo({ top: pane.scrollTop + rect.top - pane.getBoundingClientRect().top +
       rect.height * result.nearby - pane.clientHeight / 2, behavior: 'instant' });
-    if (!quiet) toast('已跳到中文第 ' + page + ' 页的大致位置，未能确认对应译句。', 4000);
+    if (!quiet) {
+      toast('已跳到中文第 ' + page + ' 页的大致位置，未能确认对应译句。', result.original ? 8000 : 4000);
+      if (result.original) {
+        const button = document.createElement('button');
+        button.className = 'show-source';
+        button.textContent = '查看原文';
+        button.onclick = async () => {
+          if (!alive()) return;
+          const paper = current, switching = setViewMode('orig'), seq = evidenceSeq;
+          await switching;
+          if (paper === current && seq === evidenceSeq && viewMode === 'orig') {
+            await jumpTo(page, globalThis.dprEvidence.hitText(result.original), { replay: true, chunk: hints.chunk, anchor: hints.anchor });
+          }
+        };
+        $('toast').append(button);
+      }
+    }
     return true;
   }
   let band = null;
@@ -5312,7 +5357,8 @@ async function highlightEvidence(page, q, hints, quiet) {
   activeEvidence = { paper: current, mode: viewMode, page, q, hints, band };
   centerEvidence(band);
   if (!quiet) {
-    const message = kind === 'estimate' ? evidenceMessages.estimate :
+    const message = kind === 'excerpt' ? '已标出引用片段的节选，请核对上下文。' :
+      kind === 'estimate' ? evidenceMessages.estimate :
       result.retrieved ? '已定位到本轮检索的相关段落，请核对上下文。' :
       evidenceMessages[kind] || (viewMode === 'split' && !result.second.length ? '未能可靠匹配中文译句，仅标出原文。' : '');
     if (message) evidenceNotice(message, 3000);
@@ -7055,7 +7101,8 @@ window.dpr = {
   // 伴读会话的跳转链接用：当前文档里原地跳转，不重载 —— 用户正在看中文版就落在中文版；
   // 带 q（原文短引文）时定位并闪烁高亮对应片段，找不到则退回整页跳转
   previewCitation,
-  jumpPage: (n, q, values, hints) => jumpTo(n, q, { values, label: hints?.label, includes: hints?.includes, fragments: hints?.fragments }),
+  jumpPage: (n, q, values, hints) => jumpTo(n, q, { values, label: hints?.label, includes: hints?.includes,
+    fragments: hints?.fragments, chunk: hints?.chunk, anchor: hints?.anchor, hasTerm: hints?.hasTerm, previewed: hints?.previewed }),
 };
 </script>
 </body>

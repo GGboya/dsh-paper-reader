@@ -4,8 +4,8 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { runInNewContext } from 'node:vm'
-import { citationInstructions, chunkQuote, evidenceQuote, pageChunks } from '../dist/citations.js'
-import { searchChunks } from '../dist/search.js'
+import { citationInstructions, citationContext, citationUnits, overviewUnits, checkCitations, chunkQuote, evidenceQuote, pageChunks } from '../dist/citations.js'
+import { formatHits, overviewChunks, searchChunks } from '../dist/search.js'
 
 // 历史聊天中的已存格式。新工具不再发出网址。
 const citationLink = (base, page, q) => '[第 ' + page + ' 页](' +
@@ -24,7 +24,13 @@ test('普通论文会话追加引用说明，其他对话无新增内容，提�
   for (const context of [{ agent: { id } }, { session: { id: 'dps-123456789012-' + encoded } }]) {
     const guide = citationInstructions(context)
     assert.match(guide, /search_paper/)
-    assert.match(guide, /〔引文 N〕/)
+    assert.match(guide, /check_paper_citations/)
+    assert.match(guide, /:overview/)
+    assert.match(guide, /最多 10 处/)
+    assert.match(guide, /普通问答不调用/)
+    assert.doesNotMatch(guide, /一个事实一个出处|答复前用 check_paper_citations/)
+    assert.match(guide, /〔引文 N.M〕/)
+    assert.match(guide, /直接支持/)
     assert.match(guide, /除非用户明确问页码/)
     assert.doesNotMatch(guide, /&page=|&q=|https?:/)
     assert.ok(!guide.includes(name))
@@ -32,6 +38,25 @@ test('普通论文会话追加引用说明，其他对话无新增内容，提�
   assert.equal(citationInstructions({}), '')
   assert.equal(citationInstructions({ agent: { id: 'general' } }), '')
   assert.equal(citationInstructions({ agent: { id }, session: { id: 'unrelated' } }), '')
+})
+
+test('整篇概览覆盖方法、对比数据和限制，保持原编号、页码和顺序，不拿参考文献充数', () => {
+  const lines = ['封面', '摘 要\n概述。', '背景', '本文提出一个方法。', '其他材料。',
+    '实验结果相比基线提升 15%。', '局限包括因数据偏差导致的失败。', '结论\n总结。',
+    '参考文献\nResults compared to others improve 90%.', 'We propose a method.']
+  const text = lines.join('\n\n')
+  const spans = lines.map((line, i) => ({ page: i + 3, start: text.indexOf(line), end: text.indexOf(line) + line.length }))
+  const { chunks, pages } = pageChunks(text, spans)
+  const hits = overviewChunks(chunks, pages, 5)
+  assert.deepEqual(hits.map(h => h.chunk.index), [2, 4, 6, 7, 8])
+  for (const { chunk, page } of hits) {
+    assert.equal(chunk, chunks[chunk.index - 1])
+    assert.equal(page, chunk.index + 2)
+  }
+  assert.deepEqual(overviewChunks(chunks, pages, 1).map(h => h.chunk.index), [2])
+  assert.ok(overviewChunks(chunks, null, 8).every(h => h.page === null && h.chunk.index < 9))
+  assert.deepEqual(overviewChunks([], null, 6), [])
+  assert.deepEqual(overviewChunks(chunks.slice(0, 2), pages, 6).map(h => h.chunk.index), [1, 2])
 })
 
 test('检索片段不跨页，跳过空页，全局序号、UTF-16 边界及偏移保持一致', () => {
@@ -126,18 +151,54 @@ test('真实工具输出不带本地网址，无需访问网页即可从 dsh 元
   assert.match(section.text({ session: { id } }), /search_paper/)
   const args = { query: '1283 seconds', k: 1 }
   const search = () => tools.search_paper.execute(args, { agent: { id } })
+  const check = () => tools.check_paper_citations.execute({ evidence: [
+    { ref: '2.1', phrase: 'an increase of 44%' },
+    { ref: '2.1', phrase: 'an increase of 4%' },
+  ] }, { agent: { id } })
+  const overview = () => tools.search_paper.execute({ query: ':overview' }, { agent: { id } })
+  assert.doesNotMatch(tools.search_paper.description, /答复前用 check_paper_citations/)
+  assert.match(tools.check_paper_citations.description, /仅当用户明确要求/)
+  assert.ok((await overview()).hits.every(h => h.page === null && !h.citation))
   assert.equal((await search()).hits[0].citation, undefined)
+  await assert.rejects(check(), /页码/)
   writeFileSync(stem + '.pages.json', JSON.stringify({ pages: [
     { page: 3, start: 0, end: prior.length }, { page: 4, start: prior.length + 2, end: text.length },
   ] }))
   const result = await search()
+  const verified = await check()
+  assert.ok(verified.includes('〔引文 2.1〕 ' + quote))
+  assert.equal(verified.match(/〔引文/g).length, 1)
+  assert.doesNotMatch(verified, /increase of 4%|https?:|readerUrl/)
   const hit = result.hits[0]
+  const summary = await overview()
+  assert.deepEqual(summary.hits.map(h => h.chunk), [1, 2])
+  assert.equal(summary.embedding.used, false)
+  assert.equal(summary.reranked, false)
+  const notes = tools.search_paper.output.render({ query: ':overview' }, summary)
+  assert.match(notes[0].text, /整篇概览/)
+  assert.match(notes[0].text, /专名和数字/)
+  assert.match(notes[0].text, /区间两端/)
+  assert.ok(notes[0].text.includes('〔引文 2.1〕 ' + quote))
+  const fragments = []
+  assert.equal(tools.search_paper.output.presentationMeta({}, summary).dprSearch.overview, true)
+  assert.deepEqual([...chat.dprSearchPages(notes, { topic: 'A/B', name }, fragments, true, true)], [3, 4])
+  assert.equal(fragments[1].units[0], quote)
+  const comparison = 'Under this constraint, the method remains competitive with the baseline.'
+  const withRisk = { ...summary, hits: [{ ...hit, text: comparison }] }
+  const advice = tools.search_paper.output.render({}, withRisk)
+  assert.match(advice[0].text, /2\.1 保留.*比较对象/)
+  assert.match(advice[0].text, /2\.1 说明具体限制/)
+  const previewFragments = []
+  assert.deepEqual([...chat.dprSearchPages(advice, { topic: 'A/B', name }, previewFragments, true, true)], [4])
+  assert.deepEqual([...previewFragments[0].units], [comparison])
+  assert.doesNotMatch(tools.search_paper.output.render({}, { ...withRisk, query: 'baseline' })[0].text, /说明具体限制/)
   assert.equal(hit.page, 4)
   assert.equal(hit.text, quote)
   assert.equal(hit.quote, quote)
   assert.equal(hit.citation, '〔引文 2〕')
   const content = tools.search_paper.output.render(args, result)
-  assert.ok(content[0].text.includes('可引用 〔引文 2〕 对应原句「' + quote + '」'))
+  assert.doesNotMatch(content[0].text, /整篇概览/)
+  assert.ok(content[0].text.includes('〔引文 2.1〕 ' + quote))
   assert.doesNotMatch(JSON.stringify({ result, content }), /https?:|readerUrl|阅读器链接基址|&page=/)
   for (const name of ['search_paper', 'study_progress', 'transcribe_pdf']) {
     assert.ok(!('readerUrl' in tools[name].output.schema.properties))
@@ -152,13 +213,233 @@ test('真实工具输出不带本地网址，无需访问网页即可从 dsh 元
   assert.equal(refs.get(2), 4)
   assert.equal(evidence.get(4)[0].chunk, 2)
   assert.equal(chat.dprSearchPages([{ type: 'text', text: content[0].text.replace('引文 2', '引文 9') }], paper, [], true), null)
-  assert.equal(evidence.get(4)[0].quote, quote)
+  assert.equal(refs.get('2.1').q, quote)
+  assert.equal(evidence.get(4)[0].body, quote)
   assert.equal(chat.dprTurnPages([{ root: { ...native, meta: undefined } }], 5, 15, paper), null)
 })
 
 const clientScript = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
 const chat = { window: { __ModuleLoader__: { load() {} } }, URL }
 runInNewContext(clientScript, chat)
+
+test('核对证据时，实验胜负不能代替具体缺陷，结论不能代替实验条件，失败的条目不发可引用编号', () => {
+  const text = 'The method wins on both tasks. Reasoning alone can cause hallucinations. ' +
+    'The training method has potential. We use a frozen model with five examples.'
+  const { chunks, pages } = pageChunks(text, [{ page: 3, start: 0, end: text.length }])
+  const check = (ref, phrase) => checkCitations(text, chunks, pages, [{ ref, phrase }])
+  for (const [ref, phrase] of [['1.1','can cause hallucinations'], ['1.3','a frozen model'], ['1.2','alone'],
+    ['1.1','wins on both tasks. Reasoning'], ['2.1','five examples'], ['1.01','wins on both tasks'],
+    ['1.4','frozen model with six examples']]) {
+    assert.doesNotMatch(check(ref, phrase), /〔引文/)
+  }
+  assert.match(check('1.2','can cause  hallucinations'), /〔引文 1\.2〕 Reasoning alone can cause hallucinations\./)
+  assert.match(check('1.4','frozen model with five examples'), /〔引文 1\.4〕 We use a frozen model with five examples\./)
+  assert.throws(() => checkCitations(text, chunks, pages, []), /1.*64/)
+  assert.throws(() => checkCitations(text, chunks, pages, Array(65).fill({ref:'1.2', phrase:'can cause hallucinations'})), /1.*64/)
+})
+
+test('复核保留正负号、小数、百分号和区间，长回答可一次核对 64 条', () => {
+  const text = 'We lost − 12% of trials. We won 112% of trials. We won 0.12% of trials. We scored 12–15 points.'
+  const { chunks, pages } = pageChunks(text, [{ page: 3, start: 0, end: text.length }])
+  const check = evidence => checkCitations(text, chunks, pages, evidence)
+  for (const [ref, phrase] of [['1.1','12% of trials'], ['1.2','12% of trials'], ['1.2','We won 112'],
+    ['1.3','12% of trials'], ['1.4','We scored 12'], ['1.4','15 points']]) {
+    assert.doesNotMatch(check([{ ref, phrase }]), /〔引文/)
+  }
+  assert.equal(check(Array(64).fill({ ref: '1.4', phrase: '12–15 points' })).match(/〔引文 1.4〕/g).length, 64)
+})
+
+test('列表里方法名称和消融条件一起高亮，示例动作不带出下一题', () => {
+  const a = 'First we compare the following methods. (a) Standard prompting, which removes all reasoning.'
+  const b = '(b) Reasoning only, which removes all actions and observations.'
+  const c = '(c) Acting only, which removes all reasoning.'
+  const units = citationUnits([a, b, c].join(' '))
+  assert.ok(units.includes(b) && units.includes(c))
+  assert.deepEqual(citationUnits('Action 3 Finish[London]\nQuestion Where is Paris?'), ['Action 3 Finish[London]', 'Question Where is Paris?'])
+})
+
+test('复核区分表格数值和实验条件，提醒补全分行的枚举，不擅自引入下一行', () => {
+  const first = 'The operations are (1) search, which returns a list of related items, ' + 'including all their names and identifiers, '.repeat(5)
+  const second = '(2) look up a match in the list of items that was returned by the first operation.'
+  const text = 'Method 29.4 56.3\n' + first + second
+  const { chunks, pages } = pageChunks(text, [{ page: 1, start: 0, end: text.length }])
+  const result = checkCitations(text, chunks, pages, [
+    { ref: '1.1', phrase: 'Method 29.4 56.3' }, { ref: '1.2', phrase: 'returns a list' },
+  ])
+  assert.match(result, /1\.1 是数据行.*触发条件/)
+  assert.match(result, /1\.2 后还有列举项/)
+  assert.doesNotMatch(result, /1\.3|look up a match/)
+  assert.deepEqual(citationUnits('We evaluate on\nquestion answering and translation.'), ['We evaluate on question answering and translation.'])
+  assert.equal(citationUnits('Action 2: Finish[True]\nObservation: Episode finished\nBaseline\nClaim: Other example.')[0],
+    'Action 2: Finish[True] Observation: Episode finished')
+})
+
+test('同一图注不能当作图内步骤的出处。提醒补检且不把相邻的操作步骤拼进去', () => {
+  for (const text of ['Figure 1: Comparison of four methods. Search for a location.', '图 3：比较四种方法。查询某个地点。']) {
+    const { chunks, pages } = pageChunks(text, [{ page: 2, start: 0, end: text.length }])
+    const phrase = text.startsWith('图') ? '比较四种方法' : 'Comparison of four methods'
+    const result = checkCitations(text, chunks, pages, [{ ref: '1.1', phrase }])
+    assert.match(result, /1\.1 只能跳到图注或表题.*补检/)
+    assert.ok(result.includes(phrase))
+    assert.doesNotMatch(result, /Search for|查询某个地点/)
+  }
+})
+
+test('提醒计划不等于执行、程度与范围不能夸大。提醒按编号去重，不泄漏未核对的邻句', () => {
+  const text = 'I need to search for the route. Action 1 Search[route]. This may be difficult. The range is 15 to 80 days.'
+  const { chunks, pages } = pageChunks(text, [{ page: 1, start: 0, end: text.length }])
+  const result = checkCitations(text, chunks, pages, [
+    { ref: '1.1', phrase: 'I need to search' }, { ref: '1.1', phrase: 'the route' },
+    { ref: '1.3', phrase: 'may be difficult' }, { ref: '1.4', phrase: '15 to 80 days' },
+    { ref: '1.2', phrase: 'I need to search' },
+  ])
+  assert.match(result, /^1\.1 可能是在表达意图/m)
+  assert.match(result, /1\.3 注意限定词/)
+  assert.match(result, /1\.4 检查区间上下限/)
+  assert.doesNotMatch(result, /Action 1|Search\[route\]|1\.2/)
+  assert.equal(result.match(/〔引文/g).length, 4)
+})
+
+test('原句编号稳定，补全同页截断的句子，分开列举项和实验行，不损坏数学字符', () => {
+  const rationale = 'The settings can be changed on the fly by editing the plan.'
+  const filler = 'A'.repeat(1460) + '. '
+  const text = filler + rationale + ' Next page only.'
+  const end = filler.length + rationale.length
+  const { chunks, pages } = pageChunks(text, [{ page: 4, start: 0, end }, { page: 5, start: end, end: text.length }])
+  for (const chunk of chunks.slice(0, 2)) {
+    const source = citationContext(text, chunk, pages[0])
+    assert.ok(citationUnits(source).includes(rationale))
+    assert.doesNotMatch(source, /Next page/)
+  }
+  assert.deepEqual(citationUnits('Our contributions: (1) we train;\n(2) we test.\nAct 25.7 58.9\nReAct 27.4 60.9\nTable 1: Results.'),
+    ['Our contributions: (1) we train;', '(2) we test.', 'Act 25.7 58.9', 'ReAct 27.4 60.9', 'Table 1: Results.'])
+  const long = 'x'.repeat(319) + '𝑥'.repeat(380) + '。第二句。'
+  const units = citationUnits(long)
+  assert.ok(units.every(s => s.isWellFormed() && s.length <= 320))
+  assert.equal(units.join(''), long)
+})
+
+function citationCall(units, chunk = 12) {
+  return { root: { kind: 'tool-result', name: 'search_paper', isError: false, seq: 12,
+    meta: { dprSearch: { paper: 'A/B/' + name, pages: [4], refs: [[chunk, 4]] } },
+    content: [{ type: 'text', text: formatHits([{ chunk: { index: chunk }, page: 4, units }], 20, 'test') }] } }
+}
+
+test('概览优先给出直接结论，不把举例、多个分母和图表说明一并塞给模型', () => {
+  const main = 'We show that the new method improves accuracy but increases the error rate on rare inputs.'
+  const secondary = 'Our approach improves precision on a second benchmark.'
+  const units = [main, 'The errors include a repeated step.', 'The method improves the score in Table 1.',
+    'The error rates are 7%, 5% and 3% in these groups.', secondary]
+  assert.deepEqual(overviewUnits(units), [main, null, null, null, secondary])
+  assert.deepEqual(overviewUnits(units.slice(3, 4)), units.slice(3, 4))
+  assert.deepEqual(overviewUnits(['Abstract', main, secondary], 6), [null, main, null])
+  assert.deepEqual(overviewUnits(['摘要', main, secondary], 2), [null, main, secondary])
+  assert.deepEqual(overviewUnits(['Results', main, secondary], 6), [null, main, secondary])
+})
+
+test('概览摘句保留原行号，省略行不授权跳转，不跨空位拼接，也不污染关键词命中', () => {
+  const sentences = ['Short heading', 'We propose a method that handles exceptions.', 'Data 1 2',
+    'The model improves on the baseline by 28%.', 'These findings show several limitations.', 'Unrelated text.']
+  const selected = overviewUnits(sentences)
+  assert.deepEqual(selected, [null, sentences[1], null, sentences[3], sentences[4], null])
+  assert.deepEqual(overviewUnits(['A 1 2', 'B 3 4']), ['A 1 2', 'B 3 4'])
+  const summary = citationCall(selected)
+  const collect = (...calls) => {
+    const refs = new Map()
+    chat.dprTurnPages(calls, 5, 15, { topic: 'A/B', name }, new Map(), refs)
+    return refs
+  }
+  assert.equal(collect(summary).has('12.2'), false)
+  summary.root.meta.dprSearch.overview = true
+  const refs = collect(summary)
+  assert.equal(refs.has('12.1'), false)
+  assert.equal(refs.has('12.3'), false)
+  assert.equal(refs.get('12.4').q, sentences[3])
+  assert.equal(chat.dprCitedRange(refs.get('12.4')).anchor.before, '')
+  assert.equal(chat.dprCitedRange(refs.get('12.4')).anchor.after, sentences[4])
+  assert.equal(collect(summary, citationCall(sentences)).get('12.3').q, sentences[2])
+  const broken = structuredClone(summary)
+  broken.root.content[0].text = broken.root.content[0].text.replace('12.4', '12.3')
+  assert.equal(collect(broken).has('12.3'), false)
+})
+
+test('一个出处可保留复句的机制和效果，预览与点击同句，不拼入下一句或另一行数据', () => {
+  const source = 'We use ' + 'several examples '.repeat(15) + 'to plan actions, while ' +
+    'the observations '.repeat(5) + 'inform later decisions.'
+  assert.ok(source.length > 360 && source.length <= 440)
+  const units = citationUnits(source + ' Separate conclusion.\nA 21.1 22.7')
+  assert.deepEqual(units, [source, 'Separate conclusion.', 'A 21.1 22.7'])
+  const refs = new Map()
+  chat.dprTurnPages([citationCall(units)], 5, 15, { topic: 'A/B', name }, new Map(), refs)
+  assert.equal(refs.get('12.1').q, source)
+  assert.equal(sandbox.dprEvidence.sourceExcerpt(exact([line(source)], source), source), source)
+  const first = 'These observations '.repeat(9) + 'explain the performance.'
+  const second = 'we find ' + 'one recurring error '.repeat(12) + 'in these runs.'
+  assert.deepEqual(citationUnits(first + ' ' + second), [first, second])
+})
+
+test('实验数据的 vs. 和举例的 e.g. 不断句，旧编号只在同一次返回内补齐相邻比较值', () => {
+  const units = ['A wins (60.9 vs.', '56.3) but loses (27.4 vs.', '29.4).']
+  const comparison = units.join(' ')
+  const example = 'The model can act on external sources (e.g. Wikipedia).'
+  assert.deepEqual(citationUnits(comparison + ' ' + example), [comparison, example])
+  const all = ['First sentence.', ...units, example]
+  for (const index of [1, 2, 3]) {
+    const range = chat.dprCitedRange({ units: all, index })
+    assert.equal(range.q, comparison)
+    assert.equal(range.anchor.before, all[0])
+    assert.equal(range.anchor.after, example)
+  }
+  assert.equal(chat.dprCitedRange({ units: [units[0], example], index: 0 }).q, units[0])
+  assert.equal(chat.dprCitedRange({ units: ['First sentence.', '29.4).'], index: 1 }).q, '29.4).')
+})
+
+test('原句编号与本轮原文及元数据必须一致，重复调用去重，编号冲突、缺行、串页或只有正文时不绑原句', () => {
+  const ref = { topic: 'A/B', name }
+  const first = citationCall([quote, 'An independent observation.'])
+  const collect = (...calls) => {
+    const refs = new Map(), evidence = new Map()
+    chat.dprTurnPages(calls, 5, 15, ref, evidence, refs)
+    return { refs, evidence }
+  }
+  const { refs, evidence } = collect(first, first)
+  assert.equal(evidence.get(4).length, 1)
+  assert.equal(refs.get('12.1').q, quote)
+  assert.equal(refs.get('12.2').q, 'An independent observation.')
+  assert.equal(collect(first, citationCall(['Something else.']), first).refs.get('12.1'), null)
+  const mismatch = citationCall([quote])
+  mismatch.root.meta.dprSearch.refs = [[13, 4]]
+  assert.equal(collect(mismatch).evidence.size, 0)
+  for (const change of ['12.2', '12.01', '11.1']) {
+    const broken = citationCall([quote])
+    broken.root.content[0].text = broken.root.content[0].text.replace('12.1', change)
+    assert.equal(collect(broken).refs.has('12.1'), false)
+  }
+  delete mismatch.root.meta
+  assert.equal(collect(mismatch).refs.size, 0)
+})
+
+test('旧的同块多次检索按回答选节选，数词区间与已加载的中文可辅助定位，拒绝跨片段猜测', () => {
+  const first = 'The experiment compares four configurations.'
+  const few = 'The method adapts using one to six in-context examples.'
+  const edit = 'People can change the plan by editing individual steps.'
+  const body = [first, few, edit].join(' ')
+  const fragments = [{ chunk: 12, body, quote: first }, { chunk: 12, body, quote: '' }]
+  const { passageExcerpt, retrievedQuote } = sandbox.dprEvidence
+  const hints = { chunk: 12, fragments, hasTerm: chat.dprPassageTerms('只给 1～6 个例子就能学会') }
+  assert.equal(retrievedQuote(fragments, []), '')
+  assert.equal(passageExcerpt(hints), few)
+  assert.equal(passageExcerpt({ ...hints, fragments: [fragments[1]] }), few)
+  assert.equal(passageExcerpt({ ...hints, chunk: 0 }), '')
+  assert.equal(passageExcerpt({ ...hints, chunk: 13 }), '')
+  assert.equal(passageExcerpt({ ...hints, fragments: [...fragments, { chunk: 12, body: edit }] }), '')
+  assert.equal(exact([line(few + few)], passageExcerpt(hints)), null)
+  assert.equal(exact([line(first)], passageExcerpt(hints)), null)
+  assert.equal(passageExcerpt({ ...hints, hasTerm: chat.dprPassageTerms('人类可以编辑计划中的步骤') },
+    [line(first, .1), line(few, .2), line(edit, .4)], [line('人类可以编辑计划中的步骤。', .4)]), edit)
+  assert.ok(translated([line('这种方法只需要一到六个示例。')], exact([line(few)], few), few))
+  assert.equal(translated([line('这种方法只需要十一到六十个示例。')], exact([line(few)], few), few), null)
+})
 
 test('dsh 的普通页码只使用本轮、最终回答之前成功返回的同篇检索，允许嵌套调用', () => {
   const ref = { topic: 'A/B', name }
@@ -229,6 +510,52 @@ test('补页码时只在本轮保留经过核对的片段，同页的冲突原�
   assert.equal(retrievedQuote(collect(run('The baseline took 500 seconds. ' + quote, '')), ['1283']), quote)
   assert.equal(collect(run(quote, quote, 6)), undefined)
   assert.equal(collect(run(quote + '\n=== 片段 4/5（第 4 页） ===', quote)), undefined)
+})
+
+test('同一片段中的两句白话分别绑定原文。未知编号保留，旧连写标记共用前文线索（Chromium）', {
+  skip: process.env.DPR_BROWSER ? false : '需要 DPR_BROWSER=chrome 和 playwright-core',
+}, async t => {
+  const { createRequire } = await import('node:module')
+  const { chromium } = createRequire(import.meta.url)('playwright-core')
+  const browser = await chromium.launch({ channel: process.env.DPR_BROWSER })
+  t.after(() => browser.close())
+  const page = await browser.newPage()
+  const units = ['Training only needs one to six examples.', 'The plan can be edited by a human.']
+  const answer = '给几个例子就能用{〔引文 12.1〕}，人也能中途纠错{〔12.2〕}。{〔引文 12.3〕〔12.4〕〔12〕}'
+  await page.setContent('<p>' + answer + '</p><p>只需 1～6 个示例〔引文 12〕 〔引文 13〕。另一句〔引文 12〕</p>')
+  await page.evaluate(() => { window.__ModuleLoader__ = { load() {} } })
+  await page.addScriptTag({ content: clientScript })
+  const result = await page.evaluate(({ calls, paper }) => {
+    const refs = new Map(), targets = new WeakMap()
+    const pages = dprTurnPages(calls, 2, 14, paper, new Map(), refs)
+    const undo = dprLinkPageText(document.body, pages, paper, targets, refs)
+    const restore = dprStyleSources(document.body, targets, x => x)
+    const buttons = Array.from(document.querySelectorAll('button'))
+    const result = {
+      quotes: buttons.slice(0, 2).map(b => targets.get(b).q),
+      anchor: targets.get(buttons[1]).anchor,
+      old: buttons.slice(2).map(b => dprCitationContext(b, targets).trim()),
+      shown: document.querySelector('p').innerText,
+      html: document.body.innerHTML,
+    }
+    restore()
+    undo()
+    return { ...result, restored: document.querySelector('p').textContent }
+  }, { calls: [citationCall(units), citationCall([quote], 13)], paper: { topic: 'A/B', name } })
+  assert.deepEqual(result.quotes, units)
+  assert.deepEqual(result.anchor, { before: units[0], after: '' })
+  const repeated = [line(units[1]), line(units[0]), line(units[1])]
+  assert.equal(exact(repeated, units[1]), null)
+  const located = exact(repeated, units[1], result.anchor)
+  assert.equal(located.first.row, repeated[2])
+  assert.equal(sandbox.dprEvidence.hitText(located), units[1])
+  assert.equal(exact([...repeated, ...repeated], units[1], result.anchor), null)
+  assert.equal(exact(repeated, units[1], { before: 'Other context.', after: '' }), null)
+  assert.deepEqual(result.old, ['只需 1～6 个示例', '只需 1～6 个示例', '。另一句'])
+  assert.equal(result.shown, '给几个例子就能用，人也能中途纠错。{〔引文 12.3〕〔12.4〕〔12〕}')
+  assert.doesNotMatch(result.shown, /〔(?:引文 )?12\.[12]〕/)
+  assert.doesNotMatch(result.html, /href=|Training only|edited by/)
+  assert.equal(result.restored, answer)
 })
 
 test('表格引用只从同一行提取数值，有多个来源时不跨单元格（Chromium）', {
@@ -426,6 +753,27 @@ test('原句要唯一，允许跨行、软连字符和合字，不把负数当�
   assert.equal(exact([line('duplicate duplicate')], 'duplicate'), null)
   assert.ok(exact([line('The program’s execution.')], "The program's execution."))
   assert.equal(exact([line("worker’s worker's")], "worker's"), null)
+})
+
+test('重复原句可用同片段上下文消歧，仍拒绝重复的上下文和数值符号不一致的引文', () => {
+  const q = 'The result is repeated.'
+  const middle = 'Same wording. '.repeat(20)
+  const first = 'Condition A. ' + middle + q
+  const second = 'Condition B. ' + middle + q
+  const rows = [line(first), line(second)]
+  const anchor = { before: 'Condition B. ' + middle, after: '' }
+  const hit = exact(rows, q, anchor)
+  assert.equal(hit.first.row, rows[1])
+  assert.equal(sandbox.dprEvidence.hitText(hit), q)
+  assert.equal(exact(rows, q, { before: middle, after: '' }), null)
+  assert.equal(exact(rows, q, { before: 'Condition C. ' + middle, after: '' }), null)
+  const prefix = 'For the first series, the researchers used ABC'
+  const suffix = '12B as the base model.'
+  const wrapped = [line(prefix + '-'), line(suffix, .32)]
+  assert.ok(exact(wrapped, prefix + suffix, anchor))
+  assert.equal(exact([line(prefix + '-' + suffix)], prefix + suffix, anchor), null)
+  assert.equal(exact([line(prefix + '-'), line('12.5%', .32)], prefix + '12.5%', anchor), null)
+  assert.equal(exact([line(prefix + ' 3-'), line('12B', .32)], prefix + ' 312B', anchor), null)
 })
 
 test('旧译本长引文的估计须核对同栏缩进和多处标点，错位、跨栏或证据不足不画', () => {

@@ -6,8 +6,8 @@ import { librarySnapshot, listPapers, resolvePaper, type PaperRef } from './libr
 import { ensurePaperPdf } from './zotero.ts'
 import { ensureLibraryDir, parsePaperSessionId, resolveLibraryDir } from './storage-config.ts'
 import { transcribePaper, readTranscript, type SourceArg } from './transcribe.ts'
-import { chunkQuote, pageChunks } from './citations.ts'
-import { queryVariantsFor, searchChunksMulti, formatHits } from './search.ts'
+import { checkCitations, chunkQuote, citationContext, citationUnits, citationWarnings, overviewUnits, pageChunks } from './citations.ts'
+import { queryVariantsFor, searchChunksMulti, formatHits, overviewChunks, type SearchHit } from './search.ts'
 import { readTranscriptMeta } from './transcribe.ts'
 import { EMBED_DEFAULTS, embeddingsPathFor, embeddingRecallFor, fuseHybridCandidates, type EmbedConfig } from './embed.ts'
 import { resolveEmbedConfig } from './embed-config.ts'
@@ -236,14 +236,13 @@ export function registerTools(ctx: Context, config: PluginConfig) {
   ctx.tools.register(defineTool({
     name: 'search_paper',
     description:
-      '在论文全文中按关键词检索相关片段，返回带页码的原文片段。' +
-      '当需要论文的具体内容（定义、算法步骤、章节细节、数据）时使用，需要定位出处或跳转时也用此工具。把工具给出的〔引文 N〕标记紧贴在对应结论或引语末尾，由阅读器显示出处。N 是片段编号，不是页码。不要生成网址或文件路径。' +
-      '关键词建议：用论文中的英文术语、章节号（如 "Section 3.1"）或概念名，不要用完整长句；找不到时换同义词或更短的词重试。' +
+      '查论文原文和出处。通俗讲解、概括整篇时，先单独调用一次 query=":overview"，在本地一次选取摘要、方法、结果与局限。足够就直接回答。' +
+      '查具体细节用原文术语或章节号。每个〔引文 N.M〕对应右侧一行，只为关键判断引用最直接的一行。不要生成网址或文件路径。' +
       '论文未转录时会自动先转录。' +
-      '（配置了嵌入端点时额外做语义召回；未配置则纯关键词，与改造前一致）',
+      '概览只在本地选句。具体问题用关键词检索，配置了嵌入端点时可同时语义召回。',
     parameters: {
-      query: { type: 'string', required: true, description: '检索关键词，如 "backup task" 或 "locality"。' },
-      k: { type: 'integer', description: '返回片段数量，默认 5，最多 8。' },
+      query: { type: 'string', required: true, description: '整篇概览填 :overview，具体问题填检索关键词，如 "backup task" 或 "locality"。' },
+      k: { type: 'integer', description: '返回片段数量，默认 5（整篇概览 6），最多 8。' },
       ...locateParams,
     },
     output: {
@@ -289,8 +288,8 @@ export function registerTools(ctx: Context, config: PluginConfig) {
                   description: '片段所在的原 PDF 页码；无可靠索引时为 null。',
                 },
                 text: { type: 'string', required: true },
-                citation: { type: 'string', description: '原样保留此引文标记，应用按本轮检索结果跳转。' },
-                quote: { type: 'string', description: '定位用的原文短句。无可靠短句时仅定位到页。' },
+                citation: { type: 'string', description: '片段编号。展示给模型时按原句细分。' },
+                quote: { type: 'string', description: '与检索词匹配的原文短句。' },
               },
               additionalProperties: false,
             },
@@ -301,6 +300,7 @@ export function registerTools(ctx: Context, config: PluginConfig) {
       // dsh 将 presentationMeta 与本次工具结果一起回放。只记实际命中的片段编号与页号，正文、引文和地址都不重复保存。
       presentationMeta: (_args, value) => ({
         dprSearch: {
+          ...(value.query.trim() === ':overview' ? { overview: true } : {}),
           paper: value.paper,
           pages: [...new Set(value.hits.flatMap(h => h.page === null ? [] : [h.page]))],
           refs: value.hits.flatMap(h => h.page === null ? [] : [[h.chunk, h.page]]),
@@ -308,6 +308,26 @@ export function registerTools(ctx: Context, config: PluginConfig) {
       }),
       render: (_args, value) => {
         const notes: string[] = []
+        const overview = value.query.trim() === ':overview'
+        const hits = value.hits.map(h => {
+          const hit = { chunk: { index: h.chunk, start: 0, end: 0, text: h.text }, score: 0, page: h.page }
+          if (h.page === null) return hit
+          const units = citationUnits(h.text)
+          return { ...hit, units: overview ? overviewUnits(units, value.hits.length) : units }
+        })
+        if (overview) {
+          const warnings = citationWarnings()
+          for (const hit of hits) {
+            if (!('units' in hit)) continue
+            hit.units.forEach((unit, i, units) => {
+              if (unit) warnings.add(hit.chunk.index + '.' + (i + 1), unit, units[i + 1])
+            })
+          }
+          notes.push(...warnings.lines())
+          notes.push('（整篇概览）只问大意时直接回答，约 400～600 字。先单独打一个生活比方，再讲方法、代表性结果和一个局限。无需补搜例题、穷举数据或重复总结。' +
+            '挑约 5～8 条原句，每条只用一次。把每一条忠实翻成通俗的话，紧跟该行的标记，再讲下一个要点。类比不用标。' +
+            '读者点击后只看到这一行。对照专名和数字，保留原句的比较对象、条件和区间两端，不增加例子、频率或因果关系。转录丢失上下标时不要猜数字。省略号处不可引用。用户另有具体要求时按要求回答。')
+        }
         if (value.compactQuery) {
           notes.push(`（查询已按紧凑写法 \`${value.compactQuery}\` 一并匹配；原查询保留）`)
         }
@@ -320,16 +340,7 @@ export function registerTools(ctx: Context, config: PluginConfig) {
           {
             type: 'text',
             text:
-              formatHits(
-                value.hits.map((h) => ({
-                  chunk: { index: h.chunk, start: 0, end: 0, text: h.text },
-                  score: 0,
-                  page: h.page,
-                  citation: h.citation, quote: h.quote,
-                })),
-                value.totalChunks,
-                value.query,
-              ) +
+              formatHits(hits, value.totalChunks, value.query) +
               (notes.length ? '\n' + notes.join('\n') : ''),
           },
         ]
@@ -346,7 +357,25 @@ export function registerTools(ctx: Context, config: PluginConfig) {
       }
       if (!cached) throw new Error('转录失败，无法检索')
       const { chunks, pages } = pageChunks(cached.text, cached.pages)
-      const k = Math.max(1, Math.min(args.k ?? 5, 8))
+      const overview = args.query.trim() === ':overview'
+      const k = Math.max(1, Math.min(args.k ?? (overview ? 6 : 5), 8))
+      const present = ({ chunk, page }: SearchHit) => {
+        const hit = { chunk: chunk.index, page, text: chunk.text }
+        if (page === null) return hit
+        const span = pages?.find(p => p.page === page)
+        const quote = span && !overview ? chunkQuote(cached.text, chunk, span, args.query) : ''
+        return { ...hit, text: span ? citationContext(cached.text, chunk, span) : chunk.text, citation: `〔引文 ${chunk.index}〕`, ...(quote ? { quote } : {}) }
+      }
+      if (overview) {
+        // 概览按论文结构抽取，不发嵌入或重排请求。与关键词路径共用页码、原句和展示元数据。
+        const embed = await resolveEmbedConfig(config.embed)
+        return {
+          paper: `${ref.topic}/${ref.name}`, query: args.query, totalChunks: chunks.length,
+          hits: overviewChunks(chunks, pages, k).map(present),
+          reranked: false, compactQuery: null,
+          embedding: { configured: embed.enabled, used: false, fromCache: false, degraded: null },
+        }
+      }
       // 折叠项 1（查询侧 LaTeX 归一化）：投影侧只对 MinerU 产物做紧凑写法归一化，
       // 因此查询侧的同名变体也**只对 MinerU 来源的论文**追加；原查询永远保留 →
       // pdfjs/旧缓存论文既不丢命中也不引入新行为（与改造前逐字节一致）。
@@ -408,13 +437,7 @@ export function registerTools(ctx: Context, config: PluginConfig) {
         paper: `${ref.topic}/${ref.name}`,
         query: args.query,
         totalChunks: chunks.length,
-        hits: hits.map(({ chunk, page }) => {
-          const hit = { chunk: chunk.index, page, text: chunk.text }
-          if (page === null) return hit
-          const span = pages?.find(p => p.page === page)
-          const quote = span ? chunkQuote(cached.text, chunk, span, args.query) : ''
-          return { ...hit, citation: `〔引文 ${chunk.index}〕`, ...(quote ? { quote } : {}) }
-        }),
+        hits: hits.map(present),
         reranked,
         compactQuery: compact,
         embedding: {
@@ -424,6 +447,35 @@ export function registerTools(ctx: Context, config: PluginConfig) {
           degraded: embedding.degraded,
         },
       }
+    },
+  }))
+
+  ctx.tools.register(defineTool({
+    name: 'check_paper_citations',
+    description: '仅当用户明确要求逐句查证、逐条审校时使用。普通问答、概述、查出处直接用 search_paper 返回的原句，无需调用此工具。对用户指定的每项传本轮检索的 N.M 和逐字摘录的关键短语，核对本地原文与编号。无需传回答或用户问题。',
+    parameters: {
+      evidence: {
+        type: 'array', required: true, description: '每批 1 到 64 条，按回答顺序提交。',
+        items: {
+          type: 'object',
+          properties: {
+            ref: { type: 'string', required: true, description: '检索结果中的编号字符串 N.M，保留末尾的零。' },
+            phrase: { type: 'string', required: true, description: '该行连续原文，建议 5 到 15 个词，保持原语言、大小写、数字和标点。不要翻译或加省略号。' },
+          },
+          additionalProperties: false,
+        },
+      },
+      ...locateParams,
+    },
+    output: {
+      schema: { type: 'string' },
+      render: (_args, value) => [{ type: 'text', text: value }],
+    },
+    execute: async (args, exec) => {
+      const cached = await readTranscript(locate(args, exec))
+      if (!cached) throw new Error('请先用 search_paper 检索当前论文。')
+      const { chunks, pages } = pageChunks(cached.text, cached.pages)
+      return checkCitations(cached.text, chunks, pages, args.evidence)
     },
   }))
 
