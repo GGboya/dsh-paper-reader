@@ -6,7 +6,7 @@
 //
 // 设置语义：
 //   pdfTheme   'follow'（默认，跟随 dsh 主题）| 'off'（永不变深）| 'light' | 'dark'（强制）
-//   pdfDarkStrength 0..3 → brightness/contrast 预设档（§A2.1 的实测曲线：1/1、0.92/0.95、0.85/0.9、0.8/0.85）
+//   pdfDarkStrength 0..3 → brightness/contrast 预设档（1/1、0.96/0.99、0.92/0.97、0.88/0.95）
 //   pdfDarkAdvanced  { brightness, contrast }（0.5–1，高级滑杆；给了就覆盖档位）
 //   pdfDarkChrome    boolean（深色时是否把阅读器自身 UI 也切深色）
 
@@ -34,9 +34,9 @@ export const THEME_DEFAULTS: ThemeConfig = {
 /** 四档实测曲线（§A2.1）：白底在屏幕上的取值 [0,0,0] / [6,6,6] / [13,13,13] / [19,19,19]。 */
 export const DARK_PRESETS: ReadonlyArray<{ brightness: number; contrast: number; label: string }> = [
   { brightness: 1, contrast: 1, label: 'strength0' },
-  { brightness: 0.92, contrast: 0.95, label: 'strength1' },
-  { brightness: 0.85, contrast: 0.9, label: 'strength2' },
-  { brightness: 0.8, contrast: 0.85, label: 'strength3' },
+  { brightness: 0.96, contrast: 0.99, label: 'strength1' },
+  { brightness: 0.92, contrast: 0.97, label: 'strength2' },
+  { brightness: 0.88, contrast: 0.95, label: 'strength3' },
 ]
 
 export const THEME_MODES: readonly PdfTheme[] = ['follow', 'off', 'light', 'dark']

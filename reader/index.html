@@ -630,7 +630,7 @@
   html[data-dpr-pdf="dark"] #pdf-pages .page > canvas,
   html[data-dpr-pdf="dark"] #pdf-pages-zh .page > canvas {
     filter: invert(1) hue-rotate(180deg)
-            brightness(var(--dpr-dark-b, 0.92)) contrast(var(--dpr-dark-c, 0.95));
+            brightness(var(--dpr-dark-b, 0.96)) contrast(var(--dpr-dark-c, 0.99));
   }
   html[data-dpr-pdf="dark"] .page { background: #1b1b1c; box-shadow: none; }
   /* 深色下阅读器自身 UI（pdfDarkChrome）：**只覆写我们的自有变量**，绝不碰 --dsw-*（那是 dsh 的） */
@@ -1136,10 +1136,10 @@ function esc(s) { return s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;
    主题来源（四级降级链，§A2.2）：① 宿主 body[data-ds-dark-theme] ② 宿主 html[data-ds-theme-source]
    ③ 自身 prefers-color-scheme ④ 全失败 ⇒ **亮色**（宁可该黑没黑，绝不误黑）。
    配置是**服务端唯一一份**（/api/theme/config），阅读器只做镜像（localStorage）+ 跨文档同步。 */
-const DARK_STRENGTHS = [[1, 1], [0.92, 0.95], [0.85, 0.9], [0.8, 0.85]];
+const DARK_STRENGTHS = [[1, 1], [0.96, 0.99], [0.92, 0.97], [0.88, 0.95]];
 const THEME_PREF_KEY = 'dpr.pdfTheme';
 const THEME_MIRROR_KEY = 'dpr.pdfThemeCfg';
-let dprTheme = { mode: 'follow', strength: 1, chrome: true, curve: { brightness: 0.92, contrast: 0.95 } };
+let dprTheme = { mode: 'follow', strength: 1, chrome: true, curve: { brightness: 0.96, contrast: 0.99 } };
 
 /** 宿主（dsh）当前的亮暗：读不到一律返回 null（跨源/沙箱/未写入 ⇒ 交下一级降级）。 */
 function hostThemeSource() {
