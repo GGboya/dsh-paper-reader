@@ -11,6 +11,12 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+    inputs:
+      macos_arm64:
+        description: '在 Apple Silicon 上运行 macOS 测试'
+        type: boolean
+        default: false
 
 permissions: {}
 
@@ -19,7 +25,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os:
+          - ubuntu-latest
+          # 共享 ARM64 队列多次在分配机器前超时。日常任务走 Intel，手动运行可选 ARM64。
+          - ${{ inputs.macos_arm64 && 'macos-26' || 'macos-26-intel' }}
+          - windows-latest
         node: [22, 24]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
