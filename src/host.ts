@@ -183,12 +183,15 @@ interface RouteSpec {
 type WebServer = { register: (spec: RouteSpec) => () => void }
 
 /** 选中即问注入 dsh 会话用的最小服务视图（官方 SessionController 的 create/prompt/follow）。 */
+import { checkedImages, type ImagePart, type ImageService } from './ask-images.ts'
+
 interface SessionControllerLike {
   create(request: { sessionId?: string; cwd?: string; workspaceId?: string }): Promise<{ sessionId?: string }>
   prompt(
     request: {
       sessionId: string
-      content: Array<{ type: 'text'; text: string }>
+      content: Array<{ type: 'text'; text: string } | ImagePart>
+      mode: 'queue'
       requestId: string
     },
     signal?: AbortSignal,
@@ -253,9 +256,14 @@ function readableError(err: unknown): string {
   return err instanceof Error ? err.message : String(err)
 }
 
-async function readBody(req: Req): Promise<unknown> {
+async function readBody(req: Req, limit = Infinity): Promise<unknown> {
   const chunks: Buffer[] = []
-  for await (const c of req) chunks.push(c as Buffer)
+  let size = 0
+  for await (const c of req) {
+    size += c.length
+    if (size <= limit) chunks.push(c as Buffer)
+  }
+  if (size > limit) return null
   const raw = Buffer.concat(chunks).toString('utf8')
   if (!raw) return {}
   // 畸形 JSON / 整包 null / 非对象 → {}：路由据此给**可读 400**（原来是 JSON.parse 抛错 →
@@ -279,7 +287,8 @@ function decodeHdr(v: unknown): unknown {
   }
 }
 
-export function registerRoutes(ctx: Context, config: PluginConfig) {
+export function registerRoutes(ctx: Context, config: PluginConfig,
+  getImages: () => ImageService | undefined = () => (ctx as unknown as { attachments?: ImageService }).attachments) {
   const ws = (ctx as unknown as { webServer: WebServer }).webServer
   const connection = (ctx as unknown as { connection: ConnectionLike }).connection
   const sessionController = (ctx as unknown as { sessionController: SessionControllerLike }).sessionController
@@ -2535,8 +2544,19 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
       return
     }
 
+    if (sub === '/api/ask/image-limits' && req.method === 'GET') {
+      const service = getImages()
+      if (!service?.imageLimits || !service.validateImage || !sessionController?.prompt) {
+        json(res, 422, { error: '当前宿主不支持图片，请使用文字提问' })
+      } else json(res, 200, service.imageLimits)
+      return
+    }
+
     if (sub === '/api/ask' && req.method === 'POST') {
-      const body = (await readBody(req)) as {
+      const service = getImages()
+      const bytes = service?.imageLimits?.maxMessageImageBytes ?? 0
+      const body = (await readBody(req, 1024 * 1024 + Math.ceil(bytes / 3) * 4)) as {
+        images?: unknown
         topic?: string; name?: string; path?: string
         question: string; selectedText?: string; page?: number | null
         kind?: 'text' | 'equation' // 引用类型（equation = MinerU LaTeX 公式引用）
@@ -2546,9 +2566,20 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
         // 提问范围（方案 §B3）：缺省 = 当前论文（与改造前**逐字一致**）
         scope?: { kind?: string; topic?: string; name?: string }
       }
-      if (!body.question?.trim()) {
+      if (!body || typeof body.question !== 'string' || !body.question.trim()) {
         json(res, 400, { error: 'question 不能为空' })
         return
+      }
+      let images: ImagePart[] = []
+      if (body.images !== undefined) {
+        if (!service?.imageLimits || !service.validateImage) {
+          json(res, 422, { error: '当前宿主不支持图片，请使用文字提问' })
+          return
+        }
+        try { images = await checkedImages(service, body.images) } catch {
+          json(res, 400, { error: '图片无效或超过限制，请缩小选区或重新截图' })
+          return
+        }
       }
       const sc = sessionController
       if (!sc) {
@@ -2623,14 +2654,22 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
           scopeInfo = { kind: scope.kind, path: scope.kind === 'topic' ? scope.topic : `${ref.topic}/${ref.name}`, degraded: true }
         }
       }
+      if (images.length) lines.push('请结合所附论文截图' + (body.page ? '（第 ' + body.page + ' 页）' : '') + '回答。')
       lines.push(`用户的问题：${body.question}`)
       const prompt = lines.join('\n')
       const { n, sessionId } = await selectPaperSession(ref, body.n, body.fresh ? 'fresh' : 'resume')
-      await sc.prompt({
-        sessionId,
-        content: [{ type: 'text', text: prompt }],
-        requestId: randomUUID(),
-      }, AbortSignal.timeout(30_000))
+      try {
+        const result = await sc.prompt({
+          sessionId, mode: 'queue',
+          content: [{ type: 'text', text: prompt }, ...images],
+          requestId: randomUUID(),
+        }, AbortSignal.timeout(30_000))
+        if (images.length && result?.accepted !== true) throw new Error('not accepted')
+      } catch (err) {
+        if (!images.length) throw err
+        json(res, 502, { error: '未确认图片送达，请检查会话后重试' })
+        return
+      }
       json(res, 200, { ok: true, sessionId, n, ...(scopeInfo ? { scope: scopeInfo } : {}) })
       return
     }
