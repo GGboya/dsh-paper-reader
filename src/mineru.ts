@@ -1,21 +1,25 @@
 // mineru.ts — MinerU 解析后端（纯函数，不依赖 Cordis）。
 //
-// 两条路径统一返回 MineruParseResult：
-//   1. 本地 legacy API：优先异步 POST /tasks → 轮询 GET /tasks/{id}/result（§2.5 冻结的生产路径），
+// 三种协议统一返回 MineruParseResult：
+//   1. 本地 V1 Tasks：JSON 创建 → 按需 PUT PDF（4.0 表单直传）→ 查任务 → 取 ZIP 的逐页结构。
+//   2. 本地 legacy API：优先异步 POST /tasks → 轮询 GET /tasks/{id}/result（§2.5 冻结的生产路径），
 //      另保留同步 /file_parse 作为集成测试用冒烟入口（不进工具调用路径）。
-//   2. mineru.net v4 云端：POST /file-urls/batch → PUT 预签名 URL（不带 Content-Type）→
+//   3. mineru.net v4 云端：POST /file-urls/batch → PUT 预签名 URL（不带 Content-Type）→
 //      轮询 GET /extract-results/batch/{id} → 下载 zip → 解出 full.md + *_content_list.json。
 //      ✅ pipeline 通道已于 2026-10-11 用**真实 token** 端到端实测（19 页真实论文：提交 → 轮询 → 下载 →
 //      投影 → 检索，25 条断言 0 失败、约 19s；18/18 个 equation 的 bbox/LaTeX 与本地产物逐字相同）；
 //      ⚠️ `vlm` 系列模型与配额耗尽 / 429 / zip 重试等异常路径**仍未实测**（只有 mock）。
 //
 // content_list 的**形态按通道区分**（F-J，t4 实测）：
+//   · 本地 V1 Tasks：ZIP 里的 structured_content.json 经页号、块类型与坐标转换后复用旧的投影和公式索引。
 //   · 本地 legacy 通道：`content_list` 是 **JSON 字符串**，必须 `JSON.parse`（§2.4 实测）；
 //   · 云端 v4 通道：zip 里是 **`*_content_list.json` 数组文件**（首个非空字符是 `[`），直接 parse 文件内容。
-// 两条路径都归一成 MineruBlock[]，再按 page_idx（0 起）聚页，
+// 三种协议都归一成 MineruBlock[]，再按 page_idx（0 起）聚页，
 // 投影成与 pdfjs 路径同构的 .txt + .pages.json（page = page_idx + 1，1 起）。
 
+import { randomUUID } from 'node:crypto'
 import { inflateRawSync } from 'node:zlib'
+import { structuredContent } from './mineru-structured.ts'
 import type { PageSpan } from './transcribe.ts'
 import type { MineruCloudModel, MineruLocalBackend, MineruParseMethod } from './mineru-config.ts'
 
@@ -31,7 +35,7 @@ export interface MineruProjection {
 
 export interface MineruMeta {
   kind: 'mineru-local' | 'mineru-cloud'
-  api: 'legacy' | 'v4'
+  api: 'legacy' | 'v1' | 'v4'
   baseUrl: string
   serverVersion?: string
   backend?: string
@@ -48,7 +52,7 @@ export interface MineruMeta {
 export interface MineruParseResult {
   /** md_content 原样（可为空串；本地服务端产物缺失时为 null → 这里落成空串，由上层判空）。 */
   markdown: string
-  /** 归一后的块数组（本地：`JSON.parse(content_list)`；云端：`*_content_list.json` 文件内容）——不重排、不删字段。 */
+  /** 逐页块数组。旧版和云端保留原始 content_list，V1 则从 structured_content 适配。 */
   blocks: MineruBlock[]
   projection: MineruProjection
   meta: MineruMeta
@@ -702,6 +706,70 @@ function authHeaders(apiKey: string): Record<string, string> {
   return apiKey ? { authorization: `Bearer ${apiKey}` } : {}
 }
 
+type LocalServer = {
+  api: 'v1' | 'legacy'
+  baseUrl: string
+  version: string
+  health: Record<string, unknown>
+  multipartV1: boolean
+}
+
+async function localHealth(baseUrl: string, apiKey: string, signal: AbortSignal): Promise<LocalServer> {
+  const res = await fetch(baseUrl + '/health', { headers: authHeaders(apiKey), redirect: 'error', signal })
+  const text = await res.text()
+  if (!res.ok) {
+    const detail = sanitizeDetail(text, apiKey).slice(0, 120)
+    throw new MineruError(`HTTP ${res.status}${detail ? ' ' + detail : ''}`, res.status)
+  }
+  let health: unknown
+  try { health = JSON.parse(text) } catch { throw new MineruError('响应不是 JSON') }
+  if (!isRecord(health) || !['healthy', 'ok'].includes(String(health.status)) || typeof health.version !== 'string') {
+    throw new MineruError('不是已识别的 MinerU API 服务（status/version 缺失）')
+  }
+  // 旧服务也可能被反向代理挂在 /v1，不能只凭地址判定。
+  const api = baseUrl.endsWith('/v1') && !/^[123]\./.test(health.version) ? 'v1' : 'legacy'
+  // 4.0 的 V1 以表单提交，4.1 起改为 JSON 清单。
+  const multipartV1 = api === 'v1' && /^4\.0\./.test(health.version)
+  return { api, baseUrl, version: sanitizeDetail(health.version, apiKey), health, multipartV1 }
+}
+
+// 仅通过 GET 探测，避免把同一份 PDF 向不同协议重复提交。
+async function probeLocalV1(base: string, apiKey: string, signal: AbortSignal): Promise<LocalServer | null> {
+  const explicit = base.endsWith('/v1')
+  try {
+    const server = await localHealth(explicit ? base : base + '/v1', apiKey, signal)
+    if (server.api === 'v1' || explicit) return server
+  } catch (err) {
+    if (explicit || signal.aborted || !(err instanceof MineruError)) throw err
+    // V1 路径被代理拒绝时，先确认旧服务是否可用。
+    if (err.status === 401 || err.status === 403) {
+      try { return await localHealth(base, apiKey, signal) } catch { throw err }
+    }
+  }
+  // 旧部署可能只暴露 /tasks。实际转录不强求旧的 /health 可用。
+  return null
+}
+
+export async function checkLocalServer(base: string, apiKey: string, timeoutMs: number): Promise<LocalServer> {
+  const signal = AbortSignal.timeout(timeoutMs)
+  const server = await probeLocalV1(base, apiKey, signal) ?? await localHealth(base, apiKey, signal)
+  if (server.api === 'v1') {
+    // /health、/models、/tiers 都可能匿名开放。只读查询随机任务，核对权限及接口，不创建任务。
+    const res = await fetch(server.baseUrl + '/tasks/' + randomUUID(), {
+      headers: authHeaders(apiKey), signal, redirect: 'error',
+    })
+    const body = await readJson(res)
+    if (res.status === 401 || res.status === 403) {
+      throw new MineruError(`HTTP ${res.status}，请检查本地 MinerU API Key`, res.status)
+    }
+    const missing = server.multipartV1 ? 'job_not_found' : 'task_not_found'
+    if (!(res.status === 404 && isRecord(body) && isRecord(body.error) && body.error.code === missing)) {
+      throw new MineruError(`MinerU V1 任务接口未通过验证（HTTP ${res.status}），请检查服务版本和代理路径`, res.status)
+    }
+  }
+  return server
+}
+
 /** 组装 /file_parse 与 /tasks 共用的 multipart 参数（§2.2 参数表）。 */
 function buildLocalForm(opts: LocalMineruOptions): FormData {
   const form = new FormData()
@@ -767,13 +835,22 @@ function buildResult(
 }
 
 /**
- * 本地 MinerU 异步解析：POST /tasks → 轮询 GET /tasks/{id}/result。
+ * 本地 MinerU 异步解析：先识别 V1 Tasks，旧服务仍走 POST /tasks → 轮询 GET /tasks/{id}/result。
  * result 端点三种 HTTP 码必须区分（§2.3）：202=未就绪、200=完成、409=解析失败（不是服务忙）。
  */
 export async function parseLocalMineru(opts: LocalMineruOptions): Promise<MineruParseResult> {
   throwIfAborted(opts.signal)
   const base = baseNoSlash(opts.baseUrl)
   const started = Date.now()
+  let server: LocalServer | null
+  try {
+    const signal = requestSignal(opts.signal, Math.min(5000, opts.requestTimeoutMs, opts.jobTimeoutMs))
+    server = await probeLocalV1(base, opts.apiKey, signal)
+  } catch (err) {
+    throwIfAborted(opts.signal)
+    throw new MineruError(`本地 MinerU 协议检测失败：${sanitizeDetail(networkMessage(err), opts.apiKey)}`, err instanceof MineruError ? err.status : null)
+  }
+  if (server?.api === 'v1') return parseLocalV1(opts, server, started)
   const observedStatuses: string[] = []
   const report = opts.report ?? (() => {})
 
@@ -867,6 +944,168 @@ export async function parseLocalMineru(opts: LocalMineruOptions): Promise<Mineru
   }
 }
 
+// 自建服务只允许同源文件链接。请求同时拒绝重定向，避免转发论文或本地密钥。
+function localLink(value: unknown, baseUrl: string): string {
+  if (typeof value !== 'string' || !value.trim()) throw new MineruError('MinerU V1 缺少上传或下载地址')
+  let url: URL
+  try { url = new URL(value, baseUrl + '/') } catch { throw new MineruError('MinerU V1 返回的文件地址无效') }
+  if (url.origin !== new URL(baseUrl).origin || url.username || url.password) {
+    throw new MineruError('本地 MinerU 返回了跨站或带凭据的文件地址，请检查服务地址和反向代理配置')
+  }
+  return url.href
+}
+
+function unpackLocalV1(bytes: Uint8Array): Omit<MineruParseResult, 'meta'> {
+  try {
+    const entries = extractZipEntries(bytes, name => /(^|\/)(markdown\.md|structured_content\.json)$/.test(name))
+    const structured = entries.find(e => e.name.endsWith('structured_content.json'))
+    if (!structured) throw new MineruError('MinerU V1 结果缺少 structured_content.json，无法建立页码索引')
+    const { blocks, pageCount } = structuredContent(JSON.parse(decoder.decode(structured.data)))
+    const projection = projectContentList(blocks)
+    if (!projection.pages.length) throw new MineruError('MinerU V1 没有可用的逐页文本，请检查 OCR 模式和服务端解析档位')
+    projection.pageCount = pageCount
+    const md = pickZipMarkdown(entries)
+    return { markdown: md ? decoder.decode(md.data) : '', blocks, projection }
+  } catch (err) {
+    if (err instanceof MineruError) throw err
+    throw new MineruError('MinerU V1 结果包或逐页结构无效，无法建立页码索引')
+  }
+}
+
+async function parseLocalV1(opts: LocalMineruOptions, server: LocalServer, started: number): Promise<MineruParseResult> {
+  const { baseUrl } = server
+  const deadline = started + opts.jobTimeoutMs
+  const remaining = () => {
+    throwIfAborted(opts.signal)
+    const ms = deadline - Date.now()
+    if (ms <= 0) throw new MineruError('本地 MinerU V1 解析超时，已停止等待')
+    return ms
+  }
+  const request = async (url: string, step: string, init: RequestInit = {}): Promise<Response> => {
+    try {
+      const response = await fetch(url, {
+        ...init, redirect: 'error',
+        headers: { ...init.headers, ...authHeaders(opts.apiKey) },
+        signal: requestSignal(opts.signal, Math.min(remaining(), opts.requestTimeoutMs)),
+      })
+      if (response.ok) return response
+      const body = await readJson(response)
+      const detail = [401, 403].includes(response.status) ? '请检查本地 API Key' : errorDetail(body, opts.apiKey)
+      throw new MineruError(`本地 MinerU V1 ${step}失败（HTTP ${response.status}）${detail}`, response.status)
+    } catch (err) {
+      if (err instanceof MineruError) throw err
+      remaining()
+      throw new MineruError(`本地 MinerU V1 ${step}失败：${sanitizeDetail(networkMessage(err), opts.apiKey)}`)
+    }
+  }
+
+  async function submit(): Promise<unknown> {
+    if (server.multipartV1) {
+      // 4.0.12 仅开放 flash 时，省略 tier 会返回 503。
+      const tiers = await readJson(await request(baseUrl + '/tiers', '查询档位'))
+      const params = new URLSearchParams({ output_formats: 'zip', ocr_mode: opts.parseMethod })
+      if (isRecord(tiers) && Array.isArray(tiers.data) && tiers.data.length === 1 && tiers.data[0]?.id === 'flash') {
+        params.set('tier', 'flash')
+      }
+      const body = new FormData()
+      body.append('files', new Blob([opts.pdfBytes], { type: 'application/pdf' }), opts.fileName)
+      return readJson(await request(baseUrl + '/tasks?' + params, '提交 PDF', { method: 'POST', body }))
+    }
+    // backend/effort 仅用于旧版。V1 由服务端在已开放的档位中选择。
+    const manifest = {
+      files: [{ file_name: opts.fileName, bytes: opts.pdfBytes.byteLength }],
+      ocr_mode: opts.parseMethod, output_formats: ['default'],
+    }
+    return readJson(await request(baseUrl + '/tasks', '创建任务', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(manifest),
+    }))
+  }
+  const created = await submit()
+  remaining()
+  if (!isRecord(created) || typeof created.task_id !== 'string' || !created.task_id ||
+      !Array.isArray(created.files) || created.files.length !== 1 || !isRecord(created.files[0]) ||
+      typeof created.files[0].file_id !== 'string' || !created.files[0].file_id) {
+    throw new MineruError('MinerU V1 创建响应缺少 task_id 或唯一的 file_id')
+  }
+  const taskId = created.task_id
+  const fileId = created.files[0].file_id
+  const taskUrl = baseUrl + '/tasks/' + encodeURIComponent(taskId)
+  const observedStatuses: string[] = []
+  let uploaded = server.multipartV1
+  let lastResponseAt = Date.now()
+  let poll = 0
+  let task = created
+  while (true) {
+    remaining()
+    const file = Array.isArray(task.files) && task.files.length === 1 ? task.files[0] : null
+    if (task.task_id !== taskId || !isRecord(file) || file.file_id !== fileId) {
+      throw new MineruError('MinerU V1 返回的任务或文件编号不匹配')
+    }
+    const status = file.status
+    if (typeof status !== 'string') throw new MineruError('MinerU V1 响应缺少文件状态')
+    if (['failed', 'partial', 'canceled'].includes(String(task.status)) || ['failed', 'canceled'].includes(status)) {
+      const detail = errorDetail(file, opts.apiKey) || errorDetail(task, opts.apiKey)
+      const reason = status === 'canceled' || task.status === 'canceled' ? '已取消' : '失败'
+      throw new MineruError(`本地 MinerU V1 解析${reason}${detail ? '：' + detail : ''}`)
+    }
+    if (!['waiting-file', 'queued', 'pending', 'running', 'completed'].includes(status)) {
+      throw new MineruError('MinerU V1 返回未知文件状态')
+    }
+    if (!observedStatuses.includes(status)) {
+      observedStatuses.push(status)
+      opts.report?.(`本地 MinerU V1 任务状态：${status}`)
+    }
+    // 创建回执仅有上传动作。即使命中服务端缓存，也要查详情取得本次结果地址。
+    if (status === 'completed' && task !== created) {
+      const link = server.multipartV1 ? taskUrl + '/result?response_format=zip' : localLink(file.result_url, baseUrl)
+      const response = await request(link, '下载结果')
+      let bytes: Uint8Array
+      try { bytes = new Uint8Array(await response.arrayBuffer()) } catch {
+        remaining()
+        throw new MineruError('MinerU V1 结果下载中断')
+      }
+      const result = unpackLocalV1(bytes)
+      const tier = server.multipartV1 ? task.tier : isRecord(file.parse) ? file.parse.tier : undefined
+      return { ...result, meta: {
+        kind: 'mineru-local', api: 'v1', baseUrl, serverVersion: server.version, taskId: sanitizeDetail(taskId, opts.apiKey),
+        ...(typeof tier === 'string' ? { backend: sanitizeDetail(tier, opts.apiKey) } : {}),
+        parseMethod: opts.parseMethod, observedStatuses, elapsedMs: Date.now() - started,
+      } }
+    }
+    if (!uploaded && status === 'waiting-file' && isRecord(file.upload)) {
+      const headers = file.upload.headers
+      const type = isRecord(headers) && Object.entries(headers).find(([k]) => k.toLowerCase() === 'content-type')?.[1]
+      const res = await request(localLink(file.upload.url, baseUrl), '上传 PDF', {
+        method: 'PUT', headers: { 'content-type': typeof type === 'string' ? type : 'application/octet-stream' },
+        body: opts.pdfBytes,
+      })
+      await res.body?.cancel()
+      uploaded = true
+      lastResponseAt = Date.now()
+    }
+
+    // 只重试状态查询。上传成功后可能仍会收到 waiting-file，不能重复 PUT。
+    while (true) {
+      if (poll) await sleep(Math.min(remaining(), backoffMs(poll - 1, opts.pollIntervalMs)), opts.signal)
+      poll++
+      remaining()
+      try {
+        const snapshot = await readJson(await request(taskUrl, '查询任务'))
+        remaining()
+        if (!isRecord(snapshot)) throw new MineruError('MinerU V1 任务详情无效', 200)
+        task = snapshot
+        lastResponseAt = Date.now()
+        break
+      } catch (err) {
+        remaining()
+        if (!(err instanceof MineruError) || (err.status !== null && err.status < 500 && ![408, 429].includes(err.status))) throw err
+        if (Date.now() - lastResponseAt >= opts.noResponseTimeoutMs) throw new MineruError('本地 MinerU V1 持续无响应，请检查服务')
+        opts.report?.('本地 MinerU V1 状态查询失败，重试中…')
+      }
+    }
+  }
+}
+
 /** 同步 /file_parse：仅用于集成测试冒烟（§2.5，不进工具调用路径）。 */
 export async function parseLocalMineruSync(opts: LocalMineruOptions): Promise<MineruParseResult> {
   throwIfAborted(opts.signal)
@@ -919,10 +1158,10 @@ export interface ZipEntry {
 const decoder = new TextDecoder('utf-8')
 
 /**
- * 从 ZIP 字节里读出全部条目（EOCD → 中央目录 → local header）。
+ * 从 ZIP 字节里读取条目（EOCD → 中央目录 → local header）。传入 include 时只解压所需文件。
  * method 0 直取、method 8 inflateRaw；只用中央目录的 compSize 定位，兼容 data descriptor。
  */
-export function extractZipEntries(bytes: Uint8Array): ZipEntry[] {
+export function extractZipEntries(bytes: Uint8Array, include?: (name: string) => boolean): ZipEntry[] {
   if (bytes.length < 22 || bytes[0] !== 0x50 || bytes[1] !== 0x4b) {
     throw new MineruError('下载的结果不是 ZIP 文件')
   }
@@ -949,6 +1188,8 @@ export function extractZipEntries(bytes: Uint8Array): ZipEntry[] {
     const commentLen = view.getUint16(p + 32, true)
     const localOffset = view.getUint32(p + 42, true)
     const name = decoder.decode(bytes.subarray(p + 46, p + 46 + nameLen))
+    p += 46 + nameLen + extraLen + commentLen
+    if (include && !include(name)) continue
     const lnLen = view.getUint16(localOffset + 26, true)
     const leLen = view.getUint16(localOffset + 28, true)
     const dataStart = localOffset + 30 + lnLen + leLen
@@ -958,7 +1199,6 @@ export function extractZipEntries(bytes: Uint8Array): ZipEntry[] {
     else if (method === 8) data = inflateRawSync(raw)
     else throw new MineruError(`ZIP 压缩方式不支持（method ${method}）`)
     entries.push({ name, data })
-    p += 46 + nameLen + extraLen + commentLen
   }
   return entries
 }

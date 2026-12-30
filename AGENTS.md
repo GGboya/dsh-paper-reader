@@ -53,7 +53,8 @@ src/
   theme-config.ts 纯函数：PDF 深色模式配置（follow/off/light/dark + 四档强度 + brightness/contrast 滑杆，0600）
   scope.ts      纯函数：按范围提问（专题子树展开，正文+命中预算 40k 逐篇 coverage、同名 omitted-duplicate、cutToCodePoint re-export）
   transcribe.ts 纯函数：pdf.js 提取 + 页码偏移表 + MinerU 后端选择与缓存来源语义
-  mineru.ts     纯函数：MinerU 客户端（本地 /tasks 轮询；mineru.net v4 云端 + 最小 ZIP 读取器）
+  mineru.ts     纯函数：MinerU 客户端（本地自动识别传统 /tasks 与 V1 Tasks，预检及任务请求带本地密钥，V1 仅允许同源上传和下载；mineru.net v4 云端 + 最小 ZIP 读取器）
+  mineru-structured.ts 纯函数：V1 structured_content.json 转逐页块，OCR 逆变换后转阅读器千分坐标，缺页号不猜
   mineru-config.ts / embed-config.ts / translate-config.ts / typesafe-config.ts 纯函数：各端点配置读写（0600）+ 预检；翻译空配置默认跟随 Harness，显式 file/profile 为翻译专用覆盖
   citations.ts  仅给论文会话追加检索和引用规则（systemPrompt 可选服务）。按页切分，search_paper 展示给模型的每行带〔引文 N.M〕，N 为片段编号，M 为片段内的原句、长句分段或数据行编号。普通概览用 search_paper 的 :overview 按结构选块、摘句。按入选原句给出比较对象、数值范围和条件等提醒，放在结果尾部，不并入引文，不另发请求。明确标记 overview 的结果才允许用独占一行的 … 保留空位，不能给空位绑定按钮或跨空位拼上下文。具体问题按关键词检索。只有用户要求逐句核查时，提示模型用 check_paper_citations 在本地按相同规则重算编号和引文，逐条核对模型摘录的短语并返回原句供模型判断，按原文特征提示表格、图注、计划、限定词等转述风险。复核不授权按钮，不代表语义一定正确。search_paper 的 presentationMeta 标识论文及片段到页号的映射；工具不给模型提供本机阅读器网址。没有可靠索引时只检索，不猜页码
   search.ts     纯函数：分段 + 关键词打分 + 公式查询归一化 + 嵌入混合召回

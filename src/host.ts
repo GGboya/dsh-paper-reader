@@ -2410,7 +2410,7 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
         return
       }
       await writeMineruConfig(next)
-      json(res, 200, { ok: true })
+      json(res, 200, { ok: true, api: test.api })
       return
     }
 
@@ -2427,7 +2427,7 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
       const prev = await resolveMineruConfig(config.mineru)
       const next = mergeMineruBody(prev.config, body)
       const test = await precheckMineruConfig(next)
-      if (test.ok) json(res, 200, { reachable: true, mode: next.mode })
+      if (test.ok) json(res, 200, { reachable: true, mode: next.mode, api: test.api })
       else json(res, 200, { reachable: false, mode: next.mode, error: test.detail ?? '连接测试失败' })
       return
     }
@@ -2442,7 +2442,7 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
       }
       if (mode === 'local') {
         const { config: cfg } = await resolveMineruConfig(config.mineru)
-        const t = await testMineruLocal(cfg.local.baseUrl)
+        const t = await testMineruLocal(cfg.local.baseUrl, 5000, cfg.local.apiKey)
         if (!t.ok) {
           json(res, 200, { reachable: false, mode: 'local', error: t.detail ?? '不可达' })
           return
@@ -2451,6 +2451,7 @@ export function registerRoutes(ctx: Context, config: PluginConfig) {
         json(res, 200, {
           reachable: true,
           mode: 'local',
+          api: t.api,
           status: h['status'] ?? 'healthy',
           version: t.version ?? '',
           protocolVersion: h['protocol_version'] ?? null,

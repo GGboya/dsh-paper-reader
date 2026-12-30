@@ -254,10 +254,47 @@ test('未知 /api/mineru/* 子路由 → 404', async () => {
   assert.equal(r.status, 404)
 })
 
+test('#43: V1 测试、保存、留空沿用及健康检查都验证任务权限，拒绝坏密钥且不覆盖', async t => {
+  const requests = []
+  const service = createServer((req, res) => {
+    requests.push(req.headers.authorization)
+    if (req.url === '/v1/health') return res.end(JSON.stringify({ status: 'ok', version: '4.5.7' }))
+    if (req.url.startsWith('/v1/tasks/') && req.headers.authorization === 'Bearer ' + SENTINEL) {
+      return res.writeHead(404).end(JSON.stringify({ error: { code: 'task_not_found' } }))
+    }
+    res.writeHead(401).end(JSON.stringify({ error: { message: req.headers.authorization } }))
+  })
+  await new Promise(resolve => service.listen(0, '127.0.0.1', resolve))
+  t.after(async () => {
+    service.close()
+    await api('/api/mineru/config', { method: 'DELETE' })
+  })
+  const baseUrl = 'http://127.0.0.1:' + service.address().port
+  const body = apiKey => ({ mode: 'local', local: { baseUrl, apiKey } })
+  const check = await postJson('/api/mineru/test', body(SENTINEL))
+  assert.equal(check.body.reachable, true)
+  assert.equal(check.body.api, 'v1')
+  assert.ok(!existsSync(mineruConfigPath(HOME)))
+  assert.equal((await postJson('/api/mineru/config', body(SENTINEL))).status, 200)
+  assert.equal((await postJson('/api/mineru/config', body(''))).status, 200)
+  const health = await api('/api/mineru/health')
+  assert.equal(health.body.api, 'v1')
+  assert.equal(health.body.version, '4.5.7')
+  assert.ok(!health.text.includes(SENTINEL))
+  assert.ok(requests.every(v => v === 'Bearer ' + SENTINEL))
+  const previous = readFileSync(mineruConfigPath(HOME), 'utf8')
+  const failure = await postJson('/api/mineru/config', body('wrong-key'))
+  assert.equal(failure.status, 400)
+  assert.match(failure.text, /401/)
+  assert.doesNotMatch(failure.text, /wrong-key/)
+  assert.equal(readFileSync(mineruConfigPath(HOME), 'utf8'), previous)
+})
+
 // ── live：真实本地 MinerU（不可达则 skip，整体仍 exit 0）──────────────────
 
 const BASE = 'http://127.0.0.1:8000'
-const live = (await testMineruLocal(BASE, 2000)).ok ? false : 'local MinerU not reachable at 127.0.0.1:8000'
+const probe = await testMineruLocal(BASE, 2000)
+const live = probe.ok ? false : 'local MinerU not reachable at 127.0.0.1:8000'
 
 test('live: POST /api/mineru/config(mode=local) 预检通过并落盘；health 报出服务版本', { skip: live }, async () => {
   const r = await postJson('/api/mineru/config', { mode: 'local', local: { baseUrl: BASE, backend: 'pipeline' } })
@@ -276,7 +313,8 @@ test('live: POST /api/transcribe(source=mineru-local) 落盘 MinerU 缓存并报
   assert.equal(r.status, 200)
   assert.equal(r.body.source, 'mineru-local')
   assert.equal(r.body.producer, 'mineru-local')
-  assert.equal(r.body.backend, 'pipeline')
+  if (probe.api === 'legacy') assert.equal(r.body.backend, 'pipeline')
+  else assert.ok(['basic', 'standard', 'advanced', 'flash'].includes(r.body.backend))
   assert.ok(r.body.chars > 1000)
   // MinerU 富产物也落盘
   for (const suffix of ['.txt', '.pages.json', '.transcript.json', '.mineru.md', '.mineru.json']) {

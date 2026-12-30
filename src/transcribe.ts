@@ -463,7 +463,7 @@ function mineruTranscriptMeta(
   const engine = producer === 'mineru-local'
     ? {
         kind: 'mineru-local' as const,
-        api: 'legacy' as const,
+        api: meta.api,
         baseUrl: meta.baseUrl,
         ...(meta.serverVersion ? { serverVersion: meta.serverVersion } : {}),
         ...(meta.backend ? { backend: meta.backend } : {}),

@@ -12,11 +12,11 @@ import { dshHome } from './library.ts'
 import { maskApiKey } from './translate-config.ts'
 // 预检会把响应体片段拼进错误文案，必须先脱敏（requirements §9.6 / 二轮评审 F-R2-1）。
 // mineru.ts 对 mineru-config.ts 只有 type-only import（运行时无环），这里做值导入是安全的。
-import { sanitizeDetail } from './mineru.ts'
+import { checkLocalServer, sanitizeDetail } from './mineru.ts'
 
 export { maskApiKey }
 
-/** MinerU 生效模式：off=关闭（走 pdfjs）/ local=本地 legacy API / cloud=mineru.net v4。 */
+/** MinerU 生效模式：off=关闭（走 pdfjs）/ local=本地 V1 Tasks / legacy API / cloud=mineru.net v4。 */
 export type MineruMode = 'off' | 'local' | 'cloud'
 
 /** 本地 backend 白名单（§2.2 枚举，默认 pipeline——不假设用户机器有 VLM 模型）。 */
@@ -287,31 +287,16 @@ export async function resolveMineruConfig(
   return { config, source }
 }
 
-/** 连通性预检：GET {baseUrl}/health（超时 5s）。判据与 §2.1 一致。 */
-export async function testMineruLocal(
-  baseUrl: string,
-  timeoutMs = 5000,
-): Promise<{ ok: boolean; detail?: string; version?: string; health?: Record<string, unknown> }> {
-  const base = normalizeLocalBaseUrl(baseUrl)
+// 保留已有调用的 timeoutMs 位置。匿名健康检查通过后仍需核对 V1 任务权限。
+export async function testMineruLocal(baseUrl: string, timeoutMs = 5000, apiKey = ''): Promise<{
+  ok: boolean; detail?: string; version?: string; health?: Record<string, unknown>; api?: 'legacy' | 'v1'
+}> {
   try {
-    const r = await fetch(`${base}/health`, { signal: AbortSignal.timeout(timeoutMs) })
-    const text = (await r.text().catch(() => '')).slice(0, 2000)
-    let data: unknown = null
-    try { data = JSON.parse(text) } catch { /* 非 JSON 走失败 */ }
-    if (!r.ok) {
-      // 响应体片段先脱敏再拼入（同 F-R2-1 的处理；此处不发 apiKey，属统一的模式加固）
-      return { ok: false, detail: `HTTP ${r.status}${text ? ' ' + sanitizeDetail(text.slice(0, 120)) : ''}` }
-    }
-    if (!isRecord(data)) {
-      return { ok: false, detail: '响应不是 JSON' }
-    }
-    if (!['healthy', 'ok'].includes(String(data['status'])) || typeof data['version'] !== 'string') {
-      return { ok: false, detail: '不是已识别的 MinerU API 服务（status/version 缺失）' }
-    }
-    return { ok: true, version: data['version'], health: data }
+    const { api, version, health } = await checkLocalServer(normalizeLocalBaseUrl(baseUrl), apiKey, timeoutMs)
+    return { ok: true, api, version, health }
   } catch (err) {
     const cause = err instanceof Error && err.cause instanceof Error ? `: ${err.cause.message}` : ''
-    return { ok: false, detail: (err instanceof Error ? err.message : String(err)) + cause }
+    return { ok: false, detail: sanitizeDetail((err instanceof Error ? err.message : String(err)) + cause, apiKey) }
   }
 }
 
@@ -360,17 +345,17 @@ export async function testMineruCloud(
 }
 
 /** 按生效 mode 分发预检。mode=off 无需预检直接通过。 */
-export async function precheckMineruConfig(config: MineruConfig): Promise<{ ok: boolean; detail?: string }> {
+export async function precheckMineruConfig(config: MineruConfig): Promise<{ ok: boolean; detail?: string; api?: 'v1' | 'legacy' }> {
   if (config.mode === 'off') return { ok: true }
   if (config.mode === 'local') {
-    const t = await testMineruLocal(config.local.baseUrl)
-    return t.ok ? { ok: true } : { ok: false, detail: `本地 MinerU 连接测试失败：${t.detail ?? '未知原因'}` }
+    const t = await testMineruLocal(config.local.baseUrl, 5000, config.local.apiKey)
+    return t.ok && t.api ? { ok: true, api: t.api } : { ok: false, detail: `本地 MinerU 连接测试失败：${t.detail ?? '未知原因'}` }
   }
   const t = await testMineruCloud(config.cloud.baseUrl, config.cloud.apiKey)
   return t.ok ? { ok: true } : { ok: false, detail: `云端 MinerU 连接测试失败：${t.detail ?? '未知原因'}` }
 }
 
-/** 把设置面板 POST 的 body 合并进已有生效配置：apiKey 留空沿用已存值；非法枚举回落已有值；超时等不暴露字段保持原样。 */
+/** 把设置面板 POST 的 body 合并进已有生效配置：本地 apiKey 留空仅在同源时沿用已存值；非法枚举回落已有值；超时等不暴露字段保持原样。 */
 export function mergeMineruBody(prev: MineruConfig, body: unknown): MineruConfig {
   const rec = isRecord(body) ? body : {}
   const localRec = isRecord(rec['local']) ? rec['local'] : {}
@@ -388,7 +373,7 @@ export function mergeMineruBody(prev: MineruConfig, body: unknown): MineruConfig
     mode: modeOf(rec['mode'] ?? prev.mode),
     local: {
       baseUrl: localBaseUrl,
-      apiKey: localApiKey || prev.local.apiKey,
+      apiKey: localApiKey || (new URL(localBaseUrl).origin === new URL(prev.local.baseUrl).origin ? prev.local.apiKey : ''),
       backend: backendOf(localRec['backend'] ?? prev.local.backend),
       effort: localRec['effort'] === 'high' || localRec['effort'] === 'medium' ? localRec['effort'] : prev.local.effort,
       parseMethod: parseMethodOf(localRec['parseMethod'] ?? prev.local.parseMethod),

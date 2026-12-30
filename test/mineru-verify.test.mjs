@@ -143,6 +143,7 @@ test('verify: 本地轮询 202 未就绪 → 200 完成，results 键取提交�
   let polls = 0
   const srv = await startServer(async (req, res) => {
     if (req.method === 'POST') { await readBody(req); return json(res, 202, { task_id: 'v1', status: 'pending', file_names: ['server-stem'] }) }
+    if (req.url !== '/tasks/v1/result') return json(res, 404, {})
     polls++
     if (polls < 2) return json(res, 202, { status: 'processing' })
     return json(res, 200, { backend: 'pipeline', version: '3.4.5', results: { 'server-stem': { md_content: '# md', content_list: JSON.stringify([{ type: 'text', text: 'x'.repeat(1200), page_idx: 0 }]) } } })
@@ -291,7 +292,7 @@ test('verify: /api/mineru/* 与 /api/transcribe 经过 connection.requestRejecti
 // ── 5. live：真实本地 MinerU 端到端 + 独立 curl 交叉核对页码 ─────────────
 const BASE = 'http://127.0.0.1:8000'
 const reach = await mcfg.testMineruLocal(BASE, 3000)
-const skipLive = reach.ok ? false : 'local MinerU not reachable at 127.0.0.1:8000'
+const skipLive = reach.ok && reach.api === 'legacy' ? false : 'legacy MinerU not available at 127.0.0.1:8000'
 
 test('verify(live): transcribePaper 端到端，pages.json 为 1/2 页且每页切片自洽，元数据与 /health 一致', { skip: skipLive }, async () => {
   const DATA = mkdtempSync(join(tmpdir(), 'dpr-verify-live-'))

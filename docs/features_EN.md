@@ -69,7 +69,11 @@ By default text is extracted locally with pdf.js — **plain text-native PDFs ne
 | Option | Setup | For |
 | --- | --- | --- |
 | Cloud (easiest) | 1. Register at [mineru.net](https://mineru.net) 2. Create a token under "API Management" 3. In settings pick mode "Cloud", paste the token, "Test connection" → save. ~1 minute, free quota | Most people |
-| Self-hosted (no signup) | `pip install -U "mineru[core]"` → `mineru-api --host 127.0.0.1 --port 8000` → pick mode "Local" in settings | Heavy/privacy-minded users; free, unlimited, papers never leave your machine |
+| Self-hosted (no signup) | Use your existing server or install `pip install -U "mineru>=4.1,<5"`, run `mineru-api --host 127.0.0.1 --port 8000` and select Local in settings | PDFs go to the configured server. Run it on your machine to keep them there. |
+
+**Local compatibility**  Enter the server root URL, such as `http://127.0.0.1:8000`. The plugin detects legacy `/tasks`, the multipart API in 4.0.12, and [V1 Tasks](https://github.com/opendatalab/MinerU/blob/mineru-4.5.7-released/docs/en/usage/tasks.md) (the JSON API introduced in 4.1). A trailing `/v1` also works. Existing 3.x settings and caches still work. V1 uses your parse method and the server’s default tier. Backend and hybrid effort only apply to legacy servers. Flash may return only a formula image, which cannot be cited as LaTeX.
+
+Enter the **Local API key** if authentication is enabled. V1 connection tests check access by querying a nonexistent task without uploading a paper. Re-enter the key if the scheme, host or port changes. Reverse proxies must return upload and download URLs on the same origin as the configured service.
 
 Once configured: newly uploaded scanned PDFs go through MinerU automatically; an untranscribed paper has a dedicated **转录** (Transcribe) button in the toolbar using the active backend; for papers with an older cache, open the "∑" panel and click "Re-parse with MinerU" (**old caches are not re-parsed automatically** — re-parse a paper explicitly if you want its formulas searchable).
 

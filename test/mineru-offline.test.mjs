@@ -385,6 +385,209 @@ test('readTranscriptMeta：缺失 transcript.json 返回 null（上层归类 leg
   rmSync(dir, { recursive: true, force: true })
 })
 
+// #43. Real HTTP and ZIP, no service/model required.
+const localV1 = (baseUrl, extra = {}) => ({
+  ...MINERU_DEFAULTS.local, baseUrl, apiKey: 'test-local-only', pollIntervalMs: 2, jobTimeoutMs: 3000,
+  pdfBytes: new Uint8Array([1, 2, 3]), fileName: '论文.pdf', ...extra,
+})
+
+test('#43: V1 接受根地址和 /v1/，匿名健康检查不能证明密钥正确', async t => {
+  const calls = []
+  const { server, url } = await startServer((req, res) => {
+    calls.push([req.method, req.url, req.headers.authorization])
+    if (req.url === '/papers/v1/health') return res.end(JSON.stringify({ status: 'ok', version: '4.5.7' }))
+    if (req.url.startsWith('/papers/v1/tasks/') && req.headers.authorization === 'Bearer test-local-only') {
+      return res.writeHead(404).end(JSON.stringify({ error: { code: 'task_not_found' } }))
+    }
+    res.writeHead(401).end(JSON.stringify({ error: { code: 'invalid_api_key', message: req.headers.authorization } }))
+  })
+  t.after(() => server.close())
+  for (const path of ['/papers', '/papers/v1/']) {
+    const base = url + path
+    const ok = await mcfg.precheckMineruConfig({ ...MINERU_DEFAULTS, mode: 'local', local: localV1(base) })
+    assert.equal(ok.ok, true)
+    for (const key of ['', 'wrong-local-key']) {
+      const bad = await testMineruLocal(base, 1000, key)
+      assert.equal(bad.ok, false)
+      assert.match(bad.detail, /401.*API Key/)
+      assert.doesNotMatch(bad.detail, /wrong-local-key/)
+    }
+  }
+  assert.ok(calls.every(([method, path]) => method === 'GET' && path.startsWith('/papers/v1/') && !path.includes('/v1/v1')))
+  assert.equal(calls[0][2], 'Bearer test-local-only')
+  const prev = { ...MINERU_DEFAULTS, mode: 'local', local: localV1(url) }
+  assert.equal(mergeMineruBody(prev, { local: { baseUrl: url + '/v1' } }).local.apiKey, 'test-local-only')
+  assert.equal(mergeMineruBody(prev, { local: { baseUrl: 'https://example.org' } }).local.apiKey, '')
+})
+
+test('#43: 受保护的旧版服务仍带 Bearer 使用 /health、multipart 和 /tasks/id/result', async t => {
+  let type, form
+  const { server, url } = await startServer(async (req, res) => {
+    if (req.headers.authorization !== 'Bearer test-local-only') return res.writeHead(401).end()
+    if (req.url === '/v1/health') return res.writeHead(401).end()
+    if (req.url === '/health') return res.end(JSON.stringify({ status: 'healthy', version: '3.4.5' }))
+    if (req.url === '/tasks') {
+      type = req.headers['content-type']
+      form = String(await readBody(req))
+      return res.writeHead(202).end(JSON.stringify({ task_id: 't', file_names: ['pdf'] }))
+    }
+    if (req.url === '/tasks/t/result') return res.end(JSON.stringify({ results: { pdf: {
+      md_content: 'legacy', content_list: JSON.stringify([{ page_idx: 1, text: 'old' }]),
+    } } }))
+    res.writeHead(404).end()
+  })
+  t.after(() => server.close())
+  assert.equal((await testMineruLocal(url, 1000, 'test-local-only')).api, 'legacy')
+  const result = await parseLocalMineru(localV1(url, { backend: 'hybrid-engine', effort: 'high' }))
+  assert.equal(result.meta.api, 'legacy')
+  assert.equal(result.projection.pages[0].page, 2)
+  assert.match(type, /multipart\/form-data/)
+  assert.match(form, /hybrid-engine/)
+  assert.match(form, /name="effort"\r\n\r\nhigh/)
+})
+
+test('#43: 4.0.12 的 V1 表单只上传一次，Flash 单档和按任务下载 ZIP', async t => {
+  const calls = []
+  const snapshot = status => JSON.stringify({ task_id: 'job_4', tier: 'flash', status, files: [{ file_id: 'four', status }] })
+  let requestType, raw
+  const { server, url } = await startServer(async (req, res) => {
+    calls.push(req.method + ' ' + req.url)
+    if (req.url === '/v1/health') return res.end(JSON.stringify({ status: 'ok', version: '4.0.12' }))
+    if (req.url === '/v1/tiers') return res.end(JSON.stringify({ data: [{ id: 'flash' }] }))
+    if (req.method === 'POST') {
+      requestType = req.headers['content-type']
+      raw = String(await readBody(req))
+      return res.writeHead(202).end(snapshot('queued'))
+    }
+    if (req.url === '/v1/tasks/job_4') return res.end(snapshot('completed'))
+    if (req.url === '/v1/tasks/job_4/result?response_format=zip') return res.end(makeZip([
+      { name: 'structured_content.json', method: 8, data: JSON.stringify({
+        pages: [{ page_idx: 0, blocks: [{ type: 'text', content: 'From 4.0' }] }],
+      }) },
+    ]))
+    res.writeHead(404).end(JSON.stringify({ error: { code: 'job_not_found' } }))
+  })
+  t.after(() => server.close())
+  assert.equal((await testMineruLocal(url)).api, 'v1')
+  const result = await parseLocalMineru(localV1(url, { apiKey: '' }))
+  assert.equal(result.projection.text, 'From 4.0')
+  assert.equal(result.meta.backend, 'flash')
+  assert.match(requestType, /multipart\/form-data/)
+  assert.match(raw, /name="files"/)
+  assert.doesNotMatch(raw, /name="backend"/)
+  assert.deepEqual(calls.filter(c => c.startsWith('POST')), ['POST /v1/tasks?output_formats=zip&ocr_mode=auto&tier=flash'])
+})
+
+test('#43: 4.5.7 创建、上传、轮询、解包、页码与公式落盘，复用缓存，损坏响应不覆盖缓存', async t => {
+  const dir = tempDir()
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const ref = makeRef(dir, '论文', 'old cache')
+  const { readFormulaIndex } = await import(pathToFileURL(dist('formulas.js')).href)
+  const doc = {
+    pages: [
+      { page_idx: 0, blocks: [{ type: 'text', content: 'first page '.repeat(110), bbox: [.05,.1,.9,.2] }] },
+      { page_idx: 2, blocks: [
+        { type: 'text', content: 'Third page evidence.' },
+        { type: 'equation', content: 'E=mc^2', bbox: [.1,.2,.4,.6] },
+        { type: 'equation', content: '', image_source: 'images/eq.png' },
+        { type: 'table', content: '<table><tr><td>42</td></tr></table>', captions: [{ content: 'Table 1' }] },
+        { type: 'image', captions: [{ content: 'Figure 1' }], footnotes: [{ content: 'Figure note' }] },
+      ] },
+      { page_idx: 3, blocks: [] },
+    ],
+    extensions: { mineru_source_transforms: { 2: [[1,0,.1],[0,1,0],[0,0,1]] } },
+  }
+  let polls = 0, puts = 0, posts = 0, corrupt = false
+  let manifest, pdf, contentType
+  const { server, url } = await startServer(async (req, res) => {
+    if (req.headers.authorization !== 'Bearer test-local-only') return res.writeHead(401).end()
+    const reply = body => res.end(JSON.stringify(body))
+    const task = (status, extra) => ({ task_id: 'job', status, files: [{ file_id: 'one', status, ...extra }] })
+    const link = { upload: { url: url + '/v1/tasks/job/uploads/one', headers: { 'Content-Type': 'application/octet-stream' } } }
+    if (req.url === '/v1/health') return reply({ status: 'ok', version: '4.5.7' })
+    if (req.url === '/v1/tasks' && req.method === 'POST') {
+      posts++
+      manifest = JSON.parse(String(await readBody(req)))
+      res.writeHead(202)
+      return reply(task('waiting-file', link))
+    }
+    if (req.url === '/v1/tasks/job/uploads/one' && req.method === 'PUT') {
+      puts++
+      contentType = req.headers['content-type']
+      pdf = await readBody(req)
+      return res.writeHead(204).end()
+    }
+    if (req.url === '/v1/tasks/job') {
+      polls++
+      if (polls === 1) return res.writeHead(503).end()
+      if (polls === 2) return reply(task('waiting-file', link))
+      if (polls === 3) return reply(task('running'))
+      return reply(task('completed', { parse: { tier: 'flash' }, result_url: '/v1/files/one/content' }))
+    }
+    if (req.url === '/v1/files/one/content') return res.end(makeZip([
+      { name: 'markdown.md', method: 8, data: '# Original' },
+      { name: 'structured_content.json', method: 8, data: JSON.stringify(corrupt ? { pages: [{ blocks: [] }] } : doc) },
+    ]))
+    res.writeHead(404).end()
+  })
+  t.after(() => server.close())
+  const config = { ...MINERU_DEFAULTS, mode: 'local', local: localV1(url, { parseMethod: 'ocr' }) }
+  const run = force => transcribePaper(ref, { force, source: 'mineru-local', mineru: { config, source: 'file' } })
+  const r = await run(true)
+  assert.deepEqual(manifest, { files: [{ file_name: '论文.pdf', bytes: statSync(ref.pdfPath).size }], ocr_mode: 'ocr', output_formats: ['default'] })
+  assert.deepEqual(pdf, readFileSync(ref.pdfPath))
+  assert.equal(contentType, 'application/octet-stream')
+  assert.equal(puts, 1)
+  assert.equal(r.pageCount, 4)
+  assert.deepEqual(r.pages.map(p => p.page), [1, 3])
+  assert.equal(pageForOffset(r.pages, r.text.indexOf('Third page')), 3)
+  assert.match(r.text, /Table 1\n42/)
+  assert.match(r.text, /Figure 1\nFigure note/)
+  const { equations } = await readFormulaIndex(ref)
+  assert.equal(equations.length, 1)
+  assert.equal(equations[0].page, 3)
+  assert.deepEqual(equations[0].bbox, [200,200,500,600])
+  assert.equal(readFileSync(ref.mineruMdPath, 'utf8'), '# Original')
+  const meta = readFileSync(ref.transcriptPath, 'utf8')
+  assert.doesNotMatch(meta, /test-local-only|pipeline|effort/)
+  assert.equal(JSON.parse(meta).engine.api, 'v1')
+  assert.equal(JSON.parse(meta).engine.backend, 'flash')
+  assert.equal((await run(false)).source, 'cache')
+  assert.equal(posts, 1)
+  corrupt = true
+  await assert.rejects(run(true), /逐页结构/)
+  assert.equal(readFileSync(ref.transcriptPath, 'utf8'), meta)
+  assert.equal(readFileSync(ref.txtPath, 'utf8'), r.text)
+})
+
+test('#43: V1 无需上传时直接查询，终态、错误编号和跨站链接均不重提 PDF', async t => {
+  let response, upload, posts = 0, leaked = false
+  const other = await startServer((req, res) => { leaked = true; res.end() })
+  t.after(() => other.server.close())
+  const { server, url } = await startServer(async (req, res) => {
+    const reply = body => res.end(JSON.stringify(body))
+    if (req.url === '/v1/health') return reply({ status: 'ok', version: '4.5.7' })
+    if (req.method === 'POST') {
+      posts++
+      return reply({ task_id: 'a', status: 'waiting-file', files: [{ file_id: 'b', status: 'waiting-file', upload }] })
+    }
+    if (req.url === '/v1/tasks/a') return reply(response)
+    res.writeHead(400).end()
+  })
+  t.after(() => server.close())
+  const run = () => parseLocalMineru(localV1(url + '/v1/'))
+  response = { task_id: 'a', status: 'failed', files: [{ file_id: 'b', status: 'failed', error: { message: 'bad test-local-only' } }] }
+  await assert.rejects(run(), e => /解析失败/.test(e.message) && !e.message.includes('test-local-only'))
+  response = { task_id: 'a', files: [{ file_id: 'b', status: 'completed', result_url: other.url }] }
+  await assert.rejects(run(), /跨站/)
+  response.files[0].file_id = 'unexpected'
+  await assert.rejects(run(), /编号不匹配/)
+  upload = { url: other.url }
+  await assert.rejects(run(), /跨站/)
+  assert.equal(leaked, false)
+  assert.equal(posts, 4)
+})
+
 // ── 5. 本地 MinerU 客户端：异步轮询 202/200/409/404 + file_names 键（AC-B2..B5）──
 
 test('parseLocalMineru：POST /tasks → 轮询 result，202→200，用 file_names[0] 当 results 键', async () => {

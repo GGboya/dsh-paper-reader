@@ -28,8 +28,11 @@ const BASE = 'http://127.0.0.1:8000'
 
 // 端口预检：不可达则所有 live 用例 skip（exit 0）。
 let reachable = false
+let api
 try {
-  reachable = (await testMineruLocal(BASE, 2000)).ok
+  const probe = await testMineruLocal(BASE, 2000)
+  reachable = probe.ok
+  api = probe.api
 } catch { reachable = false }
 const skipMsg = reachable ? false : 'local MinerU not reachable at 127.0.0.1:8000'
 
@@ -92,26 +95,32 @@ const page2 = [
 ]
 const pdfBytes = buildPdf([page1, page2])
 
-test('live: /health 预检可用（status=healthy，version 为字符串）', { skip: skipMsg }, async () => {
+test('live: 本地健康检查返回服务版本', { skip: skipMsg }, async () => {
   const r = await testMineruLocal(BASE, 5000)
   assert.equal(r.ok, true)
   assert.equal(typeof r.version, 'string')
 })
 
-test('live: 异步链路 POST /tasks → 轮询 → result（content_list 是字符串，parse 后为数组）', { skip: skipMsg }, async () => {
+test('live: 本地异步链路按协议获取 Markdown 与逐页分块', { skip: skipMsg }, async () => {
   const r = await parseLocalMineru({
     baseUrl: BASE, apiKey: '', backend: 'pipeline', effort: 'medium', parseMethod: 'auto', serverUrl: '', langList: ['ch'], imageAnalysis: false,
     requestTimeoutMs: 60000, pollIntervalMs: 1000, noResponseTimeoutMs: 120000, jobTimeoutMs: 600000,
     pdfBytes, fileName: 'mineru-live-fixture.pdf',
   })
   assert.equal(r.meta.kind, 'mineru-local')
-  assert.equal(r.meta.backend, 'pipeline')
-  assert.ok(r.meta.observedStatuses.some((s) => s === 'pending' || s === 'processing'))
+  assert.equal(r.meta.api, api)
+  if (api === 'v1') {
+    assert.ok(r.meta.observedStatuses.includes('completed'))
+    assert.ok(r.projection.pages.length > 0)
+  } else {
+    assert.equal(r.meta.backend, 'pipeline')
+    assert.ok(r.meta.observedStatuses.some((s) => s === 'pending' || s === 'processing'))
+  }
   assert.ok(Array.isArray(r.blocks))
   assert.ok(r.markdown.length > 0)
 })
 
-test('live: 同步 /file_parse 冒烟（md_content 字符串 + content_list 可 parse）', { skip: skipMsg }, async () => {
+test('live: 同步 /file_parse 冒烟（md_content 字符串 + content_list 可 parse）', { skip: skipMsg || (api === 'v1' && 'V1 has no /file_parse') }, async () => {
   const r = await parseLocalMineruSync({
     baseUrl: BASE, apiKey: '', backend: 'pipeline', effort: 'medium', parseMethod: 'auto', serverUrl: '', langList: ['ch'], imageAnalysis: false,
     requestTimeoutMs: 60000, pollIntervalMs: 1000, noResponseTimeoutMs: 120000, jobTimeoutMs: 600000,
