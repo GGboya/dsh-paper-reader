@@ -135,8 +135,8 @@ test('A1 主题配置：非法值一律回落默认；四档强度曲线与方�
   assert.equal(TC.THEME_DEFAULTS.pdfTheme, 'follow', '默认必须是 follow（用户原话「dsh 为深色时把 PDF 也变深色」）')
   assert.equal(TC.THEME_DEFAULTS.pdfDarkStrength, 1)
   assert.equal(TC.THEME_DEFAULTS.pdfDarkChrome, true)
-  // 四档 = [1/1] [0.92/0.95] [0.85/0.9] [0.8/0.85]（实测白底 [0,0,0]/[6,6,6]/[13,13,13]/[19,19,19]）
-  assert.deepEqual(TC.DARK_PRESETS.map((p) => [p.brightness, p.contrast]), [[1, 1], [0.92, 0.95], [0.85, 0.9], [0.8, 0.85]])
+  // 四档在阅读器和宿主保持一致。
+  assert.deepEqual(TC.DARK_PRESETS.map((p) => [p.brightness, p.contrast]), [[1, 1], [0.96, 0.99], [0.92, 0.97], [0.88, 0.95]])
   for (const s of [0, 1, 2, 3]) {
     const c = TC.resolveDarkCurve({ pdfTheme: 'follow', pdfDarkStrength: s, pdfDarkChrome: true })
     assert.equal(c.brightness, TC.DARK_PRESETS[s].brightness, `强度 ${s} 的 brightness`)
@@ -187,13 +187,13 @@ test('A3 路由 /api/theme/config：GET 回生效值+曲线、POST 校验后落�
     const g0 = await get('/api/theme/config')
     assert.equal(g0.status, 200)
     assert.equal(g0.body.pdfTheme, 'follow')
-    assert.deepEqual(g0.body.curve, { brightness: 0.92, contrast: 0.95 }, '默认强度档的曲线')
+    assert.deepEqual(g0.body.curve, { brightness: 0.96, contrast: 0.99 }, '默认强度档的曲线')
     const bad = await postJson('/api/theme/config', { pdfTheme: 'rainbow' })
     assert.equal(bad.status, 400, '非法模式必须 400，绝不半截生效')
     assert.equal((await get('/api/theme/config')).body.pdfTheme, 'follow', '被拒后配置未变')
     const ok = await postJson('/api/theme/config', { pdfTheme: 'dark', pdfDarkStrength: 2 })
     assert.equal(ok.status, 200)
-    assert.deepEqual(ok.body.curve, { brightness: 0.85, contrast: 0.9 }, '响应直接回新曲线（阅读器据此写 CSS 变量）')
+    assert.deepEqual(ok.body.curve, { brightness: 0.92, contrast: 0.97 }, '响应直接回新曲线（阅读器据此写 CSS 变量）')
     assert.equal(existsSync(join(home, '.dsh-paper-reader', 'theme.json')), true, '必须落盘')
     const noop = await postJson('/api/theme/config', {})
     assert.equal(noop.status, 200, '空补丁 = 无操作（合法）')

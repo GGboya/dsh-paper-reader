@@ -69,7 +69,9 @@ function findRealPdf() {
   return out[0] ?? null
 }
 
-const pdf = findRealPdf()
+const pdf = process.env.DPR_TEST_PDF
+  ? {path:process.env.DPR_TEST_PDF,size:statSync(process.env.DPR_TEST_PDF).size}
+  : findRealPdf()
 const playwright = await loadPlaywright()
 const sharp = await loadSharp()
 const skipReason = !pdf ? '找不到真实论文 PDF（真实库为空）'
@@ -91,6 +93,10 @@ test('RD1 真机取色 + 文字层/选区/热区/命中在开暗后不变（真�
     const u = new URL(req.url, 'http://x')
     if (u.pathname === '/paper-reader/' || u.pathname === '/paper-reader') {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); res.end(readerHtml); return
+    }
+    if (u.pathname === '/paper-reader/preview-worker.js') {
+      res.writeHead(200, { 'content-type': 'text/javascript' })
+      createReadStream(join(REPO,'reader','preview-worker.js')).pipe(res); return
     }
     if (u.pathname.startsWith('/paper-reader/vendor/')) {
       const f = join(REPO, 'reader', 'vendor', u.pathname.slice('/paper-reader/vendor/'.length))
@@ -115,13 +121,13 @@ test('RD1 真机取色 + 文字层/选区/热区/命中在开暗后不变（真�
     }
     if (u.pathname === '/paper-reader/api/zh') { json(res, { zh: false, dual: false, busy: false }); return }
     if (u.pathname === '/paper-reader/api/theme/config') {
-      json(res, { pdfTheme: themeMode, pdfDarkStrength: 1, pdfDarkChrome: true, curve: { brightness: 0.92, contrast: 0.95 }, source: 'file' }); return
+      json(res, { pdfTheme: themeMode, pdfDarkStrength: 3, pdfDarkChrome: true, curve: { brightness: 0.88, contrast: 0.95 }, source: 'file' }); return
     }
     res.writeHead(404); res.end('{}')
   })
   await new Promise((r) => srv.listen(0, '127.0.0.1', r))
   const base = `http://127.0.0.1:${srv.address().port}`
-  const browser = await playwright.chromium.launch({ headless: true })
+  const browser = await playwright.chromium.launch({ headless: true, executablePath: process.env.DPR_BROWSER })
   try {
     const page = await browser.newPage({ viewport: { width: 1100, height: 900 }, deviceScaleFactor: 1 })
     const errors = []
@@ -131,6 +137,8 @@ test('RD1 真机取色 + 文字层/选区/热区/命中在开暗后不变（真�
     await page.waitForSelector('#pdf-pages .textLayer span', { timeout: 30_000 })
 
     const probe = async () => page.evaluate(() => {
+      // Compare the same scroll position on cold start and on reading-position restore.
+      document.getElementById('pdf-pane').scrollTop = 0
       const pane = document.getElementById('pdf-pages')
       const first = pane.querySelector('.page')
       const canvas = first.querySelector('canvas')

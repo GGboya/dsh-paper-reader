@@ -540,7 +540,7 @@ test('R3 结构保证（静态）：热区层 pointer-events:none、唯一铺层
   const paint = body('paintPage')
   assert.ok(/paintEqLayer\(div, viewport/.test(paint), '唯一铺层点必须在 paintPage 里（滚动/翻页共用）')
   const paged = body('renderPaged')
-  assert.ok(/paintPage\(/.test(paged), 'renderPaged 必须走 paintPage（热区随页铺）')
+  assert.ok(/ensureLazyPage\(/.test(paged) && /paintPage\(/.test(body('pumpPaint')), 'renderPaged 必须走 paintPage（热区随页铺）')
   assert.ok(!/paintEqLayer\(/.test(paged), 'renderPaged 不得自己再铺一层（会画两层并覆盖 EQ_BY_PAGE）')
   assert.ok(/clearEqGeometry\(\)/.test(paged), 'renderPaged 换页时必须清旧几何')
   assert.ok(/container\.classList\.add\('paged'\)/.test(paged))

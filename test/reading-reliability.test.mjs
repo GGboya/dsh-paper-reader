@@ -641,6 +641,25 @@ test('同一条引用跟随当前视图，中文版重开、返回、歧义、�
       savePosNow()
       return readPos(current.topic, current.name)
     })
+    const oldSize = page.viewportSize()
+    await page.setViewportSize({width: 1000, height: 800})
+    await page.locator('#zoom-fit').click()
+    const wheelZoom = async (clientX, clientY, deltaY) => {
+      await page.evaluate(init => document.querySelector('#pdf-pane').dispatchEvent(
+        new WheelEvent('wheel', { ...init, ctrlKey: true, cancelable: true })), {clientX, clientY, deltaY})
+      await page.waitForFunction(() => !gesture && !runningPaint.size && !pendingPaint.size)
+    }
+    await wheelZoom(80, 122, 350)
+    await wheelZoom(530, 130, -350)
+    assert.ok(await page.evaluate(() => {
+      const pane = document.querySelector('#pdf-pane')
+      const p = pane.querySelector('.page').getBoundingClientRect()
+      const b = pane.getBoundingClientRect()
+      return p.left + pane.scrollLeft >= b.left - 1 && p.top + pane.scrollTop >= b.top - 1 &&
+        p.right + pane.scrollLeft <= b.left + pane.scrollWidth + 1 && !lazyView.container.style.translate
+    }), '连续反向缩放后边界仍可达')
+    await page.setViewportSize(oldSize)
+    await page.locator('#zoom-fit').click()
     assert.match((await peek(3, quote)).text, /1234/)
     assert.equal(await peek(3, quote, {}, 'Other'), null)
     assert.equal(await peek(8, quote), null)
@@ -701,6 +720,8 @@ test('同一条引用跟随当前视图，中文版重开、返回、歧义、�
     assert.match(await page.locator('#toast').textContent(), /对应中文段落/)
     await page.locator('#zoom-in').click()
     await page.waitForFunction(() => !activeRender && activeEvidence?.band.isConnected)
+    await match('zh', 2).waitFor({ state: 'visible' })
+    await wheelZoom(320, 260, -60)
     await match('zh', 2).waitFor({ state: 'visible' })
     await page.evaluate(() => setViewMode('orig'))
     await match('orig', 2).waitFor({ state: 'visible' })
@@ -766,11 +787,83 @@ test('同一条引用跟随当前视图，中文版重开、返回、歧义、�
     await match('orig').waitFor({ state: 'visible' })
     await page.evaluate(() => setViewMode('split'))
     for (const variant of ['orig', 'zh']) await match(variant).waitFor({ state: 'visible' })
+    await page.evaluate(() => {
+      setSyncScroll(false)
+      $('pdf-pane-zh').dispatchEvent(new WheelEvent('wheel', {
+        ctrlKey:true, clientX:800, clientY:310, deltaY:-60, cancelable:true,
+      }))
+    })
+    await page.waitForFunction(() => !gesture && !runningPaint.size && !pendingPaint.size)
+    for (const variant of ['orig','zh']) await match(variant).waitFor({state:'visible'})
+    await page.evaluate(() => setViewMode('orig'))
+    assert.ok(await page.evaluate(() => Math.abs(
+      document.querySelector('#pdf-pages .page').getBoundingClientRect().width - fitPaneWidth()) < 2),
+      '退出分屏时适宽恢复到整栏')
     await page.locator('#page-next').click()
     await page.waitForFunction(() => curPage === 4 && !activeRender)
     assert.equal((await saved()).p, 4)
+    await page.evaluate(() => setViewMode('orig'))
+    await page.locator('#mode-toggle').click()
+    await page.waitForSelector('#pdf-pages:not(.paged) .textLayer span')
+    await jump(3)
+    await match('orig').waitFor({ state: 'visible' })
+    await page.evaluate(() => { document.querySelector('#pdf-pane').scrollTop = 0 })
+    await page.waitForFunction(() => !visibleEvidence())
+    await wheelZoom(160, 110, -60)
+    assert.ok(await page.evaluate(() => document.querySelector('#pdf-pane').scrollTop < 100),
+      '滚离引用后缩放不会拉回旧页')
+    await jump(3)
+    await page.evaluate(() => {
+      document.querySelector('#pdf-pane').dispatchEvent(new WheelEvent('wheel', {
+        ctrlKey: true, clientX: 330, clientY: 300, deltaY: -40, cancelable: true,
+      }))
+      return jumpTo(2, 'Workers read the input.')
+    })
+    await page.waitForFunction(() => !gesture && activeEvidence?.page === 2 && activeEvidence.band.isConnected)
+    assert.equal(await match('orig', 3).count(), 0, '缩放期间换到另一条引用不会恢复旧高亮')
     assert.deepEqual(posts, [])
     assert.deepEqual(errors, [])
+  } finally { await browser.close() }
+})
+
+test('连续滚动 30 页后回收远页文本、批注和公式，返回时重建', {
+  skip: process.env.DPR_BROWSER ? false : '需要 Chromium 和 playwright-core',
+}, async () => {
+  const { createRequire } = await import('node:module')
+  const { chromium } = createRequire(import.meta.url)('playwright-core')
+  const browser = await chromium.launch({channel:process.env.DPR_BROWSER})
+  try {
+    const ref = {topic:'Browser', name:'LongScroll'}
+    const base = paper(ref.topic, ref.name, 'long')
+    const page = await browser.newPage({viewport:{width:1280,height:760}})
+    page.setDefaultTimeout(10000)
+    await page.setContent('<style>section+section{break-before:page}</style>' +
+      Array.from({length:30}, (_,i) => '<section>Chapter ' + (i+1) + '<br>' +
+        'The motor controller receives the input signal.<br>'.repeat(26) + '</section>').join(''))
+    await page.pdf({path:base+'.pdf',format:'A4'})
+    await api('highlights', {...ref,highlight:{body:'test',color:'green',quote:'Chapter',anchor:{page:1,start:0,end:7,doc:'orig'}}})
+    await page.goto('http://127.0.0.1:'+server.address().port+'/paper-reader/?'+new URLSearchParams(ref))
+    const visit = async n => {
+      const node = page.locator('#pdf-pages .page[data-page="'+n+'"]')
+      await node.evaluate(el => el.scrollIntoView({behavior:'instant'}))
+      await node.locator('.textLayer span').first().waitFor()
+    }
+    await page.waitForSelector('.hlLayer .hl-band')
+    const start = Date.now()
+    for (let n=2;n<=30;n++) await visit(n)
+    await page.waitForFunction(() => !resumeAt && !runningPaint.size && !pendingPaint.size)
+    const stats = await page.evaluate(() => ({
+      layers: document.querySelectorAll('#pdf-pages .textLayer').length,
+      spans: document.querySelectorAll('#pdf-pages .textLayer span').length,
+      geometry: EQ_BY_PAGE.size,
+    }))
+    console.log('30-page scroll', stats, Date.now()-start, 'ms')
+    assert.ok(stats.layers <= 5 && stats.spans <= 150 && stats.geometry <= 5)
+    assert.equal(await page.locator('#pdf-pages .page[data-page="1"] > :not(canvas)').count(),0)
+    assert.equal(await page.evaluate(() => EQ_BY_PAGE.has(1)),false)
+    await visit(1)
+    await page.waitForSelector('.hlLayer .hl-band')
+    assert.ok(await page.evaluate(() => EQ_BY_PAGE.has(1)))
   } finally { await browser.close() }
 })
 

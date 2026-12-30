@@ -191,9 +191,11 @@
   #page-total { flex: none; color: var(--text-2); font-size: 12px; white-space: nowrap; }
   /* 插件版本号（host 注入；未被替换时隐藏——比如旧 host 配新页面的错位场景） */
   #ver { flex: none; font-size: 10.5px; color: var(--text-2); opacity: .65; user-select: none; }
-  .page { position: relative; background: #fff; box-shadow: 0 0 0 1px #25354c0a, 0 2px 4px #25354c0d, 0 8px 20px #25354c10; }
+  #pdf-pane, #pdf-pane-zh { overflow-anchor: none; scroll-behavior: auto; }
+  .page > canvas { display:block; }
+  .page { flex:none; position: relative; background: #fff; box-shadow: 0 0 0 1px #25354c0a, 0 2px 4px #25354c0d, 0 8px 20px #25354c10; }
   /* 懒渲染占位：只保留页面尺寸，真正滚到附近才铺 canvas/TextLayer */
-  .page.lazy::after {
+  .page[data-lazy="1"]:empty::after {
     content: '加载中…'; position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
     color: var(--text-2); font-size: 12px; opacity: .45; pointer-events: none;
   }
@@ -629,7 +631,7 @@
   html[data-dpr-pdf="dark"] #pdf-pages .page > canvas,
   html[data-dpr-pdf="dark"] #pdf-pages-zh .page > canvas {
     filter: invert(1) hue-rotate(180deg)
-            brightness(var(--dpr-dark-b, 0.92)) contrast(var(--dpr-dark-c, 0.95));
+            brightness(var(--dpr-dark-b, 0.96)) contrast(var(--dpr-dark-c, 0.99));
   }
   html[data-dpr-pdf="dark"] .page { background: #1b1b1c; box-shadow: none; }
   /* 深色下阅读器自身 UI（pdfDarkChrome）：**只覆写我们的自有变量**，绝不碰 --dsw-*（那是 dsh 的） */
@@ -1157,10 +1159,10 @@ function esc(s) { return s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;
    主题来源（四级降级链，§A2.2）：① 宿主 body[data-ds-dark-theme] ② 宿主 html[data-ds-theme-source]
    ③ 自身 prefers-color-scheme ④ 全失败 ⇒ **亮色**（宁可该黑没黑，绝不误黑）。
    配置是**服务端唯一一份**（/api/theme/config），阅读器只做镜像（localStorage）+ 跨文档同步。 */
-const DARK_STRENGTHS = [[1, 1], [0.92, 0.95], [0.85, 0.9], [0.8, 0.85]];
+const DARK_STRENGTHS = [[1, 1], [0.96, 0.99], [0.92, 0.97], [0.88, 0.95]];
 const THEME_PREF_KEY = 'dpr.pdfTheme';
 const THEME_MIRROR_KEY = 'dpr.pdfThemeCfg';
-let dprTheme = { mode: 'follow', strength: 1, chrome: true, curve: { brightness: 0.92, contrast: 0.95 } };
+let dprTheme = { mode: 'follow', strength: 1, chrome: true, curve: { brightness: 0.96, contrast: 0.99 } };
 
 /** 宿主（dsh）当前的亮暗：读不到一律返回 null（跨源/沙箱/未写入 ⇒ 交下一级降级）。 */
 function hostThemeSource() {
@@ -3532,6 +3534,8 @@ function applyViewMode(mode) {
 }
 
 async function setViewMode(mode) {
+  cancelZoom()
+  const leavingSplit = viewMode === 'split' && mode !== 'split';
   const evidence = visibleEvidence();
   const position = !evidence && !openingPaper && pdfDoc ? livePos() : null;
   if (!applyViewMode(mode)) return;
@@ -3562,6 +3566,7 @@ async function setViewMode(mode) {
     toast('打开译文失败，已退回原文', 5000);
     return;
   }
+  if (leavingSplit && fitMode && viewMode === mode) await fitToWidth();
   await restore();
   schedulePreload();
 }
@@ -4398,7 +4403,8 @@ shotInput.onkeydown = e => {
 
 let lazyView = null; // {doc, pane, container, scale, token, observer, pages: Map<pageNo,{div,page,vp,rendered,painting}>}
 let scannedPdfMode = false; // true = 当前文档无文本层：只作查看，不参与译文/分屏
-const LAZY_MIN_PAGES = 12; // 页数少的文档全量渲染更快；长文档滚动模式才启用懒渲染
+const LAZY_MIN_PAGES = 1; // 所有可见滚动视图共用调度器
+// // 页数少的文档全量渲染更快；长文档滚动模式才启用懒渲染
 
 /** 释放 pdf.js 文档（worker + 页面缓存）。销毁前调用方必须先 ++renderToken，
  *  否则在飞的旧渲染会在 destroy 后 reject；paintPage 已对 token 失效的异常做静默处理。 */
@@ -4534,7 +4540,7 @@ function saveActiveView() {
   viewCache.set(activeKey, {
     doc: pdfDoc,
     nodes,
-    scale: zoomScale,
+    scale: zoomScale, density: dpr,
     curPage,
     scrollTop: $('pdf-pane').scrollTop,
     fit: fitMode,
@@ -4549,6 +4555,7 @@ function saveActiveView() {
 function attachView(key, pageHint) {
   const v = viewCache.get(key)
   if (!v || !v.nodes.length) return false
+  if (v.density && v.density !== dpr || (!fitMode && v.scale !== zoomScale)) return false
   if (v.mode && v.mode !== pageMode) return false // 缓存是滚动/翻页另一种形态：重新渲染，别混用
   const target = Math.min(Math.max(1, v.preloaded && pageHint ? pageHint : v.curPage), v.doc.numPages)
   // 翻页视图预加载的是一页：目标页不同就不能复用（首次切到别的页走可见渲染）
@@ -4569,7 +4576,7 @@ function attachView(key, pageHint) {
   if (pageMode !== 'paged') scrollActiveToPage(curPage)
   findReset()
   updatePager()
-  if (Array.from(container.children).some((d) => d.classList && d.classList.contains('lazy'))) {
+  if (container.children.length) {
     setupLazyFromNodes(v.doc, container, v.scale)
   }
   observePages(container)
@@ -4617,6 +4624,7 @@ function cancelPreload() {
 }
 
 async function resetViewCache() {
+  teardownLazy()
   const docs = new Set()
   for (const v of viewCache.values()) if (v.doc) docs.add(v.doc)
   for (const d of viewDocs.values()) docs.add(d)
@@ -4704,10 +4712,7 @@ async function preloadView(key) {
   if (seq !== preloadSeq) return
   const wrap = $('split-wrap'), pane = $('pdf-pane-zh'), box = $('pdf-pages-zh')
   const prePage = Math.min(Math.max(1, curPage), doc.numPages)
-  // 预渲染用隐藏容器，但 renderLazy/teardownLazy 操作的是**全局** lazyView：不保存/恢复的话，
-  // 预取跑完会把可见视图的懒渲染器拆掉且不重建 —— 长文档（≥ LAZY_MIN_PAGES）滚动模式滚过首屏后
-  // 永远停在空白等高占位，直到用户切换一次变体才恢复（真机验证发现）。
-  const prevLazy = lazyView
+  // 预取有独立的容器和任务，不推进可见视图的 token。
   wrap.classList.add('preloading')
   try {
     if (pageMode === 'paged') {
@@ -4725,17 +4730,10 @@ async function preloadView(key) {
   } catch {
     // 预加载失败：不阻塞阅读，首次切换时再可见渲染
   } finally {
-    // 只清理预渲染自己建立的隐藏视图；可见视图的懒渲染器原样恢复。
-    // lazyView 已被别的路径重建（预取期间用户切到了该变体）时不动它，避免把活的视图打回占位。
-    if (lazyView && lazyView.container === box) teardownLazy()
-    if (prevLazy && !lazyView) {
-      lazyView = prevLazy
-      prevLazy.token = renderToken   // 预渲染推进了 renderToken；旧 token 会让 ensureLazyPage 全部早退
-      setupLazyObserver(prevLazy)    // renderLazy 内部的 teardownLazy 已断开旧 observer，必须重建
-      void ensureLazyPage(curPage)   // 当前页若被打回占位，补画出来
-    }
+    const hidden = paneViews.get(box)
+    if (hidden?.hidden) dropPane(hidden)
     wrap.classList.remove('preloading')
-    box.innerHTML = ''
+    if (viewMode !== 'split') box.innerHTML = ''
   }
 }
 
@@ -4795,8 +4793,9 @@ async function invalidateAltViews() {
  *  （见 pageAnchorDoc）。`doc` 为了公式几何只分「原文 / 非原文」，对照版也叫 'zh'，锚点必须分清。 */
 function appendPageVisuals(div, viewport) {
   const canvas = document.createElement('canvas');
-  canvas.width = Math.ceil(viewport.width * dpr);
-  canvas.height = Math.ceil(viewport.height * dpr);
+  const ratio = paintRatio(viewport)
+  canvas.width = Math.ceil(viewport.width * ratio);
+  canvas.height = Math.ceil(viewport.height * ratio);
   canvas.style.width = viewport.width + 'px';
   canvas.style.height = viewport.height + 'px';
   div.appendChild(canvas);
@@ -4823,7 +4822,7 @@ function makePageNode(i, viewport, doc = 'orig', variant = doc) {
 /** 懒渲染占位节点：只有尺寸/文档归属，滚到附近才 appendPageVisuals + paintPage。 */
 function makeLazyPageNode(i, viewport, doc = 'orig', variant = doc) {
   const div = document.createElement('div');
-  div.className = 'page lazy';
+  div.className = 'page';
   div.dataset.page = i;
   div.dataset.doc = doc;
   div.dataset.variant = variant || doc;
@@ -4836,15 +4835,19 @@ function makeLazyPageNode(i, viewport, doc = 'orig', variant = doc) {
 
 /** 渲染单页内容（canvas 位图 + pdf.js 6.x TextLayer 文本层）。token 失效（被更新的渲染
     抢占）时中途放弃——旧 renderAllPages 循环体里的守卫原样搬进来。 */
-async function paintPage(page, div, viewport, token) {
+async function paintPage(page, div, viewport, token, entry, live = () => token === renderToken) {
   const canvas = div.firstChild;
   const tl = div.lastChild;
   try {
-    await page.render({
+    const ratio = paintRatio(viewport)
+    const task = page.render({
       canvasContext: canvas.getContext('2d'),
       viewport,
-      transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : null,
-    }).promise;
+      transform: ratio !== 1 ? [ratio, 0, 0, ratio, 0, 0] : null,
+    })
+    if (entry) entry.task = task
+    await task.promise
+    if (!live()) return
   } catch (e) {
     if (token !== renderToken) return; // 文档被释放/被新渲染抢占：静默丢弃
     throw e;
@@ -4860,6 +4863,7 @@ async function paintPage(page, div, viewport, token) {
   if (token !== renderToken) return;
   // pdf.js 6.x: renderTextLayer() 移除，改 TextLayer 类
   try {
+    if (!live()) return
     const textLayer = new pdfjsLib.TextLayer({ textContentSource: tc, container: tl, viewport });
     await textLayer.render();
     globalThis.dprEvidence?.rememberWidths?.(textLayer.textDivs, tc.items, viewport);
@@ -4875,6 +4879,17 @@ async function paintPage(page, div, viewport, token) {
   // token 守卫（t4 评审 O5）：TextLayer.render() 也是 await，期间可能已被更新的渲染抢占；
   // 少了这一行，被抢占的收尾会把**上一档缩放**的几何写回 EQ_BY_PAGE → 点击热区整体偏移。
   if (token !== renderToken) return;
+  if (!live()) return
+  if (entry) {
+    const target = entry.div
+    // 引文色带使用页内百分比。只保留本页此刻仍挂载的色带，清除或切换过的引用不会复活。
+    const bands = Array.from(target.querySelectorAll?.('.evidenceLayer') || [])
+    target.innerHTML = ''
+    target.appendChild(canvas)
+    for (const layer of bands) target.appendChild(layer)
+    target.appendChild(tl)
+    div = target
+  }
   paintEqLayer(div, viewport, +div.dataset.page);
   // 笔记波浪线：滚动模式懒加载、翻页模式单页渲染时也要画，不能只靠 rerender 收尾那一次
   notePaintPageDiv(div);
@@ -4919,7 +4934,7 @@ async function getPageForRender(doc, i, token) {
 }
 
 async function renderAllPages(opts = {}) {
-  teardownLazy()
+  if (!opts.noUi) teardownLazy()
   const doc = opts.doc || pdfDoc;
   const pane = opts.pane || $('pdf-pane');
   const container = opts.container || $('pdf-pages');
@@ -4955,68 +4970,262 @@ async function renderAllPages(opts = {}) {
 }
 
 /* ── 滚动模式懒渲染：长文档只给视口附近页铺 canvas/TextLayer，其余保留等高占位 ── */
+// Document changes invalidate both panes. Local scale changes invalidate only
+// the affected pane. Keep lazyView as the primary-pane alias for search/jumps.
+const paneViews = new Map()
+const pendingPaint = new Map()
+const runningPaint = new Set()
+let gesture = null, quietTimer = 0, resumeAt = 0, resizeTimer = 0
+const MAX_PIXELS = 10_000_000
+function paintRatio(vp) {
+  return Math.min(dpr, 4096 / Math.max(vp.width, vp.height),
+    Math.sqrt(MAX_PIXELS / (vp.width * vp.height)))
+}
+// Small documents get a bounded strip of previews on a dedicated worker.
+// Keep bitmap ownership off-DOM until a page approaches the viewport.
+function discardPreview(e) {
+  e.preview?.close()
+  e.preview = null
+}
+function attachPreview(e) {
+  if (!e?.preview || e.rendered || e.div.querySelector('canvas')) return
+  const c = document.createElement('canvas')
+  c.dataset.preview = '1'
+  c.width = e.preview.width
+  c.height = e.preview.height
+  c.style.width = c.style.height = '100%'
+  c.getContext('2d').drawImage(e.preview,0,0)
+  e.div.prepend(c)
+}
+async function preparePreviews(lv) {
+  if (lv.hidden || lv.pages.size < 2 || lv.worker || typeof Worker === 'undefined' ||
+      typeof OffscreenCanvas === 'undefined' || !lv.doc.getData) return
+  try {
+    const info = await lv.doc.getDownloadInfo()
+    if (!validView(lv) || info.length > 16*1024*1024) return
+    const bytes = await lv.doc.getData()
+    if (!validView(lv) || !bytes.length) return
+    const worker = lv.worker = new Worker(PR_ASSET_BASE+'preview-worker.js',{type:'module'})
+    const close = () => { worker.terminate(); lv.worker = null }
+    worker.onerror = close
+    worker.onmessage = ({data}) => {
+      if (data.error || data.complete) { close(); return }
+      if (!data.bitmap) return // PDF.js worker readiness/control message
+      const e = lv.pages.get(data.i)
+      if (!validView(lv) || !e) { data.bitmap.close();return }
+      e.preview = data.bitmap
+      if (!gesture && e.near) attachPreview(e)
+    }
+    const order = [...lv.pages.keys()].filter(i=>i!==curPage)
+      .sort((a,b)=> Math.abs(a-curPage)-Math.abs(b-curPage)).slice(0,28)
+    // Transfer a copy so PDF.js can keep serving search, print and download.
+    const pdf = bytes.slice()
+    worker.postMessage({pdf,order,pause:!!gesture},[pdf.buffer])
+  } catch { lv.worker?.terminate();lv.worker=null }
+}
+function pausePreviews(pause) {
+  for (const lv of paneViews.values()) lv.worker?.postMessage({pause})
+}
+function abortPage(e) {
+  e.job && (e.job.cancelled = true)
+  e.task?.cancel?.()
+  const queued = pendingPaint.get(e)
+  if (queued) { pendingPaint.delete(e); queued.resolve() }
+}
+function dropPane(lv) {
+  lv.observer?.disconnect()
+  lv.container.style.translate = ''
+  lv.pane.removeEventListener?.('scroll', lv.scroll)
+  lv.worker?.terminate()
+  for (const e of lv.pages.values()) { abortPage(e); discardPreview(e) }
+  paneViews.delete(lv.container)
+  if (lazyView === lv) lazyView = null
+}
 function teardownLazy() {
   stopCapture()
-  if (lazyView?.observer) { try { lazyView.observer.disconnect() } catch { /* 已断开 */ } }
-  lazyView = null
+  cancelZoom()
+  for (const lv of paneViews.values()) dropPane(lv)
 }
+function validView(lv) {
+  return lv.token === renderToken && paneViews.get(lv.container) === lv
+}
+function pausePaint(ms) {
+  resumeAt = Date.now() + ms
+  clearTimeout(quietTimer)
+  quietTimer = setTimeout(() => {
+    resumeAt = 0
+    if (gesture) return
+    for (const v of paneViews.values()) refreshPages(v)
+    pumpPaint()
+  }, ms)
+}
+function pumpPaint() {
+  if (gesture || resumeAt || runningPaint.size || !pendingPaint.size) return
+  let next
+  for (const j of pendingPaint.values()) if (!next || j.rank < next.rank) next = j
+  const { lv, e, i, resolve } = next
+  pendingPaint.delete(e)
+  runningPaint.add(next)
+  e.job = next
+  const live = () => !next.cancelled && validView(lv)
+  async function draw() {
+    if (!live()) return
+    e.page ??= await lv.doc.getPage(i)
+    if (!live()) return
+    e.vp = e.page.getViewport({ scale: lv.scale })
+    const stage = document.createElement('div')
+    appendPageVisuals(stage, e.vp)
+    await paintPage(e.page, stage, e.vp, lv.token, e, live)
+    if (!live()) return
+    const div = e.div
+    div.style.width = e.vp.width + 'px'
+    div.style.height = e.vp.height + 'px'
 
-async function ensureLazyPage(i) {
-  const lv = lazyView
-  if (!lv) return
-  const e = lv.pages.get(+i)
-  if (!e || e.rendered) return e?.painting
-  if (e.painting) return e.painting
-  const token = lv.token
-  e.painting = (async () => {
-    try {
-      if (!e.page) {
-        e.page = await lv.doc.getPage(+i)
-        e.vp = e.page.getViewport({ scale: lv.scale })
-      }
-      if (token !== renderToken || lazyView !== lv) return
-      if (!e.div.children.length) appendPageVisuals(e.div, e.vp)
-      e.div.classList.remove('lazy')
-      e.div.dataset.rendered = '1'
-      e.rendered = true
-      await paintPage(e.page, e.div, e.vp, token)
-      try { findReapply() } catch { /* 查找高亮是装饰，失败不影响阅读 */ }
-    } catch {
-      if (token === renderToken && lazyView === lv) {
-        e.div.innerHTML = ''
-        e.div.classList.add('lazy')
-        e.div.dataset.rendered = '0'
-        e.rendered = false
-      }
-    } finally {
-      e.painting = null
+
+    div.dataset.rendered = '1'
+    e.rendered = true
+    e.renderedScale = lv.scale
+    e.used = Date.now()
+
+    try { findReapply() } catch {}
+    trimCanvases()
+
+  }
+  draw().catch(err => {
+    if (live() && err?.name !== 'RenderingCancelledException') {
+      e.div.dataset.rendered = '0'
+      console.warn('PDF page render failed', i, err?.name)
     }
-  })()
-  return e.painting
+  }).finally(() => {
+    runningPaint.delete(next)
+    e.job = e.task = null
+    resolve()
+    pumpPaint()
+  })
 }
-
-function unrenderLazyPage(i) {
-  const lv = lazyView
+function ensureLazyPage(i, lv = lazyView, rank = -1) {
   const e = lv?.pages.get(+i)
-  if (!e || !e.rendered || e.painting) return
+  if (!e || !validView(lv) || e.rendered) return Promise.resolve()
+  if (e.job && !e.job.cancelled) {
+    e.job.rank = Math.min(e.job.rank, rank)
+    return e.job.promise
+  }
+  let j = pendingPaint.get(e)
+  if (!j) {
+    j = { i: +i, e, lv, rank }
+    j.promise = new Promise(resolve => { j.resolve = resolve })
+    lv.resident.add(+i)
+    pendingPaint.set(e, j)
+  } else j.rank = Math.min(j.rank, rank)
+  pumpPaint()
+  return j.promise
+}
+function unrenderLazyPage(i, lv = lazyView) {
+  const e = lv?.pages.get(+i)
+  if (!e || e.pins || (pendingPaint.get(e) || e.job)?.rank < 0) return
+  abortPage(e)
+  lv.resident.delete(+i)
+  const canvas = e.div.querySelector('canvas')
+  if (canvas) canvas.width = canvas.height = 0
   e.div.innerHTML = ''
-  e.div.classList.add('lazy')
+  if (e.div.dataset.doc === 'orig' && !lv.hidden) EQ_BY_PAGE.delete(+i)
+  if (activeEvidence?.page === +i) {
+    const bands = activeEvidence.bands.filter(b => b.isConnected)
+    activeEvidence = bands.length ? { ...activeEvidence, bands, band: bands[0] } : null
+  }
+  e.page?.cleanup?.()
+  e.page = null // 保留轻量 viewport，窗口改变时需要首张纸的宽度
+
   e.div.dataset.rendered = '0'
   e.rendered = false
-  EQ_BY_PAGE.delete(+i) // 卸载页的几何立即作废，热区不得打到空页上
 }
-
-function setupLazyObserver(lv) {
-  if (typeof IntersectionObserver !== 'function') return
-  lv.observer = new IntersectionObserver((entries) => {
-    if (lazyView !== lv) return
-    for (const en of entries) {
-      const i = +en.target.dataset.page
-      if (en.isIntersecting) void ensureLazyPage(i)
-      else if (en.intersectionRatio === 0 && i !== curPage) unrenderLazyPage(i)
+function trimCanvases() {
+  let pixels = 0
+  const cold = []
+  for (const lv of paneViews.values()) for (const i of lv.resident) {
+    const e = lv.pages.get(i)
+    if (!e.div.firstChild) continue
+    const c = e.div.querySelector('canvas')
+    if (!c) continue
+    const size = c.width * c.height
+    pixels += size
+    if (!e.visible && !e.pins && !e.job && !pendingPaint.has(e)) cold.push({lv, i, size, used: e.used || 0})
+  }
+  for (const item of cold.sort((a,b) => a.used - b.used)) {
+    if (pixels <= 32_000_000) break
+    unrenderLazyPage(item.i, item.lv)
+    pixels -= item.size
+  }
+}
+function refreshPages(lv, visibleOnly = false) {
+  if (!validView(lv) || !lv.pane.clientHeight || gesture || lv.hidden) return
+  const r = lv.pane.getBoundingClientRect()
+  const h = lv.pane.clientHeight
+  // 页面按纵向排列。二分定位预取区的起点，只测量附近页和待回收页。
+  const jobs = [], rects = new Map()
+  const rect = i => {
+    if (!rects.has(i)) rects.set(i, lv.pages.get(i).div.getBoundingClientRect())
+    return rects.get(i)
+  }
+  let lo = 0, hi = lv.order.length
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1
+    if (rect(lv.order[mid]).bottom < r.top - h * .8) lo = mid + 1
+    else hi = mid
+  }
+  for (let k = lo; k < lv.order.length; k++) {
+    if (rect(lv.order[k]).top > r.bottom + h * .8) break
+  }
+  for (const i of lv.resident) rect(i)
+  for (const [i, b] of rects) {
+    const e = lv.pages.get(i)
+    const gap = Math.max(r.top - b.bottom, b.top - r.bottom)
+    e.visible = gap < 0
+    // 查找、目录和引文会先请求远处页的文本层再滚动。视口刷新不能取消显式定位。
+    if (e.pins || (pendingPaint.get(e) || e.job)?.rank < 0) continue
+    if (gap > 2*h && lv.resident.has(i)) unrenderLazyPage(i, lv)
+    else if (gap > h * .8) abortPage(e)
+    else if (!visibleOnly || e.visible) {
+      if (e.visible) e.used = Date.now()
+      jobs.push({i, rank: Math.abs((b.top+b.bottom-r.top-r.bottom)/2) + (e.visible ? 0 : h*2)})
     }
-  }, { root: lv.pane, rootMargin: '150% 0px' })
-  lv.container.querySelectorAll('.page').forEach((d) => lv.observer.observe(d))
+  }
+  return Promise.all(jobs.sort((a,b) => a.rank-b.rank).map(j => ensureLazyPage(j.i,lv,j.rank)))
+}
+function setupLazyObserver(lv) {
+  if (paneViews.get(lv.container) === lv) return
+  lv.order = [...lv.pages.keys()]
+  lv.resident = new Set(lv.order.filter(i => lv.pages.get(i).div.firstChild))
+  paneViews.set(lv.container, lv)
+  if (lv.container === $('pdf-pages')) lazyView = lv
+  if (lv.hidden) return
+  void preparePreviews(lv)
+  lv.scroll = () => {
+    if (gesture || Date.now() <= (lv.ignoreUntil || 0)) return
+    lv.direction = lv.pane.scrollTop < (lv.lastTop || 0) ? -1 : 1
+    lv.lastTop = lv.pane.scrollTop
+    if (Date.now() - (lv.lastSignal || 0) > 220) {
+      lv.lastSignal = Date.now()
+      postToParent({type:'dpr:reader-busy'})
+    }
+    pausePaint(85)
+  }
+  lv.pane.addEventListener?.('scroll', lv.scroll, { passive:true })
+  if (typeof IntersectionObserver !== 'function') return
+  lv.observer = new IntersectionObserver(entries => {
+    if (gesture || !validView(lv)) return
+    for (const en of entries) {
+      const e = lv.pages.get(+en.target.dataset.page)
+      if (!e) continue
+      e.near = en.isIntersecting
+      if (e.near) attachPreview(e)
+      else if (e.div.firstChild?.dataset?.preview) e.div.firstChild.remove()
+    }
+    if (resumeAt) return
+    if (!lv.pane.getBoundingClientRect().height) return
+    refreshPages(lv)
+  }, { root: lv.pane, rootMargin: '80% 0px' })
+  for (const e of lv.pages.values()) lv.observer.observe(e.div)
 }
 
 /** 从缓存节点恢复懒视图（预加载缓存里可能一半是占位）。 */
@@ -5054,13 +5263,13 @@ async function renderLazy(opts = {}) {
     if (!opts.pane) pendingRerender = true
     return
   }
-  const token = ++renderToken
+  const token = opts.noUi ? renderToken : ++renderToken
   const oldPages = Array.from(container.children).filter((d) => d.classList && d.classList.contains('page'))
   // anchorOf 需要 {page, offsetTop, offsetHeight}；DOM 节点的页号在 dataset 里
-  const anchor = oldPages.length
+  const anchor = oldPages.length && oldPages[0].offsetHeight
     ? anchorOf(oldPages.map((d) => ({ page: +d.dataset.page, offsetTop: d.offsetTop, offsetHeight: d.offsetHeight })), pane.scrollTop)
     : null
-  teardownLazy()
+  if (!opts.noUi) teardownLazy()
   container.innerHTML = ''
   container.classList.remove('paged')
   if (opts.clearEq !== false) clearEqGeometry()
@@ -5075,8 +5284,8 @@ async function renderLazy(opts = {}) {
     container.appendChild(div)
     pages.set(i, { div, page, vp: viewport, rendered: false, painting: null })
   }
-  const lv = { doc, pane, container, scale, token, observer: null, pages }
-  lazyView = lv
+  const lv = { doc, pane, container, scale, token, observer: null, pages, hidden: opts.noUi }
+  setupLazyObserver(lv)
   if (anchor && anchor.page != null) {
     const e = pages.get(anchor.page)
     if (e) pane.scrollTop = (e.div.offsetTop || 0) + (anchor.ratio || 0) * (e.div.offsetHeight || 0)
@@ -5088,7 +5297,15 @@ async function renderLazy(opts = {}) {
     observePages(container)
   }
   const start = Math.min(Math.max(1, anchor?.page || opts.startPage || curPage), doc.numPages)
-  await ensureLazyPage(start)
+  await ensureLazyPage(start, lv)
+  if (!opts.noUi && docKey === 'dual' && pane.clientWidth < 1100) {
+    try {
+      if (!localStorage.getItem('dpr.dualZoomHint')) {
+        localStorage.setItem('dpr.dualZoomHint', '1')
+        toast('双栏文字较小，可点「中」满宽阅读，或按 Ctrl + 滚轮放大', 5500)
+      }
+    } catch {}
+  }
 }
 
 /** 当前页是不是懒视图里的占位：跳转/查找前先把它画出来。 */
@@ -5101,14 +5318,14 @@ async function ensurePageReadyForJump(n) {
 /** 翻页模式：只渲染 curPage 一页（按需渲染，天然无长文档性能问题）。 */
 async function renderPaged(opts = {}) {
   if ($('pdf-pane').clientHeight === 0 && !opts.pane) { pendingRerender = true; return; } // 同 renderAllPages：跳过并标记，恢复后补画
-  teardownLazy()
+  if (!opts.noUi) teardownLazy()
   const doc = opts.doc || pdfDoc;
   const container = opts.container || $('pdf-pages');
   const scale = opts.scale ?? zoomScale;
   const docKey = opts.docKey || zhVariant || 'orig';
   if (!doc) return;
   const pageNo = Math.min(Math.max(1, opts.page ?? curPage), doc.numPages);
-  const token = ++renderToken;
+  const token = opts.noUi ? renderToken : ++renderToken;
   if (!opts.noUi) {
     curPage = pageNo;
     container.innerHTML = '';
@@ -5123,9 +5340,13 @@ async function renderPaged(opts = {}) {
   const page = await getPageForRender(doc, pageNo, token);
   if (!page || token !== renderToken) return;
   const viewport = page.getViewport({ scale });
-  const div = makePageNode(pageNo, viewport, docKeyOf(docKey), docKey);
-  container.appendChild(div);
-  await paintPage(page, div, viewport, token);
+  const div = makeLazyPageNode(pageNo, viewport, docKeyOf(docKey), docKey)
+  container.appendChild(div)
+  const pages = new Map([[pageNo, {div, page, vp: viewport}]])
+  const lv = {doc, pane: opts.pane || $('pdf-pane'), container, scale, token, pages, hidden: opts.noUi}
+  setupLazyObserver(lv)
+  await ensureLazyPage(pageNo, lv)
+
 }
 
 /** 滚动模式当前页探测：视口竖直中线带（±45%）压到哪页，哪页就是当前页。
@@ -5146,17 +5367,187 @@ function observePages(container = $('pdf-pages')) {
 
 // 100% 对应 pdf.js scale 1.5。窄栏和双语同页常需小于 40%，三条适宽路径使用同一边界。
 function clampZoom(scale) { return Math.min(4.5, Math.max(0.15, scale)); }
-function setZoom(newScale) {
-  if (!pdfDoc) return Promise.resolve();
-  const evidence = visibleEvidence(), seq = evidenceSeq;
-  zoomScale = clampZoom(newScale);
-  return rerender().then(() => replayEvidence(evidence, seq)).catch(() => {});
+let zhZoom = null, zhFit = true
+function primaryZoomView() {
+  return viewMode === 'split' && !syncScroll && splitLeadPane === $('pdf-pane-zh')
+    ? paneViews.get($('pdf-pages-zh')) : lazyView
 }
+function currentScale() { return gesture?.target ?? primaryZoomView()?.scale ?? zoomScale }
+function showZoom(value) {
+  const label = $('zoom-label')
+  if (!label.querySelector('input')) label.textContent = Math.round(value / 1.5 * 100) + '%'
+}
+function zoomAnchor(lv, x, y) {
+  const r = lv.pane.getBoundingClientRect()
+  const cx = (r.left+r.right)/2, cy=(r.top+r.bottom)/2
+  if (pageMode === 'paged' || x == null) { x=cx; y=cy }
+  const hit = document.elementFromPoint?.(x,y)?.closest('.page')
+  const div = (hit?.parentElement === lv.container && hit) ||
+    lv.pages.get(curPage)?.div || lv.container.firstElementChild
+  const b = div.getBoundingClientRect()
+  return {lv,div,x,y,fx:(x-b.left)/b.width,fy:(y-b.top)/b.height}
+}
+function restoreZoomAnchor(a, preview = false) {
+  const b = a.div.getBoundingClientRect(), pane = a.lv.pane
+  if (!b.width || !b.height) return
+  const dx = b.left + b.width*a.fx - a.x, dy = b.top + b.height*a.fy - a.y
+  const left = pane.scrollLeft, top = pane.scrollTop
+  pane.scrollLeft = left + dx
+  pane.scrollTop = top + dy
+  // At a scroll boundary (including a centered page narrower than its pane),
+  // preserve the remaining pointer offset instead of snapping to the margin.
+  const sx = pane.scrollLeft - left - dx, sy = pane.scrollTop - top - dy
+  if (preview && (Math.abs(sx)>1 || Math.abs(sy)>1)) {
+    const lv = a.lv
+    lv.shiftX = (lv.shiftX || 0) + sx
+    lv.shiftY = (lv.shiftY || 0) + sy
+    const z = parseFloat(lv.container.style.zoom) || 1
+    lv.container.style.translate = (lv.shiftX/z)+'px '+(lv.shiftY/z)+'px'
+  }
+}
+function resetPreview(lv) {
+  const s = lv.container.style
+  s.zoom = s.transform = s.transformOrigin = ''
+  lv.spacer?.remove()
+  lv.spacer = null
+}
+function cancelZoom() {
+  if (!gesture) return
+  clearTimeout(gesture.timer)
+  crafFn(gesture.frame)
+  for (const a of gesture.anchors) {
+    a.lv.container.style.translate = ''
+    a.lv.shiftX = a.lv.shiftY = 0
+    resetPreview(a.lv)
+    restoreZoomAnchor(a)
+  }
+  gesture = null
+  pausePreviews(false)
+  showZoom(currentScale())
+  pausePaint(0)
+}
+function previewZoom(g) {
+  g.frame = 0
+  if (gesture !== g) return
+  if (!g.anchors) return
+  for (const {lv} of g.anchors) {
+    lv.shiftX = lv.shiftY = 0
+    lv.container.style.translate = ''
+    const ratio = g.target/lv.scale
+    const box = lv.container
+    if ('zoom' in box.style) box.style.zoom = ratio
+    else {
+      const space = lv.spacer ??= document.createElement('div')
+      if (!space.parentNode) lv.pane.appendChild(space)
+      space.style.height = Math.max(0,box.offsetHeight*(ratio-1))+'px'
+      space.style.width = box.scrollWidth*ratio+'px'
+      box.style.transformOrigin = '0 0'
+      box.style.transform = 'scale('+ratio+')'
+    }
+  }
+  for (const a of g.anchors) restoreZoomAnchor(a, true)
+}
+async function commitZoom(g) {
+  if (gesture !== g) return
+  clearTimeout(g.timer)
+  crafFn(g.frame)
+  gesture = null
+  pausePreviews(false)
+  clearTimeout(quietTimer)
+  resumeAt = 0
+  for (const a of g.anchors) {
+    const lv = a.lv
+    resetPreview(lv)
+    lv.shiftX = lv.shiftY = 0
+    lv.container.style.translate = ''
+    const ratio = g.target/lv.scale
+    lv.ignoreUntil = Date.now()+60
+    for (const e of lv.pages.values()) {
+      abortPage(e)
+      const d = e.div
+      d.style.width = parseFloat(d.style.width)*ratio+'px'
+      d.style.height = parseFloat(d.style.height)*ratio+'px'
+      for (const node of d.children) {
+        if (!node.classList.contains('evidenceLayer')) node.style.zoom = (parseFloat(node.style.zoom)||1)*ratio
+      }
+      e.rendered = false
+      d.dataset.rendered = '0'
+    }
+    lv.scale = g.target
+    if (lv === lazyView) zoomScale = g.target
+    else zhZoom = g.target
+  }
+  for (const a of g.anchors) restoreZoomAnchor(a)
+  if (viewMode === 'split' && syncScroll && pageMode === 'scroll') alignSplit(splitCols().find(c => c.pane === g.source.pane))
+  if (capture?.div) positionShot(capture)
+  const done = g.anchors.map(a => refreshPages(a.lv, true))
+  await Promise.all(done)
+  if (!gesture) {
+    pumpPaint()
+    for (const v of paneViews.values()) {
+      for (const e of v.pages.values()) if (e.near) attachPreview(e)
+    }
+  }
+}
+function beginZoom(lv, value, x, y) {
+  if (gesture && gesture.source !== lv) cancelZoom()
+  if (!gesture) {
+    pausePreviews(true)
+    postToParent({type:'dpr:reader-busy'})
+    const views = viewMode === 'split' && syncScroll
+      ? [...paneViews.values()].filter(v => !v.hidden) : [lv]
+    gesture = {source:lv, frame:0, anchors:views.map(v => v === lv ? zoomAnchor(v,x,y) : zoomAnchor(v))}
+    for (const job of runningPaint) abortPage(job.e)
+    for (const e of pendingPaint.keys()) abortPage(e)
+    cancelPreload()
+  }
+  const g = gesture
+  g.target = clampZoom(value)
+  showZoom(g.target)
+  clearTimeout(g.timer)
+  return g
+}
+function setZoom(newScale, lv = primaryZoomView()) {
+  if (!pdfDoc) return Promise.resolve()
+  if (!lv || !validView(lv) || pendingRerender || lv.doc !== (lv === lazyView ? pdfDoc : pdfDocZh)) {
+    zoomScale = clampZoom(newScale)
+    pendingRerender = false
+    return rerender()
+  }
+  const g = beginZoom(lv,newScale)
+  return commitZoom(g).catch(() => {})
+}
+function isEditing(el) {
+  return el?.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el?.tagName)
+}
+for (const id of ['pdf-pane','pdf-pane-zh']) {
+  const pane = $(id)
+  pane.addEventListener('wheel', e => {
+    if (!(e.ctrlKey || e.metaKey) || isEditing(document.activeElement)) return
+    const lv = paneViews.get($(id === 'pdf-pane' ? 'pdf-pages' : 'pdf-pages-zh'))
+    if (!lv || !validView(lv) || !lv.pages.size || lv.hidden) return
+    e.preventDefault()
+    if (viewMode === 'split') splitLeadPane = pane
+    exitFitMode()
+    const dy = e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? pane.clientHeight : 1)
+    const from = gesture?.source === lv ? gesture.target : lv.scale
+    const g = beginZoom(lv,from*Math.exp(-dy*.0017),e.clientX,e.clientY)
+    if (!g.frame) g.frame = rafFn(() => previewZoom(g))
+    g.timer = setTimeout(() => void commitZoom(g),140)
+  }, {passive:false})
+}
+window.addEventListener('keydown', e => {
+  if (!pdfDoc || !(e.ctrlKey || e.metaKey) || isEditing(e.target) || isEditing(document.activeElement)) return
+  const action = {'0':'zoom-fit','=':'zoom-in','+':'zoom-in','-':'zoom-out'}[e.key]
+  if (action) { e.preventDefault(); $(action).click() }
+})
 // 默认适宽：rightbar 窄列里 1.5 倍缩放会把页面撑出视口（中英对照双栏页宽≈2×，更明显）
 let fitMode = true;
 const fitBtn = $('zoom-fit');
 fitBtn.classList.add('active');
-function exitFitMode() { fitMode = false; fitBtn.classList.remove('active'); }
+function exitFitMode() {
+  if (viewMode === 'split' && (syncScroll || primaryZoomView() !== lazyView)) zhFit = false
+  if (viewMode !== 'split' || syncScroll || primaryZoomView() === lazyView) fitMode = false; fitBtn.classList.remove('active'); }
 /** 适宽的可用宽度（分屏时按**较窄的那一列**算，保证两列页高一致）。每列 padding 16px×2。 */
 function fitPaneWidth() {
   if (viewMode === 'split') {
@@ -5176,8 +5567,8 @@ function fitToWidth() {
     return setZoom(paneWidth / p.getViewport({ scale: 1 }).width)
   }).catch(() => { /* 文档已被新的 loadPdf 释放 */ })
 }
-$('zoom-in').onclick = () => { exitFitMode(); setZoom(zoomScale + 0.25); };
-$('zoom-out').onclick = () => { exitFitMode(); setZoom(zoomScale - 0.25); };
+$('zoom-in').onclick = () => { exitFitMode(); setZoom(currentScale() + 0.25); };
+$('zoom-out').onclick = () => { exitFitMode(); setZoom(currentScale() - 0.25); };
 /* 点百分比直接输入缩放值（issue #22-6）：只有 ± 按钮不够精确。Enter 提交 / Esc 取消 / 失焦提交；
    setZoom 自己会夹在 0.15–4.5（即标签口径的 10%–300%），越界输入不会出错。 */
 $('zoom-label').addEventListener('click', () => {
@@ -5186,7 +5577,7 @@ $('zoom-label').addEventListener('click', () => {
   const inp = document.createElement('input');
   inp.type = 'text';
   inp.inputMode = 'numeric';
-  inp.value = Math.round(zoomScale / 1.5 * 100);
+  inp.value = Math.round(currentScale() / 1.5 * 100);
   inp.title = '10–300，Enter 确认';
   inp.style.cssText = 'width: 50px; font: inherit; font-size: 12px; text-align: center; border: 1px solid var(--accent); border-radius: 5px; background: var(--panel); color: var(--text); padding: 1px 2px';
   label.textContent = '';
@@ -5201,7 +5592,7 @@ $('zoom-label').addEventListener('click', () => {
       const v = Math.round(parseFloat(String(inp.value).replace('%', '').trim()));
       if (Number.isFinite(v) && v > 0) { exitFitMode(); setZoom(v / 100 * 1.5); }
     }
-    label.textContent = Math.round(zoomScale / 1.5 * 100) + '%';
+    label.textContent = Math.round(currentScale() / 1.5 * 100) + '%';
   };
   inp.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') { e.preventDefault(); done(true); }
@@ -5211,10 +5602,14 @@ $('zoom-label').addEventListener('click', () => {
   inp.addEventListener('blur', () => done(true));
 });
 
-/* 捏合缩放（issue #22-6）：不上。做过两版——逐帧重渲（卡）、CSS transform 预览 +
-   停顿提交 + wheel/gesture 双通道（合成手势下指标全绿，真触控板体验仍不佳）。
-   维护者裁定撤销：缩放 = ± 按钮 / 适宽 / 点百分比输入。 */
-fitBtn.onclick = () => { if (!pdfDoc) return; fitMode = true; fitBtn.classList.add('active'); fitBtn.blur(); fitToWidth(); };
+fitBtn.onclick = () => {
+  if (!pdfDoc) return
+  // 手动适宽已按当前尺寸重排，取消尚未触发的 resize，避免它再次清空定位队列。
+  clearTimeout(resizeTimer)
+  if (viewMode === 'split' && (syncScroll || primaryZoomView() !== lazyView)) zhFit = true
+  if (viewMode !== 'split' || syncScroll || primaryZoomView() === lazyView) fitMode = true
+  fitBtn.classList.add('active'); fitBtn.blur(); fitToWidth()
+}
 window.addEventListener('resize', () => {
   if (viewMode === 'split' && window.innerWidth < SPLIT_MIN_WIDTH) {
     // 分屏被缩到硬闸门以下：回落原文 + 同一提示（§4.2）
@@ -5222,8 +5617,18 @@ window.addEventListener('resize', () => {
     setViewMode('orig');
     return;
   }
-  if (fitMode) fitToWidth(); // setZoom → rerender，顺带消化 pendingRerender
-  else if (pendingRerender && pdfDoc) { pendingRerender = false; rerender().catch(() => {}); } // 隐藏期间欠下的重渲，恢复尺寸后补画
+  clearTimeout(resizeTimer)
+  resizeTimer = setTimeout(() => {
+    if (pendingRerender && pdfDoc) { pendingRerender = false; rerender().catch(() => {}) }
+    else if (viewMode === 'split' && !syncScroll) {
+      const right = paneViews.get($('pdf-pages-zh'))
+      for (const lv of [fitMode && lazyView, zhFit && right]) {
+        if (!lv || !lv.pane.clientWidth) continue
+        const first = lv.pages.values().next().value
+        if (first?.vp) void setZoom((lv.pane.clientWidth-32)*first.vp.scale/first.vp.width,lv)
+      }
+    } else if (fitMode) fitToWidth()
+  },120)
 });
 
 /** 原文列的页节点：分屏时中文列有**同样的 page 号**，不加限定会取到中文列（C18/R7）。
@@ -5254,6 +5659,7 @@ function updatePager() {
 /** 跳到第 n 页（夹取）：paged 重渲单页+闪烁；scroll 平滑滚到该页。 */
 async function goPage(n, restoring = false, destTop = null, fromRight = false) {
   stopCapture()
+  cancelZoom()
   if (!pdfDoc) return;
   const p = Math.min(Math.max(1, (n | 0) || 1), pdfDoc.numPages);
   if (!restoring && p !== curPage) resumeReading();
@@ -5384,9 +5790,12 @@ document.addEventListener('mousedown', e => {
 // 只有当前仍在眼前的引文才跟随视图变化，手动滚走后缩放不能把人拉回去。
 function visibleEvidence() {
   const item = activeEvidence;
-  if (!item || !item.band.isConnected || item.paper !== current) return null;
-  const rect = item.band.getBoundingClientRect(), pane = $('pdf-pane').getBoundingClientRect();
-  return rect.top < pane.bottom && rect.bottom > pane.top ? item : null;
+  if (!item || item.paper !== current) return null;
+  return item.bands.some(band => {
+    const pane = band.closest('#pdf-pane, #pdf-pane-zh')?.getBoundingClientRect();
+    const rect = band.getBoundingClientRect();
+    return pane && rect.top < pane.bottom && rect.bottom > pane.top;
+  }) ? item : null;
 }
 function evidenceNotice(msg, ms) {
   activeEvidence.notice = msg;
@@ -5574,15 +5983,16 @@ async function highlightEvidence(page, q, hints, quiet) {
     }
     return true;
   }
-  let band = null;
+  const bands = [];
   for (const [node, hits] of [[div, result.first], [zhDiv, result.second]]) {
     for (const hit of hits) {
       const painted = globalThis.dprEvidence.paint(node, hit, hlLineRects);
-      if (!band) band = painted;
+      if (painted) bands.push(painted);
     }
   }
+  const band = bands[0];
   if (!band) return false;
-  activeEvidence = { paper: current, mode: viewMode, page, q, hints, band };
+  activeEvidence = { paper: current, mode: viewMode, page, q, hints, band, bands };
   centerEvidence(band);
   if (!quiet) {
     const message = kind === 'excerpt' ? '已标出引用片段的节选，请核对上下文。' :
@@ -5597,7 +6007,7 @@ async function highlightEvidence(page, q, hints, quiet) {
 /* 链接只携带页码和可选引文，语言由点击时的视图决定。 */
 async function jumpTo(page, q, options = {}) {
   const { replay = false, quiet = false, ...hints } = options;
-  if (!replay) beginCitationVisit();
+  if (!replay) { cancelZoom(); beginCitationVisit(); }
   else if (citationVisit) citationVisit = {};
   clearHighlights();
   const seq = evidenceSeq;
@@ -5607,19 +6017,29 @@ async function jumpTo(page, q, options = {}) {
     const p = doc && Math.min(requested, doc.numPages);
     if (p && pageMode === 'paged' && p !== curPage) { curPage = p; await rerender(); }
     if (p && origPageNode(p)) {
-      if (lazyView) await ensureLazyPage(p);
-      if (activeRender) await activeRender.catch(() => {});
-      if (seq !== evidenceSeq || pdfDoc !== doc) return;
-      if (p !== requested) toast('引用页码超出当前文档范围，已跳至末页。', 4000);
-      else if (q || hints.values?.length || hints.label || hints.includes || hints.fragments?.length) {
-        try { if (await highlightEvidence(p, q, hints, quiet)) return; } catch { /* 无文字层或原文加载失败时退回页码 */ }
+      // 跨栏匹配需等待另一列和段落索引，直到定位结束都不能回收目标页。
+      const pinned = [...paneViews.values()].map(v => v.pages.get(p)).filter(Boolean);
+      for (const e of pinned) e.pins = (e.pins || 0) + 1;
+      try {
+        if (lazyView) await ensureLazyPage(p);
+        const right = viewMode === 'split' && paneViews.get($('pdf-pages-zh'));
+        if (right && seq === evidenceSeq && pdfDoc === doc) await ensureLazyPage(p, right);
+        if (activeRender) await activeRender.catch(() => {});
         if (seq !== evidenceSeq || pdfDoc !== doc) return;
-        const reason = q ? (viewMode === 'zh' ? '未能可靠匹配中文译句' : '未能唯一定位引文') : '本页没有可唯一匹配的内容';
-        toast(reason + '，已跳到第 ' + p + ' 页。', 4000);
+        if (p !== requested) toast('引用页码超出当前文档范围，已跳至末页。', 4000);
+        else if (q || hints.values?.length || hints.label || hints.includes || hints.fragments?.length) {
+          try { if (await highlightEvidence(p, q, hints, quiet)) return; } catch { /* 无文字层或原文加载失败时退回页码 */ }
+          if (seq !== evidenceSeq || pdfDoc !== doc) return;
+          const reason = q ? (viewMode === 'zh' ? '未能可靠匹配中文译句' : '未能唯一定位引文') : '本页没有可唯一匹配的内容';
+          toast(reason + '，已跳到第 ' + p + ' 页。', 4000);
+        }
+        if (pageMode === 'paged') flashPage();
+        else jumpToPage(p);
+        return;
+      } finally {
+        for (const e of pinned) e.pins--;
+        if (!gesture) for (const lv of paneViews.values()) refreshPages(lv);
       }
-      if (pageMode === 'paged') flashPage();
-      else jumpToPage(p);
-      return;
     }
     await new Promise((r) => setTimeout(r, 100));
   }
@@ -6262,6 +6682,7 @@ document.addEventListener('mousedown', (e) => {
 }, true);
 
 document.addEventListener('mouseup', (e) => {
+  if (e.target.closest?.('#bar, #desk-panel, #tr-pop')) return;
   if (askPop.contains(e.target)) return;
   // 点击工具栏或目录时，浏览器可能仍保留上一段 PDF 选区。不要再次弹出划词菜单。
   if (e.target.closest?.('#bar, #desk-panel, #tr-pop')) return;
@@ -6863,8 +7284,13 @@ const crafFn = (id) => { if (typeof window.cancelAnimationFrame === 'function') 
  *  pages: [{page, offsetTop, offsetHeight}]，按 DOM 序。 */
 function anchorOf(pages, scrollTop) {
   if (!pages || !pages.length) return null;
-  let page = pages[pages.length - 1];
-  for (const p of pages) { if (p.offsetTop + p.offsetHeight > scrollTop) { page = p; break; } }
+  let lo = 0, hi = pages.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1, p = pages[mid];
+    if (p.offsetTop + p.offsetHeight > scrollTop) hi = mid;
+    else lo = mid + 1;
+  }
+  const page = pages[lo];
   return { page: page.page, ratio: (scrollTop - page.offsetTop) / Math.max(1, page.offsetHeight) };
 }
 
@@ -6874,7 +7300,8 @@ function syncTargetOf(anchor, targetPages, srcPageCount) {
   if (!anchor || !targetPages || !targetPages.length) return null;
   const n = targetPages.length;
   let mismatch = false;
-  let idx = targetPages.findIndex((p) => p.page === anchor.page);
+  const direct = anchor.page - 1;
+  let idx = targetPages[direct]?.page === anchor.page ? direct : targetPages.findIndex((p) => p.page === anchor.page);
   if (idx < 0) {
     mismatch = true;
     idx = Math.min(n - 1, Math.max(0, Math.round((anchor.page - 1) * n / Math.max(1, srcPageCount | 0))));
@@ -6887,6 +7314,14 @@ function syncTargetOf(anchor, targetPages, srcPageCount) {
 
 /** 一列的页几何（DOM 序）。 */
 function columnPages(box) {
+  // 只缓存节点引用，坐标按需读取；分屏滚动每帧无需遍历并测量两列所有页面。
+  const lv = paneViews.get(box);
+  if (lv && validView(lv) && lv.order.length === box.children.length) {
+    return lv.geometry ??= lv.order.map(page => {
+      const { div } = lv.pages.get(page);
+      return { page, get offsetTop() { return div.offsetTop }, get offsetHeight() { return div.offsetHeight } };
+    });
+  }
   // 懒渲染的占位页和跳转时暂时带有其他 class 的页也有完整几何，漏掉会把位置记到下一页。
   return [...box.children].filter((c) => c.classList.contains('page'))
     .map((d) => ({ page: +d.dataset.page || 1, offsetTop: d.offsetTop, offsetHeight: d.offsetHeight }));
@@ -6942,7 +7377,15 @@ function setSyncScroll(on, { persist = true, realign = true } = {}) {
   syncScroll = !!on;
   if (persist) persistSyncPref();
   updateSyncToggle();
-  if (syncScroll && realign) alignSplit(currentLeadCol());
+  if (syncScroll && realign) {
+    const lead = currentLeadCol()
+    const lv = paneViews.get(lead.box)
+    if (lv && [...paneViews.values()].some(v => v.scale !== lv.scale)) {
+      fitMode = zhFit = lv === lazyView ? fitMode : zhFit
+      void setZoom(lv.scale, lv)
+    }
+    alignSplit(lead)
+  }
 }
 
 /** 重开同步时的基准列：用户最后滚过的那一列；没滚过（或那列已不在）就用原文列。 */
@@ -7021,20 +7464,21 @@ function onSplitScroll(src) {
   });
 }
 
-/** 渲染一列的若干页（滚动=全量、翻页=curPage）。热区由 paintPage 按页节点的 data-doc 决定。 */
+/** 两列共享绘制队列，但保有独立锚点、缩放、观察器。 */
 async function renderColumn(doc, docKey, container, pages, token, scale) {
+  const pane = $(docKey === 'zh' ? 'pdf-pane-zh' : 'pdf-pane')
+  const lv = { doc, pane, container, scale, token, pages:new Map() }
+  const first = await getPageForRender(doc, pages[0], token)
+  if (!first || token !== renderToken) return
+  const vp = first.getViewport({scale})
   for (const i of pages) {
-    if (token !== renderToken) return;
-    const page = await getPageForRender(doc, i, token);
-    if (!page || token !== renderToken) return;
-    const viewport = page.getViewport({ scale });
-    const div = makePageNode(i, viewport, docKeyOf(docKey), docKey);
-    container.appendChild(div);
-    await paintPage(page, div, viewport, token);
-    if (token !== renderToken) return;
+    const div = makeLazyPageNode(i, vp, docKey, docKey)
+    container.appendChild(div)
+    lv.pages.set(i, {div, vp, page: i === pages[0] ? first : null})
   }
+  setupLazyObserver(lv)
+  await ensureLazyPage(Math.min(curPage, doc.numPages), lv)
 }
-
 /** 清空前捕获一列的滚动锚点：优先「页号 + 页内比例」（此刻旧页节点还在，页内几何有效）；
  *  页节点不可用（并发重渲刚好清空过容器）时退回滚动比例锚点 —— 与 renderAllPages 同口径，
  *  绝不把锚点归零成「回到第一页」。 */
@@ -7095,14 +7539,16 @@ async function renderSplit() {
   curPage = Math.min(Math.max(1, curPage), origDoc.numPages);
   updatePager();
   const origList = paged ? [curPage] : Array.from({ length: origDoc.numPages }, (_, i) => i + 1);
-  await renderColumn(origDoc, 'orig', origBox, origList, token, scale);
+  const left = renderColumn(origDoc, 'orig', origBox, origList, token, scale);
   if (token !== renderToken) return;
   if (zhDoc) {
     const zhPage = Math.min(Math.max(1, curPage), zhDoc.numPages);
     const zhList = paged ? [zhPage] : Array.from({ length: zhDoc.numPages }, (_, i) => i + 1);
-    await renderColumn(zhDoc, 'zh', zhBox, zhList, token, scale);
+    await renderColumn(zhDoc, 'zh', zhBox, zhList, token, syncScroll ? scale : zhZoom || scale);
     if (token !== renderToken) return;
   }
+  await left
+  if (token !== renderToken) return
   // 锚点恢复：重渲后两列各自回到重渲前的位置。
   //  · 同步开着 / 刚进分屏（中文列还没有可比的位置）：**既有语义一字不动** —— 原文列按滚动比例回位，
   //    中文列统一对齐到原文列（「进分屏的一次性对齐不看开关」是评审已裁定必要的行为，保持）；
@@ -7184,6 +7630,10 @@ async function openSplit() {
 
 /** 退出分屏：拆掉中文列、释放中文文档、同步监听。 */
 function teardownSplit() {
+  zhZoom = null
+  zhFit = true
+  const right = paneViews.get($('pdf-pages-zh'))
+  if (right) dropPane(right)
   splitLoadSeq++; // 作废可能在飞的中文文档加载（它晚到时会自行 destroy）
   $('split-wrap').classList.remove('on');
   $('pdf-pane-zh').style.display = 'none';
@@ -7202,7 +7652,12 @@ function teardownSplit() {
 function attachSplitScroll() {
   splitCols().forEach((col) => {
     // 关掉同步时也记「最后滚过的那一列」：重开同步要按它对齐（见 setSyncScroll/currentLeadCol）
-    col.pane.onscroll = () => { splitLeadPane = col.pane; onSplitScroll(col); };
+    col.pane.onscroll = () => {
+      if (gesture || splitSyncing || Date.now() < (paneViews.get(col.box)?.ignoreUntil || 0)) return
+      splitLeadPane = col.pane
+      if (!syncScroll) showZoom(currentScale())
+      onSplitScroll(col)
+    };
   });
 }
 
