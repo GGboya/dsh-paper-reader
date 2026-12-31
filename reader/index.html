@@ -5000,6 +5000,10 @@ async function renderAllPages(opts = {}) {
 const paneViews = new Map()
 const pendingPaint = new Map()
 const runningPaint = new Set()
+// A single switch disables the new parallel, stripe and predictive paths.
+const fastViewport = (() => {
+  try { return localStorage.getItem('dpr.fastViewport') !== 'off' } catch { return true }
+})()
 let gesture = null, quietTimer = 0, resumeAt = 0, resizeTimer = 0
 const MAX_PIXELS = 10_000_000
 const CANVAS_BUDGET = 32_000_000
@@ -5047,6 +5051,7 @@ function freeCanvasPixels() {
     const c = lv.pages.get(i).div.querySelector('canvas')
     if (c) available -= c.width * c.height
   }
+  for (const job of runningPaint) available -= job.reserved || 0
   return available
 }
 function finePlan(c, r, available) {
@@ -5062,6 +5067,8 @@ function finePlan(c, r, available) {
 async function drawFine(page, viewport, c, {w,h,factor}, owner, live) {
   const tmp = document.createElement('canvas')
   const level = quality
+  const job = owner.job
+  if (job) job.reserved = Math.ceil(w*h*(1+factor*factor))
   try {
     tmp.width = Math.floor(w * factor)
     tmp.height = Math.floor(h * factor)
@@ -5079,6 +5086,7 @@ async function drawFine(page, viewport, c, {w,h,factor}, owner, live) {
     ctx.drawImage(tmp,0,0,c.width,c.height)
     c.dataset.hd = level
   } finally {
+    if (job) job.reserved = 0
     tmp.width = tmp.height = 0
   }
 }
@@ -5328,9 +5336,12 @@ function pumpPaint(prefetch = false) {
     if (fineJob) stopFine()
     for (const pool of previewPools.values()) pool.task?.cancel?.()
   }
-  if (gesture || runningPaint.size || !pendingPaint.size) return
+  if (gesture || !pendingPaint.size || runningPaint.size >= (fastViewport ? 2 : 1)) return
+  const busy = new Set([...runningPaint].map(job=>job.lv.container))
   let next
   for (const j of pendingPaint.values()) {
+    if (busy.has(j.lv.container)) continue
+    if (runningPaint.size && !j.e.visible && j.rank >= 0) continue
     if (resumeAt && ((!j.e.visible && !j.e.ahead) || j.e.div.firstChild)) continue
     if (!next || j.rank < next.rank) next = j
   }
@@ -5339,7 +5350,8 @@ function pumpPaint(prefetch = false) {
   pendingPaint.delete(e)
   runningPaint.add(next)
   e.job = next
-  const live = () => !next.cancelled && validView(lv)
+  const generation = lv.generation
+  const live = () => !next.cancelled && validView(lv) && generation === lv.generation
   async function draw() {
     if (!live()) return
     e.page ??= await lv.doc.getPage(i)
@@ -5374,6 +5386,7 @@ function pumpPaint(prefetch = false) {
     resolve()
     pumpPaint()
   })
+  if (fastViewport && runningPaint.size === 1 && pendingPaint.size) pumpPaint()
 }
 function ensureLazyPage(i, lv = lazyView, rank = -1) {
   const e = lv?.pages.get(+i)
@@ -5755,6 +5768,7 @@ async function commitZoom(g) {
       e.rendered = false
       d.dataset.rendered = '0'
     }
+    lv.generation = (lv.generation || 0) + 1
     lv.scale = g.target
     if (lv === lazyView) zoomScale = g.target
     else zhZoom = g.target
