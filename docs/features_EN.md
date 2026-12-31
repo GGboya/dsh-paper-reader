@@ -31,6 +31,8 @@ Click **Ask with a screenshot** in the toolbar. Drag a rectangle on one page of 
 
 ## Library search and reading tools
 
+- **Hide paper workspaces**  Expand the workspace sidebar and click **Hide** next to **Paper Reading**. This hides entire workspaces containing only paper chats, including current, running or pinned chats and archived drafts. The open PDF and conversation stay open. Regular workspaces, mixed workspaces and parent entries for nested workspaces remain visible. Click **Show N** to restore the list. The filter is off by default and your browser remembers your choice.
+  Opening a paper still creates or resumes its own dsh session. The filter only changes the sidebar display. It never deletes or archives chats. Reopen a paper in the library to continue chatting, or use workspace search to find past chats. The filter relies on dsh's built-in workspace list markup and leaves unrecognized entries visible.
 - **Opening a paper**  Uploading one PDF opens it when no paper is open. Batch uploads leave your current paper in place. The reader and chat load in parallel. The first split view appears once DSH mounts the tab. DSH remembers the column widths.
 - **Find a paper**  Search titles and topic paths together. Each space-separated term must match. Search ignores case and full-width versus half-width characters. Press ↓ to focus the first visible paper or Enter to open a single result. Escape clears both filters and restores the original folder expansion state.
 - **Filter by reading status**  Finished means the current page is the last page. Returning to an earlier page moves the paper back to In progress. Older resume-only records also count as In progress.

@@ -71,6 +71,7 @@ See the [optional BabelDOC patches and PDF comparisons](docs/evidence/babeldoc/R
 
 ## Organize papers by topic
 
+- **Hide paper workspaces.** In the workspace sidebar, click **Hide** next to **Paper Reading** to hide all dedicated paper workspaces. Click **Show N** to restore them. Each paper keeps its own chat history.
 - **File papers as you go.** Start with a reading queue and create nested topics such as Natural Language Processing → Long Context. You can **drag a paper onto another topic** to move its translations, notes and highlights with it. New uploads keep their chats when moved. Older path-based sessions stay linked to the original location. Use the Move to menu for an entire topic.
 - **Pick up where you left off.** Filter by title, topic path or reading status. The reader remembers where you stopped in each paper. A compact percentage shows the current page divided by the total page count.
 - **Ask the agent.** Uploading one PDF opens it when no paper is open. Batch uploads leave the reader where it is. Ask “Use the paper to generate BibTeX. Leave missing details blank.” The agent can check the first page. The new tools request DSH approval before changing records or sharing text notes. Highlights stay private.
