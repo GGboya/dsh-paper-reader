@@ -835,6 +835,121 @@ test('splitCloudPdfPages：默认硬上限 200 页，201 页拆成 200 + 1 且�
   assert.equal((await PDFDocument.load(chunks[1])).getPageCount(), 1)
 })
 
+test('云端长文档：强制重转时某段缺 content_list 不覆盖已有五个缓存文件', async () => {
+  const dir = tempDir()
+  const pdfPath = join(dir, 'LongCache.pdf')
+  writeFileSync(pdfPath, await testPdf(401))
+  const ref = resolvePaper(dir, { path: pdfPath })
+  const cache = [ref.mineruMdPath, ref.mineruJsonPath, ref.pagesPath, ref.txtPath, ref.transcriptPath]
+  cache.forEach((path, i) => writeFileSync(path, `old-cache-${i}-must-stay-byte-identical`))
+  const before = cache.map(path => readFileSync(path))
+  const validZip = makeZip([
+    { name: 'p/full.md', data: '# valid first chunk', method: 0 },
+    { name: 'p/content_list.json', data: JSON.stringify([{ type: 'text', text: 'first chunk text', page_idx: 0 }]), method: 0 },
+  ])
+  const missingIndexZip = makeZip([{ name: 'p/full.md', data: '# markdown without index', method: 0 }])
+  let batches = 0, uploads = 0
+  const { server, port } = await startServer(async (req, res) => {
+    try {
+      await readBody(req)
+      if (req.url === '/file-urls/batch') {
+        const n = batches++
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ code: 0, data: { batch_id: `bad-${n}`, file_urls: [`http://127.0.0.1:${port}/upload/${n}`] } }))
+        return
+      }
+      if (/^\/upload\/\d+$/.test(req.url) && req.method === 'PUT') { uploads++; res.writeHead(200).end(); return }
+      const poll = req.url.match(/^\/extract-results\/batch\/bad-(\d+)$/)
+      if (poll) {
+        const n = Number(poll[1])
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ code: 0, data: { extract_result: [{ state: 'done', full_zip_url: `http://127.0.0.1:${port}/zip/${n}` }] } }))
+        return
+      }
+      const zip = req.url.match(/^\/zip\/(\d+)$/)
+      if (zip) { res.writeHead(200, { 'content-type': 'application/zip' }).end(Number(zip[1]) === 0 ? validZip : missingIndexZip); return }
+      res.writeHead(404).end()
+    } catch (err) { res.writeHead(500).end(String(err)) }
+  })
+  const cfg = {
+    config: { ...MINERU_DEFAULTS, mode: 'cloud', cloud: { ...MINERU_DEFAULTS.cloud, baseUrl: `http://127.0.0.1:${port}`, apiKey: 'sk-long-cache', pollIntervalMs: 5, zipTimeoutMs: 5000 } },
+    source: 'file',
+  }
+  try {
+    await assert.rejects(
+      () => transcribePaper(ref, { force: true, source: 'mineru-cloud', mineru: cfg }),
+      e => e instanceof MineruError && /第 2\/3 段（原第 201–400 页）失败/.test(e.message) && /content_list/.test(e.message),
+    )
+    assert.equal(batches, 2, '第二段索引无效后不得继续申请第三段或上传')
+    assert.equal(uploads, 2)
+    assert.deepEqual(cache.map(path => readFileSync(path)), before, '旧缓存五个文件必须逐字节保持不变')
+  } finally {
+    server.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('云端长文档：段内 page_idx 超出物理页范围立即拒绝，不串到下一段', async () => {
+  const source = await testPdf(5)
+  const zips = [
+    makeZip([{ name: 'full.md', data: '# one', method: 0 }, { name: 'content_list.json', data: JSON.stringify([
+      { type: 'text', text: 'valid first page', page_idx: 0 }, { type: 'text', text: 'valid second page', page_idx: 1 },
+    ]), method: 0 }]),
+    makeZip([{ name: 'full.md', data: '# two', method: 0 }, { name: 'content_list.json', data: JSON.stringify([
+      { type: 'text', text: 'valid local first', page_idx: 0 }, { type: 'text', text: 'out of range', page_idx: 2 },
+    ]), method: 0 }]),
+  ]
+  let batches = 0
+  const { server, port } = await startServer(async (req, res) => {
+    await readBody(req)
+    if (req.url === '/file-urls/batch') {
+      const n = batches++
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ code: 0, data: { batch_id: `range-${n}`, file_urls: [`http://127.0.0.1:${port}/upload/${n}`] } }))
+      return
+    }
+    if (/^\/upload\/\d+$/.test(req.url) && req.method === 'PUT') { res.writeHead(200).end(); return }
+    const poll = req.url.match(/^\/extract-results\/batch\/range-(\d+)$/)
+    if (poll) {
+      const n = Number(poll[1])
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ code: 0, data: { extract_result: [{ state: 'done', full_zip_url: `http://127.0.0.1:${port}/zip/${n}` }] } }))
+      return
+    }
+    const zip = req.url.match(/^\/zip\/(\d+)$/)
+    if (zip) { res.writeHead(200, { 'content-type': 'application/zip' }).end(zips[Number(zip[1])]); return }
+    res.writeHead(404).end()
+  })
+  try {
+    await assert.rejects(
+      () => parseCloudMineru({
+        baseUrl: `http://127.0.0.1:${port}`, apiKey: 'sk-range', modelVersion: 'pipeline', pollIntervalMs: 5, zipTimeoutMs: 5000,
+        pdfBytes: source, fileName: 'range.pdf', maxPagesPerFile: 2,
+      }),
+      e => e instanceof MineruError && /第 2\/3 段（原第 3–4 页）失败/.test(e.message) && /page_idx 超出本段物理页范围/.test(e.message),
+    )
+    assert.equal(batches, 2, '越界页不应作为结果提交，也不应继续解析第三段')
+  } finally { server.close() }
+})
+
+test('云端长文档：页数已确认超限后拆分异常直接报错，不申请上传地址也不发送 PDF', async () => {
+  const source = await testPdf(201)
+  let requests = 0
+  const { server, url } = await startServer(async (_req, res) => { requests++; res.writeHead(500).end() })
+  const original = PDFDocument.prototype.copyPages
+  PDFDocument.prototype.copyPages = async function () { throw new Error('simulated copy failure') }
+  try {
+    await assert.rejects(
+      () => parseCloudMineru({ baseUrl: url, apiKey: 'sk-split', modelVersion: 'pipeline', pollIntervalMs: 5, zipTimeoutMs: 5000, pdfBytes: source, fileName: 'long.pdf' }),
+      e => e instanceof MineruError && /长文档拆分失败，未上传原文件/.test(e.message),
+    )
+    assert.equal(requests, 0, '确认超过上限后不得回退上传整本原 PDF')
+  } finally {
+    PDFDocument.prototype.copyPages = original
+    server.close()
+  }
+})
+
 test('parseCloudMineru：batch 429 → 额度/限流错误', async () => {
   const { server, url } = await startServer(async (req, res) => {
     res.writeHead(429, { 'content-type': 'application/json' })

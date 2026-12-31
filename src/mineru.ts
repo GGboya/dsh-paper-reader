@@ -1305,7 +1305,7 @@ function mergeCloudChunks(results: MineruParseResult[], offsets: number[], pageC
   }
   const warnings: string[] = []
   const projection = projectContentList(blocks, warnings)
-  projection.pageCount = Math.max(projection.pageCount, pageCount)
+  projection.pageCount = pageCount
   const markdown = results.map(r => r.markdown.trimEnd()).filter(Boolean).join('\n\n')
   const first = results[0]!.meta
   const batchId = results.map(r => r.meta.batchId).filter(Boolean).join(',')
@@ -1336,7 +1336,7 @@ export async function parseCloudMineru(opts: CloudMineruOptions): Promise<Mineru
   }
   if (pageCount <= limit) return await parseCloudMineruOne(opts, started)
   try { chunks = await splitCloudPdfPages(opts.pdfBytes, limit) }
-  catch { return await parseCloudMineruOne(opts, started) }
+  catch { throw new MineruError('云端 MinerU 长文档拆分失败，未上传原文件') }
   const results: MineruParseResult[] = []
   const offsets: number[] = []
   const stem = asciiSanitize(opts.fileName).replace(/\.pdf$/i, '')
@@ -1351,6 +1351,11 @@ export async function parseCloudMineru(opts: CloudMineruOptions): Promise<Mineru
         ...opts, pdfBytes: chunks[n]!, fileName: `${stem}__part${n + 1}.pdf`,
         report: msg => opts.report?.(`${label}：${msg}`),
       }, started)
+      if (!one.blocks.length) throw new MineruError('未返回有效 content_list，无法建立页码索引')
+      if (one.blocks.some(block => {
+        const pageIdx = blockPageIdx(block)
+        return pageIdx !== null && pageIdx >= end - start
+      })) throw new MineruError('content_list 中的 page_idx 超出本段物理页范围')
       results.push(one)
       offsets.push(start)
     } catch (err) {
