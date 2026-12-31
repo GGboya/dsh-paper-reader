@@ -54,7 +54,7 @@ dsh plugin --profile web add @ggboy123/dsh-paper-reader@latest
 
 ## Read in Chinese with the original layout
 
-Choose **视图 → 翻译全文为中文** (View → Translate the full paper into Chinese). Review the model and cost notice, then click **开始翻译** (Start translation). On first use, the plugin sets up BabelDOC and translates the PDF using the current Harness model by default. It keeps the original file, so you can switch back to check figure captions, formulas and terminology.
+Choose **原文 ▾ → 翻译全文为中文** (Original → Translate the full paper into Chinese). Review the model and cost notice, then click **开始翻译** (Start translation). On first use, the plugin sets up BabelDOC and translates the PDF using the current Harness model by default. It keeps the original file, so you can switch back to check figure captions, formulas and terminology.
 
 See the [optional BabelDOC patches and PDF comparisons](docs/evidence/babeldoc/README.md) for contents pages, covers, glossaries and Chinese emphasis. The default installer is unchanged.
 
@@ -63,7 +63,7 @@ See the [optional BabelDOC patches and PDF comparisons](docs/evidence/babeldoc/R
 | Look up a sentence | Select text in the original, the left split pane or the left half of a bilingual page, then click **翻译**. |
 | Read the full paper | Choose **Chinese** to read a translated PDF that keeps columns and figures in place where possible. |
 | Compare paragraphs | Once the translation is ready, use **Split view** for two synchronized panes. **Bilingual view** places both languages on one wide PDF page. |
-| Try a different model | Start a new translation from **视图**. Keep reading the current copy until the new one succeeds. Translation version history keeps all successful versions. Preview, switch back or delete inactive copies. |
+| Try a different model | Click the current language in the toolbar and choose **新建翻译版本** (New translation version). Keep reading the current copy until the new one succeeds. Translation version history keeps all successful versions. Preview, switch back or delete inactive copies. |
 
 **Highlight selections** in the original, Chinese and bilingual views. Use yellow, green, blue or pink. Click a quote in the notes list to return to the view and passage you marked. Dock the list beside the PDF or export notes, highlights and comments together as Markdown.
 
@@ -75,6 +75,7 @@ See the [optional BabelDOC patches and PDF comparisons](docs/evidence/babeldoc/R
 - **File papers as you go.** Start with a reading queue and create nested topics such as Natural Language Processing → Long Context. You can **drag a paper onto another topic** to move its translations, notes and highlights with it. New uploads keep their chats when moved. Older path-based sessions stay linked to the original location. Use the Move to menu for an entire topic.
 - **Pick up where you left off.** Filter by title, topic path or reading status. The reader remembers where you stopped in each paper. A compact percentage shows the current page divided by the total page count.
 - **Ask the agent.** Uploading one PDF opens it when no paper is open. Batch uploads leave the reader where it is. Ask “Use the paper to generate BibTeX. Leave missing details blank.” The agent can check the first page. The new tools request DSH approval before changing records or sharing text notes. Highlights stay private.
+- **More tools.** Open **…** in the reader toolbar to download the PDF, cite formulas or change translation settings.
 - **Import from Zotero.** Start Zotero and enable its local API. Collections become topics. The plugin has read-only access. It references PDFs in place by default and can also copy them on first use or at import.
 
 ## Where did that 44% increase come from?
