@@ -4882,7 +4882,7 @@ async function paintVisibleBand(page, entry, viewport, canvas, live) {
 }
 
 async function paintPage(page, div, viewport, token, entry, live = () => token === renderToken) {
-  const canvas = div.firstChild;
+  let canvas = div.firstChild;
   const tl = div.lastChild;
   try {
     // 急停时若仍在显示预览，直接绘制最终分辨率，省掉一次中间位图。
@@ -4892,7 +4892,14 @@ async function paintPage(page, div, viewport, token, entry, live = () => token =
       if (!live()) return
     }
     const shown = entry?.div.firstChild
-    if (entry?.visible && shown?.dataset?.preview && !resumeAt && !gesture && !fineJob) {
+    if (entry?.job && shown?.dataset?.sharp === cacheKey(entry.job.lv) &&
+        canvas.width===shown.width && canvas.height===shown.height) {
+      // Reuse the displayed pixels. Only the selectable layer still needs work.
+      canvas = shown
+      delete canvas.dataset.preview
+      delete canvas.dataset.sharp
+      canvas.dataset.hd = quality
+    } else if (entry?.visible && shown?.dataset?.preview && !resumeAt && !gesture && !fineJob) {
       const plan = finePlan(canvas, shown.getBoundingClientRect(), freeCanvasPixels()-canvas.width*canvas.height)
       if (plan) {
         try { await drawFine(page, viewport, canvas, plan, entry, live) }
@@ -5068,12 +5075,22 @@ if (qualitySelect) {
     quality = qualitySelect.value
     try { localStorage.setItem('dpr.pdfQuality', quality) } catch {}
     stopFine()
+    for (const pool of previewPools.values()) planHD(pool)
     scheduleFine()
   }
 }
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) stopFine()
-  else scheduleFine()
+  if (document.hidden) {
+    stopFine()
+    for (const pool of previewPools.values()) {
+      pool.worker?.postMessage({pause:true})
+      resetHD(pool)
+    }
+  } else {
+    pausePreviews(false)
+    for (const pool of previewPools.values()) planHD(pool)
+    scheduleFine()
+  }
 })
 function stopFine() {
   clearTimeout(fineTimer)
@@ -5191,7 +5208,92 @@ async function refineVisible() {
 // Keep bitmap ownership off-DOM until a page approaches the viewport.
 // 单页翻页会重建视图。预览按栏和文档复用，只有池持有位图所有权。
 const previewPools = new Map()
+// Shared per reader, not per pane. Reserve the original 32 MP for foreground
+// canvases plus room for two worker scratch surfaces and the navigation strip.
+const hdLimit = (() => {
+  try { return localStorage.getItem('dpr.cacheMiB') === '256' ? 256 : 512 }
+  catch { return 512 }
+})()
+let hdBytes = 0
+const hdBudget = (hdLimit - 208)*1024*1024
+function cacheKey(lv) { return [lv.scale, dpr, quality].join('/') }
+function releaseHD(pool,i) {
+  const bitmap = pool.hd.get(i)
+  if (!bitmap) return
+  hdBytes -= bitmap.width*bitmap.height*4
+  pool.hd.delete(i)
+  bitmap.close()
+}
+function resetHD(pool) {
+  for (const i of pool.hd.keys()) releaseHD(pool,i)
+  pool.key = null
+  pool.plan = ''
+}
+function planHD(pool, center) {
+  const lv = pool?.view
+  if (!lv || !pool.ready || !pool.worker || !validView(lv) || gesture || document.hidden) return
+  const key = cacheKey(lv)
+  if (pool.key !== key) resetHD(pool)
+  pool.key = key
+  const anchor = Math.max(1, Math.min(center || pool.anchor || curPage,lv.doc.numPages))
+  pool.anchor = anchor
+  const direction = lv.direction || 1
+  const depth = lv.fast ? 16 : 12
+  const plan = [key,anchor,direction,depth].join(':')
+  if (pool.plan === plan) return
+  pool.plan = plan
+  const targets = []
+  if (quality !== 'fast') {
+    for (let d=0;d<=depth;d++) {
+      if (d<=5 && d>0) targets.push(anchor-d*direction)
+      targets.push(anchor+d*direction)
+    }
+  }
+  const pages = targets.filter(i=>i>=1 && i<=lv.doc.numPages && !pool.hd.has(i))
+  pool.worker.postMessage({predict:{key,pages,scale:lv.scale,density:dpr,limit:4000000,
+    factor:quality==='max'?3:quality==='balanced' && dpr>1.25?1:2,
+    pixels:quality==='max'?8000000:quality==='balanced'?3000000:6000000}})
+}
+function receiveHD(pool, data) {
+  const {i,bitmap,key} = data
+  const lv = pool.view
+  if (!lv || !validView(lv) || key!==pool.key || key!==cacheKey(lv) || pool.hd.has(i) ||
+      document.hidden || Math.abs(i-pool.anchor)>16) { bitmap.close(); return }
+  pool.hd.set(i,bitmap)
+  hdBytes += bitmap.width*bitmap.height*4
+  while (hdBytes>hdBudget) {
+    let victim, score = -1
+    for (const p of previewPools.values()) for (const n of p.hd.keys()) {
+      const distance = Math.abs(n-p.anchor)
+      if (distance>score) { victim = [p,n]; score=distance }
+    }
+    if (!victim) break
+    releaseHD(...victim)
+  }
+  const e = lv.pages.get(i)
+  if (!gesture && e && (e.near || lv.pages.size===1)) attachPreview(e,lv,i)
+}
+function predictOnScroll(lv) {
+  const pool = previewPools.get(lv.container)
+  if (!pool?.ready || pool.frame) return
+  pool.frame = requestAnimationFrame(()=>{
+    pool.frame = 0
+    if (!validView(lv) || pool.view!==lv) return
+    // Binary search measured positions; pages in the same PDF may differ in size.
+    let low=0,high=lv.order.length-1
+    const center=lv.pane.getBoundingClientRect().top+lv.pane.clientHeight/2
+    while (low<high) {
+      const mid=(low+high)>>>1
+      if (lv.pages.get(lv.order[mid]).div.getBoundingClientRect().bottom<center) low=mid+1
+      else high=mid
+    }
+    planHD(pool,lv.order[low])
+  })
+}
+
 function disposePool(pool) {
+  resetHD(pool)
+  if (pool.frame) cancelAnimationFrame(pool.frame)
   pool.worker?.terminate()
   clearTimeout(pool.timer)
   for (const bitmap of pool.images.values()) bitmap.close()
@@ -5205,7 +5307,7 @@ function savePreview(pool, i, bitmap, width, height) {
   const e = lv?.pages.get(i)
   if (e && validView(lv)) {
     e.preview = bitmap
-    if (!gesture && (e.near || lv.pages.size === 1)) attachPreview(e)
+    if (!gesture && (e.near || lv.pages.size === 1)) attachPreview(e,lv,i)
   }
   if (pool.images.size > 28) {
     const center = lv?.pages.size === 1 ? lv.order[0] : Math.min(curPage,pool.doc.numPages)
@@ -5224,15 +5326,22 @@ function previewSize(container, doc, i, scale) {
   if (!size?.width || !size.height) return null
   return {width:size.width*scale, height:size.height*scale, scale}
 }
-function attachPreview(e) {
-  if (!e?.preview || e.rendered || e.div.querySelector('canvas')) return
+function attachPreview(e,lv,i) {
+  if (!e || e.rendered) return
+  const pool = previewPools.get(lv.container)
+  const sharp = pool?.key===cacheKey(lv) && pool.hd.get(i)
+  const bitmap = sharp || e.preview
+  const old = e.div.querySelector('canvas')
+  if (!bitmap || (old && (!sharp || !old.dataset.preview || old.dataset.sharp===pool.key))) return
   const c = document.createElement('canvas')
   c.dataset.preview = '1'
-  c.width = e.preview.width
-  c.height = e.preview.height
+  if (sharp) c.dataset.sharp = pool.key
+  c.width = bitmap.width
+  c.height = bitmap.height
   c.style.width = c.style.height = '100%'
-  c.getContext('2d').drawImage(e.preview,0,0)
-  e.div.prepend(c)
+  c.getContext('2d').drawImage(bitmap,0,0)
+  if (old) old.replaceWith(c)
+  else e.div.prepend(c)
 }
 async function preparePreviews(lv) {
   if (lv.hidden || lv.doc.numPages < 2 || typeof Worker === 'undefined' ||
@@ -5245,13 +5354,14 @@ async function preparePreviews(lv) {
       const e = lv.pages.get(i)
       if (!e) continue
       e.preview = bitmap
-      if (lv.pages.size === 1) attachPreview(e)
+      if (lv.pages.size === 1) attachPreview(e,lv,i)
     }
     lv.direction = curPage < pool.last ? -1 : 1
     pool.last = curPage
+    planHD(pool,curPage)
     return
   }
-  pool = {container:lv.container, doc:lv.doc, sizes:new Map(), images:new Map(), view:lv, last:curPage}
+  pool = {container:lv.container, doc:lv.doc, hd:new Map(), sizes:new Map(), images:new Map(), view:lv, last:curPage}
   previewPools.set(lv.container, pool)
   const live = () => previewPools.get(lv.container) === pool
   try {
@@ -5263,7 +5373,14 @@ async function preparePreviews(lv) {
     const close = () => { worker.terminate(); pool.worker = null; if (live()) warmNeighbors(pool) }
     worker.onerror = close
     worker.onmessage = ({data}) => {
-      if (data.error || data.complete) { close(); return }
+      if (data.error || !live()) { data.bitmap?.close(); close(); return }
+      if (data.complete) {
+        if (!fastViewport) { close(); return }
+        pool.ready = true
+        planHD(pool,curPage)
+        return
+      }
+      if (data.key) { if (data.bitmap) receiveHD(pool,data); return }
       if (!data.bitmap) return // PDF.js worker readiness/control message
       savePreview(pool, data.i, data.bitmap, data.width, data.height)
     }
@@ -5537,7 +5654,9 @@ function setupLazyObserver(lv) {
   lv.scroll = () => {
     if (gesture || Date.now() <= (lv.ignoreUntil || 0)) return
     lv.direction = lv.pane.scrollTop < (lv.lastTop || 0) ? -1 : 1
+    lv.fast = Math.abs(lv.pane.scrollTop-(lv.lastTop||0)) > lv.pane.clientHeight*.18
     lv.lastTop = lv.pane.scrollTop
+    predictOnScroll(lv)
     if (Date.now() - (lv.lastSignal || 0) > 220) {
       lv.lastSignal = Date.now()
       postToParent({type:'dpr:reader-busy'})
@@ -5552,7 +5671,7 @@ function setupLazyObserver(lv) {
       const e = lv.pages.get(+en.target.dataset.page)
       if (!e) continue
       e.near = en.isIntersecting
-      if (e.near) attachPreview(e)
+      if (e.near) attachPreview(e,lv,+en.target.dataset.page)
       else if (e.div.firstChild?.dataset?.preview) e.div.firstChild.remove()
     }
     if (resumeAt) {
@@ -5814,6 +5933,7 @@ async function commitZoom(g) {
     }
     lv.generation = (lv.generation || 0) + 1
     lv.scale = g.target
+    planHD(previewPools.get(lv.container),curPage)
     if (lv === lazyView) zoomScale = g.target
     else zhZoom = g.target
   }
@@ -5825,7 +5945,7 @@ async function commitZoom(g) {
   if (!gesture) {
     pumpPaint()
     for (const v of paneViews.values()) {
-      for (const e of v.pages.values()) if (e.near) attachPreview(e)
+      for (const [i,e] of v.pages) if (e.near) attachPreview(e,v,i)
     }
   }
 }
@@ -6115,7 +6235,7 @@ function jumpToPage(n, direct = false) {
   const far = Math.abs(div.offsetTop - pane.scrollTop) > 2 * pane.clientHeight;
   const instant = direct || far || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
   if (direct) for (const lv of paneViews.values()) {
-    if (!lv.hidden && (lv === lazyView || syncScroll)) attachPreview(lv.pages.get(n))
+    if (!lv.hidden && (lv === lazyView || syncScroll)) attachPreview(lv.pages.get(n),lv,n)
   }
   div.scrollIntoView({ behavior: instant ? 'instant' : 'smooth', block: 'start' });
   div.classList.add('flash');

@@ -42,6 +42,7 @@ const W=+(process.env.BENCH_W||1600), H=+(process.env.BENCH_H||950)
 const ctx=await browser.newContext({viewport:{width:W,height:H},deviceScaleFactor:+(process.env.DPI||1),...(out && process.env.RECORD ? {recordVideo:{dir:out,size:{width:1280,height:720}}} : {})})
 const p=await ctx.newPage()
 const errors=[]
+await p.addInitScript(limit=>{if(limit)localStorage.setItem('dpr.cacheMiB',limit)},process.env.LIMIT)
 await p.addInitScript(()=>{
   const listen=EventTarget.prototype.addEventListener
   EventTarget.prototype.addEventListener=function(type,fn,...args) {
@@ -70,7 +71,7 @@ try {
   if (mode !== 'orig') await click((mode==='independent'?'split':mode)+'-toggle')
   if (mode==='independent') await click('sync-toggle')
   await p.waitForSelector('#pdf-pages .textLayer span')
-  await wait(2000)
+  await wait(Number(process.env.WARM||2000))
   await p.mouse.move(400,500)
   await p.evaluate(()=>{
     const pane=document.querySelector('#pdf-pane')
@@ -92,7 +93,7 @@ try {
         if(m.stop)return
         const state=pages.flat().map(el=>{
           const c=el.querySelector('canvas')
-          return !c?'_':c.dataset.hd==='high'?'H':c.dataset.preview?'P':'N'
+          return !c?'_':(c.dataset.hd==='high'||c.dataset.sharp?.endsWith('/high'))?'H':c.dataset.preview?'P':'N'
         }).join('')
         const now=performance.now()
         if(prev!==state){m.times.push([now,state]);prev=state}
@@ -102,7 +103,7 @@ try {
           last=t
           const el=document.elementFromPoint(r.left+pane.clientWidth/2,r.top+pane.clientHeight/2)?.closest('.page')
           if(el&&!el.querySelector('canvas'))m.blank++
-          if(el?.querySelector('canvas[data-preview]'))m.low++
+          if(el?.querySelector('canvas[data-preview]:not([data-sharp])'))m.low++
         }
         requestAnimationFrame(tick)
       })
