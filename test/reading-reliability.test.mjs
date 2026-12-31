@@ -1048,3 +1048,45 @@ test('单页快速往返立即显示目标页预览，停止后恢复文本层�
     assert.equal(await p.evaluate(()=>previewPools.size),0)
   } finally { await browser.close() }
 })
+
+test('滚动急停后可见预览直接切到高清，优先于离屏预取且文本层可用', {
+  skip: process.env.DPR_BROWSER ? false : '需要 Chromium 和 playwright-core',
+}, async () => {
+  const { createRequire } = await import('node:module')
+  const { chromium } = createRequire(import.meta.url)('playwright-core')
+  const browser = await chromium.launch({channel:process.env.DPR_BROWSER})
+  try {
+    const ref = {topic:'Browser',name:'WheelStop'}
+    const base = paper(ref.topic,ref.name,'stop')
+    const p = await browser.newPage({viewport:{width:960,height:800}})
+    p.setDefaultTimeout(10000)
+    await p.setContent('<style>section+section{break-before:page}</style>' +
+      Array.from({length:12},(_,i)=>'<section>Stop '+(i+1)+'</section>').join(''))
+    await p.pdf({path:base+'.pdf',format:'A4'})
+    await p.goto('http://127.0.0.1:'+server.address().port+'/paper-reader/?'+new URLSearchParams(ref))
+    await p.waitForFunction(()=>previewPools.get(document.querySelector('#pdf-pages'))?.images.size===12)
+    await p.evaluate(()=>{
+      const pane = document.querySelector('#pdf-pane')
+      const box = document.querySelector('#pdf-pages')
+      window.paints = []
+      new MutationObserver(records=>{
+        for (const record of records) for (const node of record.addedNodes) {
+          if (node.nodeName==='CANVAS' && !node.dataset.preview)
+            paints.push([Number(record.target.dataset.page),node.dataset.hd])
+        }
+      }).observe(box,{subtree:true,childList:true})
+      pane.scrollTop += box.querySelector('[data-page="8"]').getBoundingClientRect().top -
+        pane.getBoundingClientRect().top - 220
+    })
+    for (const n of [7,8]) {
+      const node = p.locator('#pdf-pages .page[data-page="'+n+'"]')
+      await node.locator('canvas[data-hd="high"]').waitFor()
+      await node.locator('.textLayer span').first().waitFor()
+      assert.match(await node.innerText(),new RegExp('Stop '+n))
+    }
+    const result = await p.evaluate(()=>paints.filter(([n])=>n>=6 && n<=9))
+    assert.equal(result[0][0],8)
+    for (const n of [7,8]) assert.equal(result.find(([i])=>i===n)[1],'high')
+    await p.waitForFunction(()=>!pendingPaint.size && !runningPaint.size && !fineJob)
+  } finally { await browser.close() }
+})

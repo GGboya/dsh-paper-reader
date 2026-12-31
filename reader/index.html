@@ -4846,15 +4846,33 @@ async function paintPage(page, div, viewport, token, entry, live = () => token =
   const canvas = div.firstChild;
   const tl = div.lastChild;
   try {
-    const sx = canvas.width / viewport.width, sy = canvas.height / viewport.height
-    const task = page.render({
-      canvasContext: canvas.getContext('2d'),
-      viewport,
-      transform: sx !== 1 || sy !== 1 ? [sx, 0, 0, sy, 0, 0] : null,
-    })
-    if (entry) entry.task = task
-    await task.promise
+    // 急停时若仍在显示预览，直接绘制最终分辨率，省掉一次中间位图。
+    const shown = entry?.div.firstChild
+    if (entry?.visible && shown?.dataset?.preview && !resumeAt && !gesture && !fineJob) {
+      const plan = finePlan(canvas, shown.getBoundingClientRect(), freeCanvasPixels()-canvas.width*canvas.height)
+      if (plan) {
+        try { await drawFine(page, viewport, canvas, plan, entry, live) }
+        catch {
+          if (!live()) return
+          // 临时画布分配失败仍可回退到原生分辨率。
+        }
+      }
+    }
     if (!live()) return
+    if (!canvas.dataset?.hd) {
+      const sx = canvas.width / viewport.width, sy = canvas.height / viewport.height
+      const task = page.render({
+        canvasContext: canvas.getContext('2d'),
+        viewport,
+        transform: sx !== 1 || sy !== 1 ? [sx, 0, 0, sy, 0, 0] : null,
+      })
+      if (entry) entry.task = task
+      await task.promise
+    }
+    if (!live()) return
+    // 位图已可读，无需等文本提取和选区构建结束才替换低清预览。
+    const preview = entry?.div.firstChild
+    if (preview?.dataset?.preview) preview.replaceWith(canvas)
   } catch (e) {
     if (token !== renderToken) return; // 文档被释放/被新渲染抢占：静默丢弃
     throw e;
@@ -4991,7 +5009,7 @@ function paintRatio(vp) {
 }
 // 仅在主绘制队列清空后串行精绘。临时画布不会进入页面缓存。
 const qualitySelect = $('pdf-quality')
-let quality = 'high', fineTimer = 0, fineIdle = 0, fineJob = null
+let quality = 'high', fineTimer = 0, fineJob = null
 try {
   const saved = localStorage.getItem('dpr.pdfQuality')
   if (['fast','balanced','high','max'].includes(saved)) quality = saved
@@ -5011,7 +5029,6 @@ document.addEventListener('visibilitychange', () => {
 })
 function stopFine() {
   clearTimeout(fineTimer)
-  window.cancelIdleCallback?.(fineIdle)
   if (fineJob) {
     fineJob.cancelled = true
     fineJob.task?.cancel?.()
@@ -5024,73 +5041,99 @@ function fineScale(w, h, available) {
   const factor = Math.min(quality === 'max' ? 3 : 2, 4096 / Math.max(w,h), Math.sqrt(Math.min(budget, available)/(w*h)))
   return factor < 1.35 ? 1 : factor
 }
-function scheduleFine() {
-  if (gesture || resumeAt || fineJob || runningPaint.size || pendingPaint.size ||
-      typeof window.requestAnimationFrame !== 'function') return
-  clearTimeout(fineTimer)
-  window.cancelIdleCallback?.(fineIdle)
-  fineTimer = setTimeout(() => {
-    if (window.requestIdleCallback) fineIdle = window.requestIdleCallback(refineVisible, {timeout:500})
-    else refineVisible()
-  }, 180)
-}
-async function refineVisible() {
-  if (gesture || resumeAt || fineJob || runningPaint.size || pendingPaint.size || document.hidden) return
+function freeCanvasPixels() {
   let available = CANVAS_BUDGET
   for (const lv of paneViews.values()) for (const i of lv.resident) {
     const c = lv.pages.get(i).div.querySelector('canvas')
     if (c) available -= c.width * c.height
   }
+  return available
+}
+function finePlan(c, r, available) {
+  // 分数 DPI 下，左右边界独立取整。相差一列像素也会使整行字被再次插值。
+  const w = Math.round(r.right * dpr) - Math.round(r.left * dpr)
+  const h = Math.round(r.bottom * dpr) - Math.round(r.top * dpr)
+  if (w < 1 || h < 1 || Math.abs(c.width-w) > 1 || Math.abs(c.height-h) > 1 ||
+      w*h > available || w*h > MAX_PIXELS || Math.max(w,h) > 4096) return null
+  const factor = fineScale(w, h, available)
+  if (factor === 1 && !c.dataset.hd && (quality === 'fast' || (w === c.width && h === c.height))) return null
+  return {w,h,factor}
+}
+async function drawFine(page, viewport, c, {w,h,factor}, owner, live) {
+  const tmp = document.createElement('canvas')
+  const level = quality
+  try {
+    tmp.width = Math.floor(w * factor)
+    tmp.height = Math.floor(h * factor)
+    const task = owner.task = page.render({
+      canvasContext:tmp.getContext('2d', {alpha:false}), viewport,
+      transform:[tmp.width / viewport.width,0,0,tmp.height / viewport.height,0,0],
+    })
+    await task.promise
+    if (!live()) return
+    if (c.width !== w) c.width = w
+    if (c.height !== h) c.height = h
+    const ctx = c.getContext('2d')
+    // 恰好 2:1 时，双线性采样正好覆盖四个子像素，避免额外柔化细笔画。
+    ctx.imageSmoothingQuality = factor === 2 ? 'low' : 'high'
+    ctx.drawImage(tmp,0,0,c.width,c.height)
+    c.dataset.hd = level
+  } finally {
+    tmp.width = tmp.height = 0
+  }
+}
+// 当前视口的正文优先，随后精绘可见页，最后才处理离屏预取。
+function hasUrgentPaint() {
+  for (const j of pendingPaint.values()) if (j.rank < 0 || j.e.visible) return true
+  return false
+}
+function scheduleFine() {
+  if (document.hidden || gesture || resumeAt || fineJob || runningPaint.size || hasUrgentPaint() ||
+      typeof window.requestAnimationFrame !== 'function') return
+  clearTimeout(fineTimer)
+  fineTimer = setTimeout(refineVisible, 0)
+}
+async function refineVisible() {
+  if (gesture || resumeAt || fineJob || runningPaint.size || hasUrgentPaint() || document.hidden) {
+    if (document.hidden && pendingPaint.size) pumpPaint(true)
+    return
+  }
+  const available = freeCanvasPixels()
   for (const lv of paneViews.values()) {
     if (lv.hidden || !validView(lv)) continue
     const pane = lv.pane.getBoundingClientRect()
-    for (const i of lv.resident) {
+    const center = (pane.top + pane.bottom) / 2
+    const distance = i => {
+      const r = lv.pages.get(i).div.getBoundingClientRect()
+      return Math.abs((r.top + r.bottom) / 2 - center)
+    }
+    for (const i of [...lv.resident].sort((a,b)=>distance(a)-distance(b))) {
       const e = lv.pages.get(i), c = e.div.firstChild
       if (!e.rendered || !c?.isConnected || c.dataset.hd === quality || c.dataset.hd === 'fallback' || c.dataset.preview) continue
       const r = c.getBoundingClientRect()
       if (r.bottom <= pane.top || r.top >= pane.bottom || r.right <= pane.left || r.left >= pane.right) continue
-      // 分数 DPI 下，左右边界独立取整。相差一列像素也会使整行字被再次插值。
-      const w = Math.round(r.right * dpr) - Math.round(r.left * dpr)
-      const h = Math.round(r.bottom * dpr) - Math.round(r.top * dpr)
-      if (w < 1 || h < 1 || Math.abs(c.width-w) > 1 || Math.abs(c.height-h) > 1 ||
-          w*h > available || w*h > MAX_PIXELS || Math.max(w,h) > 4096) continue
-      const factor = fineScale(w, h, available)
-      if (factor === 1 && !c.dataset.hd && (quality === 'fast' || (w === c.width && h === c.height))) continue
+      const plan = finePlan(c, r, available)
+      if (!plan) continue
       const job = fineJob = { cancelled:false }
       const live = () => !job.cancelled && validView(lv) && e.rendered && c.isConnected && e.div.firstChild === c
-      const tmp = document.createElement('canvas')
       try {
         const page = e.page || await lv.doc.getPage(i)
         if (!live()) return
         const viewport = page.getViewport({scale:lv.scale})
-        tmp.width = Math.floor(w * factor)
-        tmp.height = Math.floor(h * factor)
-        const task = job.task = page.render({
-          canvasContext:tmp.getContext('2d', {alpha:false}), viewport,
-          transform:[tmp.width / viewport.width,0,0,tmp.height / viewport.height,0,0],
-        })
-        await task.promise
-        if (!live()) return
-        if (c.width !== w) c.width = w
-        if (c.height !== h) c.height = h
-        const ctx = c.getContext('2d')
-        // 恰好 2:1 时，双线性采样正好覆盖四个子像素，避免额外柔化细笔画。
-        ctx.imageSmoothingQuality = factor === 2 ? 'low' : 'high'
-        ctx.drawImage(tmp,0,0,c.width,c.height)
-        c.dataset.hd = quality
+        await drawFine(page, viewport, c, plan, job, live)
       } catch (err) {
         if (live()) {
           c.dataset.hd = 'fallback'
           console.warn('PDF refinement skipped', i, err?.name)
         }
       } finally {
-        tmp.width = tmp.height = 0
         fineJob = null
         scheduleFine()
       }
       return
     }
   }
+  if (pendingPaint.size) pumpPaint(true)
 }
 // Small documents get a bounded strip of previews on a dedicated worker.
 // Keep bitmap ownership off-DOM until a page approaches the viewport.
@@ -5262,13 +5305,22 @@ function pausePaint(ms) {
   resumeAt = Date.now() + ms
   clearTimeout(quietTimer)
   quietTimer = setTimeout(() => {
-    resumeAt = 0
-    if (gesture) return
-    for (const v of paneViews.values()) refreshPages(v)
-    pumpPaint()
+    if (gesture) { resumeAt = 0; return }
+    // 两栏都按最终位置更新优先级后再选择第一张，避免沿用经过中间页时的旧排序。
+    try {
+      for (const v of paneViews.values()) refreshPages(v)
+    } finally {
+      resumeAt = 0
+      pumpPaint()
+    }
   }, ms)
 }
-function pumpPaint() {
+function pumpPaint(prefetch = false) {
+  if (!prefetch && !resumeAt && !gesture && !runningPaint.size && pendingPaint.size &&
+      !hasUrgentPaint() && !document.hidden && typeof window.requestAnimationFrame === 'function') {
+    scheduleFine()
+    return
+  }
   if (!pendingPaint.size) {
     scheduleFine()
     if (!runningPaint.size) for (const pool of previewPools.values()) warmNeighbors(pool)
@@ -5408,7 +5460,10 @@ function refreshPages(lv, visibleOnly = false) {
     else if (gap > h * .8) abortPage(e)
     else if (!visibleOnly || e.visible || (resumeAt && e.ahead && !e.preview)) {
       if (e.visible) e.used = Date.now()
-      jobs.push({i, rank: Math.abs((b.top+b.bottom-r.top-r.bottom)/2) + (e.visible ? 0 : h*2)})
+      const rank = Math.abs((b.top+b.bottom-r.top-r.bottom)/2) + (e.visible ? 0 : h*2)
+      const queued = pendingPaint.get(e)
+      if (queued) queued.rank = rank
+      jobs.push({i, rank})
     }
   }
   return Promise.all(jobs.sort((a,b) => a.rank-b.rank).map(j => ensureLazyPage(j.i,lv,j.rank)))
@@ -5430,7 +5485,7 @@ function setupLazyObserver(lv) {
       lv.lastSignal = Date.now()
       postToParent({type:'dpr:reader-busy'})
     }
-    pausePaint(85)
+    pausePaint(40)
   }
   lv.pane.addEventListener?.('scroll', lv.scroll, { passive:true })
   if (typeof IntersectionObserver !== 'function') return
