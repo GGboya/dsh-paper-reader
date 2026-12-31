@@ -4,3 +4,5 @@ dist/
 .lflow/
 .DS_Store
 .probe/
+__pycache__/
+*.pyc

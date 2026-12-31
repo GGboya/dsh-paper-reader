@@ -56,7 +56,7 @@ dsh plugin --profile web add @ggboy123/dsh-paper-reader@latest
 
 Choose **视图 → 翻译全文为中文** (View → Translate the full paper into Chinese). Review the model and cost notice, then click **开始翻译** (Start translation). On first use, the plugin sets up BabelDOC and translates the PDF using the current Harness model by default. It keeps the original file, so you can switch back to check figure captions, formulas and terminology.
 
-See the [optional BabelDOC patches and PDF comparisons](docs/evidence/babeldoc/README.md) for contents pages, covers, glossaries and Chinese emphasis. The default installer is unchanged.
+This fork enables [experimental BabelDOC layout](docs/evidence/babeldoc/README.md) by default in compatible managed Windows x64 environments. It improves contents pages, headers, covers, glossaries and Chinese emphasis. Retranslate existing PDFs to create a new version. See [source and opt-out instructions](runtime/babeldoc-layout/README.md).
 
 | Goal | How to do it |
 | --- | --- |
@@ -96,7 +96,7 @@ Enable MinerU to search scanned pages and use **Click to cite a formula** to inc
 
 ## Files and privacy
 
-The default library is `~/.dsh-paper-reader/data`. Move it under **Settings → Paper Reader → Storage directory**. Saving takes effect immediately and preserves the original files. Use the **Trash button** at the top of the sidebar to restore papers or permanently delete them.
+The default library is `~/.dsh-paper-reader/data`. Move it under **Settings → Paper Reader → Storage directory**. Saving takes effect immediately and preserves the original files. Use the **Trash button** under **Library → ⋯ More** to restore papers or permanently delete them.
 
 Questions and translations send relevant content to your chosen model. Third-party parsing and embedding services are off by default. Check whether the paper can be shared with those services before enabling them.
 

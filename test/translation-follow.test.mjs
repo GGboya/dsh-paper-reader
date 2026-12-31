@@ -234,6 +234,22 @@ test('H8 翻译参数校验、默认值与端点切换持久化', async () => {
   } finally { rmSync(home, { recursive: true, force: true }) }
 })
 
+test('BabelDOC 版面设备与齿轮参数独立保存，跟随 Harness 时也能切换', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'dpr-layout-choice-'))
+  try {
+    await CFG.selectTranslateEndpoint('harness', home)
+    const numeric = { splitTokens: 2400, maxOutputTokens: 4096, qps: 6 }
+    await CFG.writeTranslateRunOptions(numeric, home)
+    for (const layoutDevice of ['dml', 'cuda', 'auto', 'cpu']) {
+      assert.deepEqual(await CFG.writeTranslateRunOptions({layoutDevice}, home), { ...numeric, layoutDevice })
+      assert.deepEqual(await CFG.writeTranslateRunOptions(numeric, home), { ...numeric, layoutDevice })
+      assert.equal((await CFG.readTranslateEndpointStore(home)).activeId, 'harness')
+    }
+    await assert.rejects(CFG.writeTranslateRunOptions({ layoutDevice: 'unknown' }, home), /版面检测设备/)
+    assert.equal((await CFG.readTranslateEndpointStore(home)).options.layoutDevice, 'cpu')
+  } finally { rmSync(home, { recursive: true, force: true }) }
+})
+
 test('H9 翻译参数实际进入 BabelDOC 的 QPS 与驱动环境', { skip: process.platform === 'win32' && 'POSIX 假 babeldoc' }, async () => {
   const root = mkdtempSync(join(tmpdir(), 'dpr-translation-options-launch-'))
   const dataDir = join(root, 'data')

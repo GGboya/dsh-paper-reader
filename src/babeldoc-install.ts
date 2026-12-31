@@ -309,13 +309,19 @@ async function pickIndexEnv(): Promise<Record<string, string>> {
 // 上游修掉该 import 或锁上界后可移除此 pin。
 const BITSTRING_PIN = 'bitstring<5'
 
+// 内置排版模块与 0.8.2 共用依赖。保留可独立运行的原版 CLI，旧 3.10 环境仍可修复。
+const layoutEnabled = process.platform === 'win32' && process.arch === 'x64' && process.env.DPR_BABELDOC_ENGINE !== 'system'
+const babeldocPackages = layoutEnabled
+  ? ['babeldoc==0.8.2; python_version >= "3.11"', 'babeldoc; python_version < "3.11"']
+  : ['babeldoc']
+
 async function pipInstallBabeldoc(py: string): Promise<void> {
   await run(py, ['-m', 'ensurepip', '--upgrade'], { timeout: 5 * 60_000 })
   let lastErr: unknown = null
   for (const m of CN_MIRRORS) {
     try {
       await run(py, [
-        '-m', 'pip', 'install', '--no-cache-dir', '--timeout', '120', '--retries', '3', '-i', m, 'babeldoc', BITSTRING_PIN,
+        '-m', 'pip', 'install', '--no-cache-dir', '--timeout', '120', '--retries', '3', '-i', m, ...babeldocPackages, BITSTRING_PIN,
       ], { timeout: 30 * 60_000 })
       return
     } catch (e) {
@@ -350,7 +356,9 @@ async function findSystemPython(): Promise<string | null> {
     const ok = await new Promise<boolean>((res) => {
       execFile(
         cmd,
-        [...pre, '-c', 'import sys; sys.exit(0 if (3, 10) <= sys.version_info[:2] < (3, 14) else 1)'],
+        [...pre, '-c', layoutEnabled
+          ? 'import sys, sysconfig; sys.exit(0 if (3, 11) <= sys.version_info[:2] < (3, 14) and sysconfig.get_platform() == "win-amd64" else 1)'
+          : 'import sys; sys.exit(0 if (3, 10) <= sys.version_info[:2] < (3, 14) else 1)'],
         { timeout: 15_000 },
         (err) => res(!err),
       )
@@ -415,7 +423,7 @@ async function installBabeldoc(uv: string, venvDir: string, onPhase: PhaseFn): P
     //(uv 的 wheel 缓存让第二段从断点续传,不是从零再来);再失败才落 pip 通道
     const indexEnv = await pickIndexEnv()
     try {
-      await run(uv, ['pip', 'install', '--python', py, 'babeldoc', BITSTRING_PIN], { timeout: 8 * 60_000, env: indexEnv })
+      await run(uv, ['pip', 'install', '--python', py, ...babeldocPackages, BITSTRING_PIN], { timeout: 8 * 60_000, env: indexEnv })
     } catch (first) {
       const firstWasOfficial = Object.keys(indexEnv).length === 0
       if (!firstWasOfficial) await viaPipFallback(first)
@@ -423,7 +431,7 @@ async function installBabeldoc(uv: string, venvDir: string, onPhase: PhaseFn): P
         console.warn('[dsh-paper-reader] 官方源安装失败，镜像续装:', first instanceof Error ? first.message : first)
         onPhase('正在安装翻译引擎（3/3 镜像续装 babeldoc…）')
         try {
-          await run(uv, ['pip', 'install', '--python', py, 'babeldoc', BITSTRING_PIN], {
+          await run(uv, ['pip', 'install', '--python', py, ...babeldocPackages, BITSTRING_PIN], {
             timeout: 20 * 60_000,
             env: { UV_DEFAULT_INDEX: UV_MIRROR, UV_INDEX_URL: UV_MIRROR },
           })

@@ -13,3 +13,5 @@
 *.woff binary
 *.woff2 binary
 *.ttf binary
+*.whl binary
+*.tar.gz binary

@@ -169,8 +169,10 @@ export async function deleteTranslateEndpoint(id: string, home: string = dshHome
 
 /** 更新整篇 PDF 的运行参数；与选择哪个端点无关，写回时不改变 activeId。 */
 export async function writeTranslateRunOptions(input: unknown, home: string = dshHome()): Promise<TranslationRunOptions> {
-  const options = validateTranslationRunOptions(input)
   const store = await readTranslateEndpointStore(home)
+  // Reader gear saves numeric fields only. The shared layout control saves only its device.
+  const patch = input && typeof input === 'object' ? input : {}
+  const options = validateTranslationRunOptions({ ...store.options, ...patch })
   await writeStore({ ...store, options }, home)
   return options
 }

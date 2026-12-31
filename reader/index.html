@@ -510,6 +510,19 @@
   #tr-body .tr-math-fallback { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; color: var(--text-2); word-break: break-all; }
 
   /* ---------- 全文翻译模型设置：与 dsh 设置页同一套跟随 / 覆盖语义 ---------- */
+  #pool-dialog { color:var(--text); background:var(--panel); border:1px solid var(--border); border-radius:12px; padding:18px; width:min(430px,85vw); font-size:13px; }
+  #pool-dialog::backdrop { background:#0005; }
+  #pool-dialog h3 { margin:0 0 10px; }
+  #pool-dialog p, #pool-options { color:var(--text-2); font-size:12px; line-height:1.6; }
+  #pool-options summary { cursor:pointer; padding:6px 0; }
+  #pool-status { white-space:pre-line; overflow-wrap:anywhere; line-height:1.7; }
+  .pool-actions { display:flex; gap:5px; justify-content:flex-end; margin-top:14px; }
+  #pool-save { background:var(--accent); color:white; }
+  #pool-rows,#pool-initial { max-height:30vh; overflow:auto; }
+  #generate-pop { max-height:85vh; overflow:auto; }
+  .pool-row { padding:7px 0; border-bottom:1px solid var(--border); overflow-wrap:anywhere; }
+  .pool-row label { cursor:pointer; }
+  .pool-row input[type=number] { width:54px; background:var(--panel); color:var(--text); border:1px solid var(--border); border-radius:4px; padding:3px; margin:4px 12px 0 5px; }
   #cfg-pop, #theme-pop, #generate-pop { position: fixed; z-index: 60; display: none; background: var(--panel); border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 6px 24px rgba(0,0,0,.16); padding: 10px; width: min(320px, calc(100vw - 32px)); }
   /* 译文版本：进度常驻顶栏，详情/历史放进可滚动浮层；深色沿用阅读器变量。 */
   #versions-pop { position: fixed; z-index: 61; display: none; flex-direction: column; width: min(434px, calc(100vw - 24px)); max-height: min(720px, calc(100vh - 24px)); overflow: hidden; background: var(--panel); border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 18px 54px rgba(0,0,0,.22); }
@@ -720,6 +733,7 @@
   <!-- 翻译进度条：只在 babeldoc 跑着时出现（宽度=overall，文字=阶段+百分比），
        窄列下先让位给按钮（flex:0 1 auto + min-width:0），别把控件挤出去 -->
   <span id="zh-prog" hidden role="button" tabindex="0" title="查看翻译进度与译文版本"><span class="track"><span class="fill"></span></span><span class="txt"></span></span>
+  <button id="pool-open" class="tbtn" style="display:none" title="调整此文献的并行翻译端点">模型池</button>
   <button id="zh-cancel" class="tbtn" style="display:none" title="取消当前翻译，之后可换端点重试">取消</button>
   <!-- 路径不再占顶栏：藏于此（tucked），悬停状态文字可见完整路径、点击状态文字复制（见下方绑定） -->
   <button id="pdf-path" class="tucked" style="display:none" title="点击复制文件路径"></button>
@@ -978,11 +992,25 @@
   <div id="cfg-source" role="status"></div>
 </div>
 
+<dialog id="pool-dialog" aria-labelledby="pool-title">
+  <h3 id="pool-title">本次翻译的模型池</h3>
+  <div id="pool-status" aria-live="polite"></div>
+  <p>勾选后，后续段落可发送给这些服务并产生费用。取消勾选后，在途请求仍会完成。</p>
+  <div id="pool-rows"></div>
+  <div class="pool-actions">
+    <button id="pool-new" class="tbtn">＋ 配置端点</button>
+    <button id="pool-dismiss" class="tbtn">关闭</button>
+    <button id="pool-save" class="tbtn">应用到当前任务</button>
+  </div>
+</dialog>
 <div id="generate-pop">
   <h3 id="generate-title">翻译全文</h3>
   <div id="generate-model"></div>
   <select id="generate-endpoint" aria-label="本次翻译模型"></select>
   <div id="generate-hint">论文内容将发送给所选模型，可能产生费用。</div>
+  <details id="pool-options"><summary>并行翻译 · 选择额外付费端点</summary>
+    <div id="pool-initial"></div>
+  </details>
   <div id="generate-actions">
     <button id="generate-manage" class="tbtn">管理端点</button>
     <button id="generate-cancel" class="tbtn">取消</button>
@@ -3349,6 +3377,7 @@ function updateZhProgress() {
   const box = $('zh-prog');
   const busy = Boolean(zhState && zhState.busy);
   const p = busy ? zhState.progress : null;
+  $('pool-open').style.display = busy && zhState.supportsPool ? '' : 'none';
   $('zh-cancel').style.display = busy ? '' : 'none';
   if (!busy) { zhCancelArmed = false; $('zh-cancel').textContent = '取消'; }
   box.hidden = !busy;
@@ -3596,6 +3625,103 @@ function endpointDisplay(e) {
   const provider = providerOf(e.baseUrl).name;
   return `${clipStr(e.label || provider, 18)} · ${clipStr(e.model || '未填模型', 30)} · ${clipStr(e.apiKeyHint || '无 Key', 14)}`;
 }
+function renderPoolRows(box, endpoints, primary, choices) {
+  box.replaceChildren();
+  for (const endpoint of endpoints) {
+    if (!endpoint.complete || endpoint.source !== 'file' || endpoint.id === primary) continue;
+    const selected = choices.find(c => c.id === endpoint.id);
+    const row = document.createElement('div');
+    row.className = 'pool-row';
+    const label = document.createElement('label'), check = document.createElement('input');
+    check.type = 'checkbox'; check.value = endpoint.id; check.checked = !!selected;
+    label.append(check, ' ' + endpointDisplay(endpoint));
+    const options = document.createElement('div');
+    options.hidden = !selected;
+    check.onchange = () => { options.hidden = !check.checked; };
+    for (const [field, title] of [['qps', 'QPS'], ['limit', '并发']]) {
+      const input = document.createElement('input');
+      input.type = 'number'; input.min = '1'; input.max = '32'; input.value = selected?.[field] ?? 2;
+      input.setAttribute('aria-label', endpoint.model + ' ' + title);
+      options.append(title, input);
+    }
+    row.append(label, options);
+    box.append(row);
+  }
+  if (!box.childElementCount) box.textContent = '请先在翻译设置中另存一个自定义端点。';
+}
+function readPoolRows(box) {
+  return Array.from(box.querySelectorAll('input[type=checkbox]:checked'), check => {
+    const [qps, limit] = check.closest('.pool-row').querySelectorAll('input[type=number]');
+    return { id: check.value, qps: Number(qps.value), limit: Number(limit.value) };
+  });
+}
+const poolDialog = $('pool-dialog');
+let poolTimer, poolPaper, poolState;
+function poolRequest(paper, body = {}) {
+  return api('/zh/pool', { method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ ...paper, ...body }) });
+}
+function showPoolStats(state) {
+  const stats = state.stats;
+  const rows = ['主模型 · ' + state.model + ' · ' + state.qps + ' QPS'];
+  if (!state.supported) rows.push('当前驱动不支持热添加');
+  const v = state.volumes;
+  if (v) rows.push('分卷 ' + v.part + '/' + v.total + ' · 已复用 ' + v.resumed + ' 卷' + (v.eta == null ? '' : ' · 预计剩余 ' + Math.ceil(v.eta/60) + ' 分钟'));
+  if (state.ahead) rows.push(state.ahead);
+  const u = stats?.usage;
+  if (u) rows.push(stats.speed + ' 请求/秒 · ' + (stats.rss ?? '—') + ' MiB · 输入/输出 ' + u.input + '/' + u.output + ' Token');
+  if (state.layout) rows.push('版面缓存命中 ' + state.layout.hits + ' / ' + state.layout.total + ' 页');
+  if (!state.supported) { $('pool-status').textContent = rows.join('\n'); return; }
+  if (stats?.revision !== state.revision) rows.push('等待翻译引擎读取配置…');
+  else {
+    if (stats.lanes.length !== state.entries.length + 1) rows.push('部分端点配置已变化，请重新选择并应用。');
+    rows.push('译文缓存命中 ' + stats.hits + ' 次');
+    for (const lane of stats.lanes) rows.push((lane.model || state.model) + ' · ' +
+      (lane.disabled ? '已停用' : lane.active + '/' + (lane.window ?? '—') + ' 在途 · ' + (lane.latency ?? '—') + ' 秒') + ' · ' + lane.done + ' 完成 · ' + lane.failures + ' 失败');
+  }
+  $('pool-status').textContent = rows.join('\n');
+}
+poolDialog.onclose = () => clearInterval(poolTimer);
+$('pool-open').onclick = async () => {
+  const paper = current;
+  try {
+    const [cfg, state] = await Promise.all([api('/translate/config'), poolRequest(paper)]);
+    if (paper !== current || poolDialog.open) return;
+    poolPaper = paper; poolState = state;
+    renderPoolRows($('pool-rows'), cfg.endpoints, state.primary, state.entries);
+    showPoolStats(state);
+    $('pool-save').disabled = !state.supported;
+    poolDialog.showModal();
+    poolTimer = setInterval(async () => {
+      if (current !== paper) return poolDialog.close();
+      try {
+        const latest = await poolRequest(paper);
+        if (latest.job !== state.job) return poolDialog.close();
+        showPoolStats(latest);
+      } catch { poolDialog.close(); }
+    }, 2500);
+  } catch (err) { toast(err.message); }
+};
+$('pool-dismiss').onclick = () => poolDialog.close();
+$('pool-new').onclick = async () => {
+  poolDialog.close();
+  await openCfgPop(false);
+  if (current !== poolPaper || $('cfg-pop').style.display !== 'block') return;
+  cfgMode = 'custom';
+  $('cfg-saved').value = 'new';
+  fillCfgEndpoint(null);
+  cfgMessage('新端点需单独填写密钥。保存后回到模型池勾选并应用。');
+  positionCfgPop();
+};
+$('pool-save').onclick = async () => {
+  if (current !== poolPaper) return poolDialog.close();
+  $('pool-save').disabled = true;
+  try {
+    poolState = await poolRequest(poolPaper, { job: poolState.job, revision: poolState.revision, entries: readPoolRows($('pool-rows')) });
+    showPoolStats(poolState);
+  } catch (err) { toast(err.message); }
+  finally { $('pool-save').disabled = false; }
+};
 function closeGeneratePop() { $('generate-pop').style.display = 'none'; }
 async function openGeneratePop(force) {
   const paper = current;
@@ -3618,6 +3744,10 @@ async function openGeneratePop(force) {
     sel.appendChild(opt);
   }
   sel.value = generateEndpoints.some((e) => e.id === cfg.activeId) ? cfg.activeId : generateEndpoints[0].id;
+  $('pool-options').hidden = !zhState.supportsPool;
+  $('pool-options').open = false;
+  sel.onchange = () => renderPoolRows($('pool-initial'), generateEndpoints, sel.value, []);
+  sel.onchange();
   $('generate-title').textContent = force ? '新建翻译版本' : '翻译全文';
   const single = generateEndpoints.length === 1;
   sel.hidden = single;
@@ -3632,7 +3762,7 @@ async function openGeneratePop(force) {
 $('generate-start').onclick = () => {
   const id = $('generate-endpoint').value;
   closeGeneratePop();
-  void startGenerate(generateForce, id);
+  void startGenerate(generateForce, id, readPoolRows($('pool-initial')));
 };
 $('generate-cancel').onclick = closeGeneratePop;
 $('generate-manage').onclick = () => {
@@ -3642,13 +3772,13 @@ $('generate-manage').onclick = () => {
 };
 
 // 生成/新版本共用：force=true 时旧版本保持可读；成功后服务端自动切换 activeId。
-async function startGenerate(force, endpointId) {
+async function startGenerate(force, endpointId, pool = []) {
   const paper = current;
   if (!paper || openingPaper) return;
   try {
     const r = await api('/zh/generate', {
       method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ ...current, ...(force ? { force: true } : {}), ...(endpointId ? { endpointId } : {}) }),
+      body: JSON.stringify({ ...current, ...(pool.length ? { pool } : {}), ...(force ? { force: true } : {}), ...(endpointId ? { endpointId } : {}) }),
     });
     if (current !== paper) return;
     const m = zhState.model ? `（${zhState.model}）` : '';

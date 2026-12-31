@@ -6,12 +6,17 @@
 // 注：本文件里 TranslatePaperRef / TranslateEndpoint 是「结构最小要求」，只声明本模块真正
 // 用到的字段；仓库里若已有 library.ts 的 PaperRef 与 translate-config.ts 的端点类型，
 // 直接把这两行 import 换成本地类型即可（形状是兼容子集）。
+import { translationActivity } from './translation-activity.ts';
+import { readPlan } from './translation-plan.js';
+import { TaskPool, type PoolEntry } from './translation-pool.js';
+import { createHash } from 'node:crypto';
 import { execFile, spawn } from 'node:child_process';
 import { existsSync, closeSync, fstatSync, openSync, readSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { collectAlignment } from './translation-alignment.js';
 import { listTranslationVersions, publishTranslationVersion, translationVariantPath } from './translation-versions.js';
 import { join, dirname, basename, extname, isAbsolute } from 'node:path';
+import { freemem, tmpdir } from 'node:os';
 import { StringDecoder } from 'node:string_decoder';
 import { fileURLToPath } from 'node:url';
 import { dshHome } from "./library.js";
@@ -40,6 +45,7 @@ export interface TranslateEndpoint {
 export interface TranslationVersionMetadata {
     provider?: string | null;
     endpointId?: string | null;
+    pool?: PoolEntry[];
 }
 
 /** 一条翻译进度（驱动脚本事件折算后的前端可画形态）。 */
@@ -90,6 +96,9 @@ interface BusyState {
 
 /** 驱动脚本写到 stdout 的 @@DPR@@ 事件（字段一律 unknown，用时再判类型）。 */
 interface DriverEvent {
+    state?: unknown;
+    pages?: unknown;
+    total?: unknown;
     kind?: unknown;
     type?: unknown;
     stage?: unknown;
@@ -115,7 +124,14 @@ export function dualPdfPath(ref: TranslatePaperRef): string {
 // key=pdfPath；null=进行中（无阶段说明）；{phase,progress}=进行中；{error}=已失败
 const busy = new Map<string, BusyState | null>();
 
+export function translationOccupied() { return tasks.size > 0; }
+
+export function translationPool(ref: TranslatePaperRef) {
+    return tasks.get(ref.pdfPath)?.pool;
+}
+
 interface TranslationTask {
+    pool: TaskPool;
     cancelled: boolean;
     kill: (() => void) | null;
 }
@@ -124,7 +140,9 @@ interface TranslationTask {
 const tasks = new Map<string, TranslationTask>();
 
 function setTaskBusy(ref: TranslatePaperRef, task: TranslationTask, state: BusyState | null): void {
-    if (tasks.get(ref.pdfPath) === task) busy.set(ref.pdfPath, state);
+    if (tasks.get(ref.pdfPath) !== task) return;
+    busy.set(ref.pdfPath, state);
+    translationActivity.update(ref.pdfPath, state?.phase, state?.progress);
 }
 
 /** 用户主动取消：立即放开重试入口，子进程退出后的旧回调不得再改状态或搬产物。 */
@@ -137,8 +155,37 @@ export function cancelTranslation(ref: TranslatePaperRef): boolean {
     return true;
 }
 
-/** 整篇翻译的硬超时（babeldoc 自己不死，靠这里收尸）。 */
-const TRANSLATE_TIMEOUT_MS = 45 * 60 * 1000;
+/** 长文档只限制连续无进展时间。按分卷和阶段记录最高值，重复、回退的事件不续期。 */
+const TRANSLATE_IDLE_MS = 45 * 60 * 1000;
+
+export class TranslationIdleGuard {
+    private readonly stages = new Map<string, { current: number; percent: number; ended: boolean }>();
+    private last = performance.now();
+
+    observe(event: DriverEvent): void {
+        if (event.kind !== 'progress' || typeof event.stage !== 'string' || !event.stage.trim())
+            return;
+        const ended = event.type === 'progress_end';
+        if (!ended && event.type !== 'progress_start' && event.type !== 'progress_update')
+            return;
+        const key = JSON.stringify([event.part ?? 1, event.stage]);
+        const prev = this.stages.get(key);
+        const current = typeof event.stageCurrent === 'number' && Number.isFinite(event.stageCurrent) ? event.stageCurrent : -1;
+        const percent = typeof event.stagePercent === 'number' && Number.isFinite(event.stagePercent) ? event.stagePercent : -1;
+        if (prev && (prev.ended || (!ended && current <= prev.current && percent <= prev.percent)))
+            return;
+        this.stages.set(key, {
+            current: Math.max(current, prev?.current ?? -1),
+            percent: Math.max(percent, prev?.percent ?? -1),
+            ended,
+        });
+        this.last = performance.now();
+    }
+
+    expired(): boolean {
+        return performance.now() - this.last >= TRANSLATE_IDLE_MS;
+    }
+}
 
 /** 失败时保留的日志尾巴长度。 */
 const MAX_TAIL_CHARS = 1200;
@@ -246,6 +293,7 @@ export async function startTranslation(ref: TranslatePaperRef, dataDir: string, 
     if (pre)
         return pre;
     const firstRun = !(await findBabeldoc(dataDir));
+    if (tasks.has(ref.pdfPath) && !tasks.get(ref.pdfPath)?.cancelled) return { started: false, reason: 'busy' };
     void runPipeline(ref, dataDir, endpoint, hooks, options, metadata);
     return { started: true, firstRun };
 }
@@ -265,11 +313,14 @@ function precheck(endpoint: TranslateEndpoint): StartResult | null {
 
 /** 后台流水线：确保 babeldoc 可用（缺失则自动安装）→ 拉起翻译。 */
 async function runPipeline(ref: TranslatePaperRef, dataDir: string, endpoint: TranslateEndpoint, hooks: TranslationHooks, options: TranslationRunOptions, metadata: TranslationVersionMetadata): Promise<void> {
-    const task: TranslationTask = { cancelled: false, kill: null };
+    const pool = new TaskPool(dshHome(), metadata.endpointId ?? '', endpoint.model ?? '', options.qps);
+    const task: TranslationTask = { cancelled: false, kill: null, pool };
     tasks.set(ref.pdfPath, task);
+    translationActivity.start(dataDir, ref);
     const setPhase = (phase: string) => setTaskBusy(ref, task, { phase });
     try {
         setPhase('正在检查翻译引擎…');
+        await pool.update(metadata.pool ?? []);
         // DPR_SKIP_ENGINE_ENSURE=1：跳过「自检 + 缺失则自动安装」，只用现成的 babeldoc
         // （受限环境里起不了探测子进程时手工兜底用，正常路径永远走 ensureBabeldoc）
         const bin = process.env.DPR_SKIP_ENGINE_ENSURE === '1'
@@ -291,7 +342,11 @@ async function runPipeline(ref: TranslatePaperRef, dataDir: string, endpoint: Tr
         setTaskBusy(ref, task, { error: task.cancelled ? '已取消翻译' : `翻译引擎安装失败：${msg}` });
     }
     finally {
-        if (tasks.get(ref.pdfPath) === task) tasks.delete(ref.pdfPath);
+        if (tasks.get(ref.pdfPath) === task) {
+            tasks.delete(ref.pdfPath);
+            translationActivity.finish(ref.pdfPath, task.cancelled ? 'cancelled' : busy.get(ref.pdfPath)?.error ? 'failed' : 'done');
+        }
+        await pool.close();
         try { await hooks.onFinish?.(); }
         catch (e) { console.warn('[dsh-paper-reader] 翻译资源清理失败:', e instanceof Error ? e.message : String(e)); }
     }
@@ -309,6 +364,7 @@ export async function restartTranslation(ref: TranslatePaperRef, dataDir: string
     if (pre)
         return pre;
     const firstRun = !(await findBabeldoc(dataDir));
+    if (tasks.has(ref.pdfPath) && !tasks.get(ref.pdfPath)?.cancelled) return { started: false, reason: 'busy' };
     void runPipeline(ref, dataDir, endpoint, hooks, options, metadata);
     return { started: true, firstRun };
 }
@@ -504,8 +560,23 @@ async function launch(ref: TranslatePaperRef, dataDir: string, endpoint: Transla
     // 优先用驱动脚本（能报进度、能解长度限制）；python 找不到或脚本缺失就退回直接跑 babeldoc
     const python = resolveDriverPython(bin);
     const useDriver = Boolean(python) && existsSync(DRIVER_PATH);
+    task.pool.supported = useDriver;
+    const planFile = join(tmpDir, 'plan.json');
+    if (useDriver) {
+        const plan = await readPlan();
+        task.pool.memoryMiB = plan.memoryMiB;
+        await writeFile(planFile, JSON.stringify(plan), { mode: 0o600 });
+    }
+    if (useDriver && supported.has('pool-max-workers')) babelArgs.push('--pool-max-workers', '64');
     const cmd = useDriver && python ? python : bin;
     const args = useDriver ? [DRIVER_PATH, ...babelArgs] : babelArgs;
+    // Windows 会锁住已加载的 .pyd。每个任务独占临时目录，子进程退出后由宿主回收。
+    const useLayout = useDriver && process.platform === 'win32' && process.arch === 'x64'
+        && process.env.DPR_BABELDOC_ENGINE !== 'system' && basename(dirname(dirname(bin))) === '.venv-pdf2zh';
+    const layoutDir = useLayout ? await mkdtemp(join(tmpdir(), 'dpr-layout-')).catch((err) => {
+        console.warn('[dsh-paper-reader] 无法准备实验排版，沿用现有引擎', err);
+        return '';
+    }) : '';
     await new Promise<void>((resolveDone) => {
         if (task.cancelled || tasks.get(ref.pdfPath) !== task) {
             resolveDone();
@@ -533,6 +604,12 @@ async function launch(ref: TranslatePaperRef, dataDir: string, endpoint: Transla
                     ...stripBracketedIpv6Loopback(process.env),
                     HF_ENDPOINT: 'https://hf-mirror.com',
                     PYTHONIOENCODING: 'utf-8',
+                    DPR_PLAN_FILE: planFile,
+                    DPR_CONTROL: task.pool.path,
+                    DPR_PRIMARY: createHash('sha256').update(JSON.stringify([metadata.endpointId, ep.model,
+                        metadata.endpointId === 'harness' ? metadata.provider : ep.baseUrl])).digest('hex'),
+                    DPR_CHECKPOINTS: join(dshHome(), '.dsh-paper-reader', 'checkpoints'),
+                    DPR_LAYOUT_DIR: layoutDir,
                     DPR_SPLIT_TOKENS: String(options.splitTokens),
                     DPR_MAX_OUTPUT_TOKENS: String(options.maxOutputTokens),
                     // 版面检测推理设备：cpu=维持 babeldoc 原行为；dml/cuda/auto 交给驱动脚本
@@ -551,10 +628,9 @@ async function launch(ref: TranslatePaperRef, dataDir: string, endpoint: Transla
                 closeSync(logFd);
             }
             catch { /* 子进程已持有自己的副本 */ }
-        const timer = setTimeout(() => {
-            tail = `${tail}\n（超时 ${TRANSLATE_TIMEOUT_MS / 60000} 分钟，已中止）`;
-            child?.kill();
-        }, TRANSLATE_TIMEOUT_MS);
+        const idle = new TranslationIdleGuard();
+        let timedOut = false;
+        let unavailable = false;
         const handleLine = (line: string): void => {
             if (task.cancelled || tasks.get(ref.pdfPath) !== task) return;
             const raw = line.trim();
@@ -574,6 +650,18 @@ async function launch(ref: TranslatePaperRef, dataDir: string, endpoint: Transla
             catch {
                 return;
             }
+            if (event.kind === 'pool-unavailable' && !unavailable) {
+                unavailable = true;
+                task.kill?.();
+            }
+            if (event.kind === 'volumes' || event.kind === 'volume-prefetch') {
+                if (event.kind === 'volumes') task.pool.volumes = event;
+                task.pool.ahead = prefetchLabel(event);
+                if (tasks.get(ref.pdfPath) === task) translationActivity.prefetch(ref.pdfPath, task.pool.ahead);
+                return;
+            }
+            if (event.kind === 'pool') task.pool.stats = event;
+            if (event.kind === 'layout-cache') task.pool.layout = event;
             if (event.kind === 'stages' && Array.isArray(event.stages)) {
                 stages.length = 0;
                 for (const s of event.stages as Array<{ name?: unknown; weight?: unknown }>)
@@ -588,9 +676,15 @@ async function launch(ref: TranslatePaperRef, dataDir: string, endpoint: Transla
                     tail = `${tail}\n${event.message}`.slice(-MAX_TAIL_CHARS);
                 return;
             }
+            idle.observe(event);
             if (event.type === 'finish' || event.type === 'progress_end')
                 return;
             const progress = buildProgress(event, stages);
+            if (progress.part && progress.totalParts && progress.totalParts > 1) {
+                const prefix = '第 ' + progress.part + '/' + progress.totalParts + ' 卷 · ';
+                progress.label = prefix + progress.label;
+                progress.text = prefix + progress.text;
+            }
             setTaskBusy(ref, task, { phase: `${progress.text}…`, progress });
         };
         // 增量 tail 日志文件（按字节偏移读，用 StringDecoder 防多字节字符被切断）
@@ -635,12 +729,18 @@ async function launch(ref: TranslatePaperRef, dataDir: string, endpoint: Transla
             if (pending.length > 64 * 1024)
                 pending = pending.slice(-4096);
         };
-        const pumpTimer = setInterval(pump, 250);
+        const pumpTimer = setInterval(() => {
+            // 先读取最新进度，再判断超时，避免事件循环延迟造成误杀。
+            pump();
+            if (!timedOut && !task.cancelled && idle.expired()) {
+                timedOut = true;
+                task.kill?.();
+            }
+        }, 250);
         const end = (code: number | null, error: Error | null): void => {
             if (settled)
                 return;
             settled = true;
-            clearTimeout(timer);
             clearInterval(pumpTimer);
             pump();
             pending += decoder.end();
@@ -654,6 +754,18 @@ async function launch(ref: TranslatePaperRef, dataDir: string, endpoint: Transla
             void (async () => {
                 if (task.cancelled || tasks.get(ref.pdfPath) !== task) {
                     setTaskBusy(ref, task, { error: '已取消翻译' });
+                    resolveDone();
+                    return;
+                }
+                if (unavailable) {
+                    setTaskBusy(ref, task, { error: '所有翻译端点均不可用，请检查密钥、模型和额度后重试。已保存的缓存可复用。' });
+                    resolveDone();
+                    return;
+                }
+                if (timedOut) {
+                    setTaskBusy(ref, task, { error: useDriver && readFd >= 0
+                        ? '翻译已中止，连续 45 分钟未收到新进度。请检查翻译服务和网络后重试。'
+                        : '翻译已中止，无法读取引擎进度，运行已达 45 分钟。请检查翻译引擎和日志。' });
                     resolveDone();
                     return;
                 }
@@ -699,7 +811,7 @@ async function launch(ref: TranslatePaperRef, dataDir: string, endpoint: Transla
                     }
                     // 先完整发布到新的不可变版本目录，再一次切换 activeId；当前版本在翻译/校验期间始终可用。
                     const version = await publishTranslationVersion(ref, {
-                        model: ep.model,
+                        model: [ep.model, ...task.pool.models].join(' + '),
                         provider: metadata.provider ?? null,
                         endpointId: metadata.endpointId ?? null,
                         files: outputs,
@@ -725,6 +837,9 @@ async function launch(ref: TranslatePaperRef, dataDir: string, endpoint: Transla
         }
         child.on('error', (err) => end(null, err));
         child.on('close', (code: number | null) => end(code, null));
+    }).finally(async () => {
+        if (layoutDir) await rm(layoutDir, { recursive: true, force: true, maxRetries: 3 })
+            .catch(err => console.warn('[dsh-paper-reader] 无法清理排版临时目录', err));
     });
 }
 
@@ -733,4 +848,79 @@ export function pdfVariantPath(ref: TranslatePaperRef, variant: string | null, v
     if (variant === 'zh' || variant === 'dual')
         return translationVariantPath(ref, variant, versionId);
     return ref.pdfPath;
+}
+
+export function prefetchLabel(event: DriverEvent): string {
+    const { part, state, pages, total } = event;
+    if (event.kind !== 'volume-prefetch' || typeof part !== 'number' || typeof pages !== 'number'
+        || typeof total !== 'number' || part < 2 || pages < 0 || total < 1 || pages > total) return '';
+    if (state === 'ready') return '第 ' + part + ' 卷版面已就绪';
+    if (state === 'waiting') return '第 ' + part + ' 卷预分析等待内存';
+    if (state === 'running') return '预分析第 ' + part + ' 卷 · ' + pages + '/' + total + ' 页';
+    return '';
+}
+
+export function canWarmNextPaper(progress?: TranslateProgress): boolean {
+    return progress?.stage === 'Translate Paragraphs' &&
+        (!progress.totalParts || progress.totalParts <= 1 || progress.part === progress.totalParts);
+}
+
+export function canPrewarm(): boolean {
+    if (tasks.size !== 1 || freemem() < 1800 * 1024 ** 2) return false;
+    const path = tasks.keys().next().value;
+    if (!path) return false;
+    const pool = tasks.get(path)?.pool;
+    const rss = Number((pool?.stats as { rss?: unknown })?.rss);
+    if (pool && (pool.memoryMiB < 2048 || rss + 1024 > pool.memoryMiB)) return false;
+    return canWarmNextPaper(busy.get(path)?.progress);
+}
+
+/** A separate one-page-at-a-time worker has no model credentials and never publishes a PDF. */
+export async function prewarmLayout(dataDir: string, source: string, options: TranslationRunOptions,
+    signal: AbortSignal, report: (text: string) => void): Promise<boolean> {
+    const bin = await findBabeldoc(dataDir);
+    const python = resolveDriverPython(bin);
+    if (!bin || !python || !existsSync(DRIVER_PATH) || signal.aborted) return false;
+    const work = await mkdtemp(join(tmpdir(), 'dpr-prewarm-'));
+    const bundled = process.platform === 'win32' && process.arch === 'x64'
+        && basename(dirname(dirname(bin))) === '.venv-pdf2zh';
+    try {
+        return await new Promise<boolean>((resolve, reject) => {
+            if (signal.aborted) { resolve(false); return; }
+            const child = spawn(python, [DRIVER_PATH, '--dpr-prewarm', source, work], {
+                windowsHide: true, stdio: 'ignore',
+                env: { ...stripBracketedIpv6Loopback(process.env),
+                    DPR_CHECKPOINTS: join(dshHome(), '.dsh-paper-reader', 'checkpoints'),
+                    DPR_LAYOUT_DIR: bundled ? work : '', DPR_ONNX_DEVICE: options.layoutDevice,
+                    OMP_NUM_THREADS: '1', PYTHONDONTWRITEBYTECODE: '1' },
+            });
+            let stopping = false;
+            let progress = '';
+            let advanced = performance.now();
+            const stop = () => {
+                if (stopping) return;
+                stopping = true;
+                void writeFile(join(work, 'stop'), '').catch(() => {});
+            };
+            signal.addEventListener('abort', stop, { once: true });
+            const timer = setInterval(() => {
+                if (freemem() < 960 * 1024 ** 2 || performance.now() - advanced > 5 * 60_000) stop();
+                void readFile(join(work, 'progress'), 'utf8').then(text => {
+                    if (/^\d+\/\d+$/.test(text) && progress !== text) {
+                        progress = text;
+                        advanced = performance.now();
+                        report(text);
+                    }
+                }).catch(() => {});
+            }, 1000);
+            child.once('error', reject);
+            child.once('close', code => {
+                clearInterval(timer);
+                signal.removeEventListener('abort', stop);
+                resolve(code === 0);
+            });
+        });
+    } finally {
+        await rm(work, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
+    }
 }

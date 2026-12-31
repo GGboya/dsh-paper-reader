@@ -1,0 +1,607 @@
+"""Document-local checkpoints and an in-process, live translation scheduler."""
+
+import hashlib
+import json
+import os
+import sqlite3
+import threading
+import time
+from pathlib import Path
+
+
+def digest(path):
+    with open(path, "rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def key(*parts):
+    return hashlib.sha256(
+        json.dumps(parts, ensure_ascii=False, sort_keys=True).encode()
+    ).hexdigest()
+
+
+class Checkpoints:
+    def __init__(self, root, source, engine):
+        root = Path(root)
+        root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self.document = os.environ.get("DPR_SOURCE_ID") or digest(source)
+        self.engine = engine
+        self.lock = threading.Lock()
+        self.db = sqlite3.connect(
+            root / (self.document + ".sqlite"), check_same_thread=False
+        )
+        self.db.execute("PRAGMA journal_mode=WAL")
+        self.db.execute("PRAGMA synchronous=NORMAL")
+        self.db.execute(
+            "CREATE TABLE IF NOT EXISTS entries(k TEXT PRIMARY KEY, v TEXT, checksum TEXT)"
+        )
+
+    def get(self, k):
+        try:
+            with self.lock:
+                row = self.db.execute(
+                    "SELECT v,checksum FROM entries WHERE k=?", (k,)
+                ).fetchone()
+            if row and key(k, row[0]) == row[1]:
+                return json.loads(row[0])
+        except (ValueError, sqlite3.Error, TypeError):
+            pass
+        return None
+
+    def put(self, k, value):
+        try:
+            raw = json.dumps(value, allow_nan=False, ensure_ascii=False)
+            with self.lock, self.db:
+                self.db.execute(
+                    "INSERT OR REPLACE INTO entries VALUES (?,?,?)",
+                    (k, raw, key(k, raw)),
+                )
+        except (ValueError, TypeError, sqlite3.Error):
+            pass
+
+
+def install_layout(store, emit):
+    from babeldoc.docvision.doclayout import OnnxModel
+    from babeldoc.rust_layout_service import LayoutService, ModelConfig
+
+    begin, advance = LayoutService.begin, LayoutService.next_page
+
+    def start(self, inputs):
+        begin(self, inputs)
+        self._resume = None
+        if type(self.model) is not OnnxModel or self.config.debug:
+            return
+        try:
+            stamp = key("layout-v1", store.engine, digest(self.model.model_path))
+        except OSError:
+            return
+        # This model is a lazy, ordered, per-page generator. Feed it only misses.
+        pages = self.pages
+        state = {"index": 0, "hits": 0}
+        self._resume = state, stamp
+
+        def missing():
+            for page in pages:
+                if page is not None:
+                    yield page
+
+        self.generator.close()
+        self.generator = iter(
+            self.model.handle_document(
+                missing(),
+                self.pdf,
+                ModelConfig(self.config, self.flag),
+                lambda *_: None,
+            )
+        )
+
+    def next_page(self):
+        if self._resume is None:
+            return advance(self)
+        state, stamp = self._resume
+        i = state["index"]
+        if i == len(self.pages):
+            emit({"kind": "layout-cache", "hits": state["hits"], "total": i})
+            return advance(self)
+        page = self.pages[i]
+        k = key(stamp, page.page_number + int(os.getenv("DPR_VOLUME_START", "0")))
+        saved = None if os.getenv("DPR_REBUILD_LAYOUT") else store.get(k)
+        state["index"] += 1
+        if saved is not None:
+            if self.flag is not None:
+                self.flag.checkpoint()
+            media, boxes = saved
+            self.pages[i] = None
+            state["hits"] += 1
+            return (
+                i,
+                tuple(media) if media else None,
+                [
+                    (tuple(map(tuple, coords)), conf, name)
+                    for coords, conf, name in boxes
+                ],
+            )
+        result = advance(self)
+        if result is not None and result[0] == i:
+            store.put(k, result[1:])
+        return result
+
+    LayoutService.begin, LayoutService.next_page = start, next_page
+
+
+class Lane:
+    def __init__(self, identity, model, client, qps, limit):
+        self.identity, self.model, self.client = identity, model, client
+        self.qps, self.limit = qps, limit
+        self.active = self.done = self.failures = 0
+        self.next_at = 0.0
+        self.disabled = False
+        self.window = min(limit, 4)
+        self.latency = 0
+        self.successes = 0
+        self.tokens = 0
+        self.minute = []
+
+
+class Pool:
+    def __init__(self, control, store, primary_id, qps, emit):
+        self.control = Path(control)
+        self.store = store
+        self.emit = emit
+        self.lock = threading.Condition()
+        self.primary = Lane(primary_id, None, None, qps, qps)
+        self.lanes = [self.primary]
+        self.revision = None
+        self.checked = self.reported = 0
+        self.hits = 0
+        self.plan = (
+            json.loads(Path(os.environ["DPR_PLAN_FILE"]).read_text(encoding="utf8"))
+            if os.getenv("DPR_PLAN_FILE")
+            else json.loads(os.getenv("DPR_PLAN") or "{}")
+        )
+        try:
+            import psutil
+
+            self.process = psutil.Process()
+        except ImportError:
+            self.process = None
+        self.terms = self.plan.get("terms", {})
+        self.started = time.monotonic()
+        self.usage = {
+            "input": 0,
+            "output": 0,
+            "unmetered": 0,
+            "requests": 0,
+            "cost": 0.0,
+        }
+        self.price = self.plan.get("rates", {})
+        self.local = threading.local()
+        self.exhausted = lambda exc: False
+        self.stripes = [threading.Lock() for _ in range(257)]
+
+    def glossary(self, messages, text):
+        matched = [
+            f"{a} = {b}"
+            for a, b in self.terms.items()
+            if a.casefold() in text.casefold()
+        ]
+        if not matched:
+            return messages
+        rule = (
+            "Use this terminology when translating prose. Preserve all placeholders, identifiers and requested output format.\n"
+            + "\n".join(matched)
+        )
+        if messages and messages[0].get("role") == "system":
+            return [
+                dict(messages[0], content=messages[0]["content"] + "\n" + rule),
+                *messages[1:],
+            ]
+        return [{"role": "system", "content": rule}, *messages]
+
+    def meter(self, response):
+        lane = getattr(self.local, "lane", None)
+        if not lane:
+            return
+        usage = getattr(response, "usage", None)
+        incoming = getattr(usage, "prompt_tokens", 0) or 0
+        outgoing = getattr(usage, "completion_tokens", 0) or 0
+        rates = self.price.get(lane.model or getattr(self.local, "primary_model", ""))
+        with self.lock:
+            self.usage["requests"] += 1
+            self.usage["input"] += incoming
+            self.usage["output"] += outgoing
+            if not rates or not (incoming or outgoing):
+                self.usage["unmetered"] += 1
+            else:
+                self.usage["cost"] += (
+                    incoming * rates[0] + outgoing * rates[1]
+                ) / 1000000
+            lane.tokens += incoming + outgoing
+            if hasattr(self.local, "slot"):
+                self.local.slot[1] += incoming + outgoing
+
+    def refresh(self):
+        now = time.monotonic()
+        if now - self.checked < 0.3:
+            return
+        self.checked = now
+        try:
+            spec = json.loads(self.control.read_text(encoding="utf8"))
+            if spec["revision"] == self.revision:
+                return
+            entries = spec["entries"]
+            endpoints = {}
+            if entries:
+                config = self.control.parent.parent / "translate.json"
+                endpoints = {
+                    e["id"]: e
+                    for e in json.loads(config.read_text(encoding="utf8"))["endpoints"]
+                }
+            lanes = [self.primary]
+            for entry in entries:
+                e = endpoints.get(entry["id"])
+                if (
+                    not e
+                    or e["baseUrl"] != entry["baseUrl"]
+                    or e["model"] != entry["model"]
+                ):
+                    continue
+                identity = key(e["id"], e["baseUrl"], e["model"])
+                lane = next((x for x in self.lanes if x.identity == identity), None)
+                if not lane or lane.disabled or lane.client.api_key != e["apiKey"]:
+                    import openai
+
+                    client = openai.OpenAI(
+                        base_url=e["baseUrl"],
+                        api_key=e["apiKey"],
+                        max_retries=0,
+                        timeout=120,
+                    )
+                    lane = Lane(
+                        identity, e["model"], client, entry["qps"], entry["limit"]
+                    )
+                lane.qps, lane.limit = entry["qps"], entry["limit"]
+                lane.window = min(lane.limit, lane.window)
+                lanes.append(lane)
+            self.lanes = lanes
+            if len(lanes) != len(entries) + 1:
+                self.emit({"kind": "pool-missing"})
+            self.revision = spec["revision"]
+            self.primary.disabled = False
+            self.report(True)
+        except (OSError, ValueError, KeyError, TypeError):
+            self.lanes = [self.primary]
+            self.revision = None
+
+    def report(self, force=False):
+        now = time.monotonic()
+        if force or now - self.reported >= 2:
+            self.reported = now
+            self.emit(
+                {
+                    "kind": "pool",
+                    "hits": self.hits,
+                    "rss": round(self.process.memory_info().rss / 1024**2)
+                    if self.process
+                    else None,
+                    "usage": dict(self.usage),
+                    "speed": round(
+                        self.usage["requests"] / max(1, now - self.started), 2
+                    ),
+                    "revision": self.revision,
+                    "lanes": [
+                        {
+                            "model": x.model,
+                            "active": x.active,
+                            "window": x.window,
+                            "latency": round(x.latency, 2),
+                            "tokens": x.tokens,
+                            "done": x.done,
+                            "failures": x.failures,
+                            "disabled": x.disabled,
+                        }
+                        for x in self.lanes
+                    ],
+                }
+            )
+
+    def acquire(self, exclude):
+        with self.lock:
+            while True:
+                self.refresh()
+                candidates = [
+                    x for x in self.lanes if not x.disabled and x not in exclude
+                ]
+                if not candidates:
+                    return None
+                now = time.monotonic()
+                free = []
+                for x in candidates:
+                    if x.active >= x.window:
+                        continue
+                    x.minute = [r for r in x.minute if now - r[0] < 60]
+                    if (
+                        len(x.minute) >= self.plan.get("rpm", 0) > 0
+                        or sum(r[1] for r in x.minute) >= self.plan.get("tpm", 0) > 0
+                    ):
+                        continue
+                    free.append(x)
+                if free:
+                    lane = min(free, key=lambda x: x.next_at)
+                    if lane.next_at <= now:
+                        lane.active += 1
+                        self.local.began = now
+                        self.local.slot = [now, 0]
+                        lane.minute.append(self.local.slot)
+                        lane.next_at = now + 1 / lane.qps
+                        return lane
+                self.lock.wait(min(0.3, lane.next_at - now) if free else 0.3)
+
+    def before_send(self):
+        """A split or parameter fallback makes extra requests within one reservation."""
+        lane = getattr(self.local, "lane", None)
+        if lane is None:
+            return
+        if self.local.first:
+            self.local.first = False
+            return
+        with self.lock:
+            while True:
+                now = time.monotonic()
+                lane.minute = [r for r in lane.minute if now - r[0] < 60]
+                if (
+                    len(lane.minute) >= self.plan.get("rpm", 0) > 0
+                    or sum(r[1] for r in lane.minute) >= self.plan.get("tpm", 0) > 0
+                ):
+                    self.lock.wait(0.3)
+                    continue
+                delay = lane.next_at - now
+                if delay <= 0:
+                    self.local.slot = [now, 0]
+                    lane.minute.append(self.local.slot)
+                    lane.next_at = time.monotonic() + 1 / lane.qps
+                    return
+                self.lock.wait(delay)
+
+    def release(self, lane, error):
+        with self.lock:
+            lane.active -= 1
+            if error is None:
+                lane.done += 1
+                elapsed = time.monotonic() - getattr(
+                    self.local, "began", time.monotonic()
+                )
+                if lane.latency and elapsed > max(3, 2.5 * lane.latency):
+                    lane.window = max(1, lane.window - 1)
+                    lane.successes = 0
+                else:
+                    lane.successes += 1
+                    if lane.successes >= lane.window:
+                        lane.window = min(lane.limit, lane.window + 1)
+                        lane.successes = 0
+                lane.latency = (
+                    0.8 * lane.latency + 0.2 * elapsed if lane.latency else elapsed
+                )
+            else:
+                lane.failures += 1
+                lane.window = max(1, lane.window // 2)
+                lane.successes = 0
+                status = getattr(error, "status_code", None)
+                if status in (401, 402, 403, 404) or (
+                    status == 429 and self.exhausted(error)
+                ):
+                    lane.disabled = True
+                elif status == 429:
+                    headers = getattr(getattr(error, "response", None), "headers", {})
+                    delay = str(headers.get("retry-after", ""))
+                    lane.next_at = time.monotonic() + (
+                        min(300, max(1, int(delay))) if delay.isdigit() else 15
+                    )
+                elif not status or status >= 500:
+                    lane.next_at = time.monotonic() + 3
+            if all(x.disabled for x in self.lanes):
+                self.emit({"kind": "pool-unavailable"})
+            self.report()
+            self.lock.notify_all()
+
+    def install(self, translator, run, exhausted):
+        self.exhausted = exhausted
+
+        def wrap(llm):
+            def translate(owner, text, ignore_cache=False, rate_limit_params=None):
+                if not isinstance(text, str) or not text.strip():
+                    return ""
+                owner.translate_call_count += 1
+                cache = not (ignore_cache or owner.ignore_cache)
+                request = key(
+                    "prompt-v1",
+                    self.terms,
+                    self.store.engine if self.store else "",
+                    owner.lang_in,
+                    owner.lang_out,
+                    llm,
+                    text,
+                    bool((rate_limit_params or {}).get("request_json_mode")),
+                    os.getenv("DPR_MAX_OUTPUT_TOKENS"),
+                    os.getenv("DPR_SPLIT_TOKENS"),
+                )
+                with self.stripes[int(request[:8], 16) % len(self.stripes)]:
+                    with self.lock:
+                        self.refresh()
+                        lanes = list(self.lanes)
+                    if cache:
+                        for lane in lanes:
+                            saved = (
+                                self.store.get(key(request, lane.identity))
+                                if self.store
+                                else None
+                            )
+                            if not saved and lane is self.primary and not self.terms:
+                                try:
+                                    saved = owner.cache.get(text)
+                                except Exception:
+                                    pass
+                            if isinstance(saved, str) and saved.strip():
+                                owner.translate_cache_call_count += 1
+                                with self.lock:
+                                    self.hits += 1
+                                    self.report()
+                                return saved
+                    excluded = set()
+                    last = None
+                    for _ in range(5):
+                        lane = self.acquire(excluded)
+                        if not lane:
+                            if (
+                                last
+                                and any(not x.disabled for x in self.lanes)
+                                and (getattr(last, "status_code", None) or 500) >= 429
+                            ):
+                                excluded.clear()
+                                continue
+                            break
+                        error = None
+                        try:
+                            self.local.primary_model = owner.model
+                            self.local.lane, self.local.first = lane, True
+                            target = (
+                                owner
+                                if lane is self.primary
+                                else Alternate(owner, lane)
+                            )
+                            out = run(target, text, llm, rate_limit_params)
+                            if not isinstance(out, str) or not out.strip():
+                                raise ValueError("empty translation")
+                        except Exception as exc:
+                            last = error = exc
+                            excluded.add(lane)
+                            continue
+                        finally:
+                            self.local.lane = None
+                            self.release(lane, error)
+                        if cache:
+                            if self.store:
+                                self.store.put(key(request, lane.identity), out)
+                            if lane is self.primary and not self.terms:
+                                try:
+                                    owner.cache.set(text, out)
+                                except Exception:
+                                    pass
+                        return out
+                    self.emit({"kind": "translation-failed"})
+                    raise RuntimeError(
+                        "翻译端点均不可用，请检查额度、凭据或网络"
+                    ) from None
+
+            return translate
+
+        translator.translate = wrap(False)
+        translator.llm_translate = wrap(True)
+
+
+class Alternate:
+    """Only reuse prompt formatting and usage accounting, never primary credentials or headers."""
+
+    def __init__(self, owner, lane):
+        self.client = lane.client
+        self.model = lane.model
+        self.prompt = owner.prompt
+        self.update_token_count = owner.update_token_count
+        self.options = {}
+        self.extra_body = {}
+        self.enable_json_mode_if_requested = getattr(
+            owner, "enable_json_mode_if_requested", False
+        )
+        self._dpr_alternate = True
+
+
+def setup(engine, emit):
+    import sys
+    from importlib.metadata import version
+
+    store = None
+    try:
+        store = Checkpoints(
+            os.environ["DPR_CHECKPOINTS"],
+            sys.argv[sys.argv.index("--files") + 1],
+            engine + "-" + version("babeldoc"),
+        )
+        if engine == "layout-f585598" or version("babeldoc") == "0.8.2":
+            install_layout(store, emit)
+    except Exception as exc:
+        emit({"kind": "cache-unavailable", "reason": type(exc).__name__})
+    return Pool(
+        os.environ["DPR_CONTROL"],
+        store,
+        os.environ["DPR_PRIMARY"],
+        int(sys.argv[sys.argv.index("--qps") + 1]),
+        emit,
+    )
+
+
+def prewarm(engine, source, work):
+    """Only render and detect pages. No translator, API key or prompt is needed."""
+    from importlib.metadata import version
+    from types import SimpleNamespace
+
+    import pymupdf
+    from babeldoc.docvision.doclayout import OnnxModel
+    from babeldoc.rust_layout_service import project_result
+
+    if version("babeldoc") != "0.8.2":
+        return 1
+    work = Path(work)
+
+    heartbeat = os.getenv("DPR_WARM_HEARTBEAT")
+
+    def watch():
+        while True:
+            if heartbeat:
+                try:
+                    if (
+                        time.time() - Path(heartbeat).stat().st_mtime > 60
+                        or not Path(os.environ["DPR_CONTROL"]).exists()
+                    ):
+                        os._exit(2)
+                except OSError:
+                    os._exit(2)
+            if (work / "stop").exists() or not work.is_dir():
+                # This process only warms layout entries, each page has its own transaction.
+                os._exit(2)
+            time.sleep(1)
+
+    threading.Thread(target=watch, daemon=True).start()
+    store = Checkpoints(
+        os.environ["DPR_CHECKPOINTS"], source, engine + "-" + version("babeldoc")
+    )
+    try:
+        if heartbeat and store.document != os.environ["DPR_WARM_SOURCE"]:
+            return 2
+        config = SimpleNamespace(raise_if_cancelled=lambda: None)
+        with pymupdf.open(source) as pdf:
+            first = int(os.getenv("DPR_WARM_FIRST", "0"))
+            stop = int(os.getenv("DPR_WARM_STOP", str(len(pdf))))
+            if not 0 <= first < stop <= len(pdf):
+                return 1
+            model = OnnxModel.from_pretrained()
+            stamp = key("layout-v1", store.engine, digest(model.model_path))
+            for i in range(first, stop):
+                if (work / "stop").exists():
+                    return 2
+                k = key(stamp, i)
+                if store.get(k) is None:
+                    page = SimpleNamespace(page_number=i)
+                    _, result = next(
+                        model.handle_document([page], pdf, config, lambda *_: None)
+                    )
+                    store.put(k, project_result(page, result, pdf, i)[1:])
+                    if store.get(k) is None:
+                        return 1
+                if (i - first) % 8 == 0 or i == stop - 1:
+                    (work / "progress").write_text(
+                        f"{i - first + 1}/{stop - first}", encoding="ascii"
+                    )
+                    pymupdf.TOOLS.store_shrink(70)
+        return 0
+    finally:
+        store.db.close()

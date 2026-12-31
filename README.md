@@ -56,7 +56,7 @@ dsh plugin --profile web add @ggboy123/dsh-paper-reader@latest
 
 打开论文，选 **视图 → 翻译全文为中文**，确认模型和费用提示后点 **开始翻译**。首次使用时，插件会准备 BabelDOC 引擎并翻译整篇 PDF。翻译默认跟随 Harness 当前模型，原文件保留。完成后，切回英文就能核对图注、公式和专业术语。
 
-需要改善目录、封面、术语列表或中文强调字形时，可查看 [BabelDOC 可选补丁与 PDF 对比](docs/evidence/babeldoc/README.md)。默认安装流程不变。
+本分支在 Windows x64 的插件托管环境中默认启用 [BabelDOC 实验排版](docs/evidence/babeldoc/README.md)，改善目录、页眉、封面、术语列表和中文强调字体。已有译文需选「重新翻译」生成新版本。[引擎源码与回退说明](runtime/babeldoc-layout/README.md)
 
 | 阅读时遇到的情况 | 可以这样做 |
 | --- | --- |
@@ -96,7 +96,7 @@ dsh plugin --profile web add @ggboy123/dsh-paper-reader@latest
 
 ## 文件与隐私
 
-文献库默认保存在 `~/.dsh-paper-reader/data`。在 **设置 → 论文伴读 → 存储目录** 可迁移到其他磁盘，保存后立即生效，原目录的文件会保留。误删论文时，点击侧栏顶部的**回收站按钮**即可恢复或彻底删除。
+文献库默认保存在 `~/.dsh-paper-reader/data`。在 **设置 → 论文伴读 → 存储目录** 可迁移到其他磁盘，保存后立即生效，原目录的文件会保留。误删论文时，点击**文献库 → ⋯ 更多**里的**回收站按钮**即可恢复或彻底删除。
 
 提问或翻译时，相关内容会交给所选模型处理。第三方解析和嵌入服务默认关闭。使用云端解析或语义检索前，请先确认论文内容可以发送给相应服务。
 

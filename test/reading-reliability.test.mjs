@@ -453,6 +453,10 @@ test('工具栏隐藏版本与转录，全文翻译预选默认模型，仅确�
     await page.waitForFunction(() => window.dpr?.readingPage()?.page === 1)
     assert.equal(await page.locator('#bar #ver, #bar #transcribe-open').count(), 0)
     assert.equal(await page.locator('#cfg-head #ver').count(), 1)
+    await page.click('#cfg-open')
+    assert.equal(await page.locator('#cfg-plan, #plan-fields').count(), 0)
+    await page.locator('#cfg-follow').waitFor({ state: 'visible' })
+    await page.click('#cfg-cancel')
     await page.click('#view-menu-btn')
     assert.equal(await page.locator('#view-menu #transcribe-open').isVisible(), true)
     await page.click('[data-act="zh"]')
@@ -469,6 +473,23 @@ test('工具栏隐藏版本与转录，全文翻译预选默认模型，仅确�
     assert.deepEqual(jobs, [])
     await Promise.all([page.waitForResponse('**/api/zh/generate'), page.click('#generate-start')])
     assert.deepEqual(jobs, [{ ...ref, endpointId: saved.id }])
+    const changes = []
+    await page.route('**/api/zh/pool', route => {
+      const body = route.request().postDataJSON()
+      if (body.entries) changes.push(body.entries)
+      return route.fulfill({ json: { job: 'task', primary: 'harness', model: 'example',
+        revision: 'one', supported: true, entries: body.entries || [], qps: 2, stats: null } })
+    })
+    await page.evaluate(() => { zhState.busy = true; zhState.supportsPool = true; updateZhProgress() })
+    await page.click('#pool-open')
+    await page.check('#pool-rows input[type=checkbox]')
+    await page.fill('#pool-rows input[type=number] >> nth=0', '5')
+    await Promise.all([page.waitForResponse('**/api/zh/pool'), page.click('#pool-save')])
+    assert.deepEqual(changes, [[{ id: saved.id, qps: 5, limit: 2 }]])
+    await page.uncheck('#pool-rows input[type=checkbox]')
+    await Promise.all([page.waitForResponse('**/api/zh/pool'), page.click('#pool-save')])
+    assert.deepEqual(changes.at(-1), [])
+    await page.click('#pool-dismiss')
   } finally { await browser.close() }
 })
 
@@ -1144,4 +1165,45 @@ test('滚动急停后可见预览直接切到高清，优先于离屏预取且�
     for (const n of [7,8]) assert.equal(result.find(([i])=>i===n)[1],'high')
     await p.waitForFunction(()=>!pendingPaint.size && !runningPaint.size && !fineJob)
   } finally { await browser.close() }
+})
+
+test('批量翻译限定文献库，跳过已有译文，暂停中去重和移除均不启动模型', async () => {
+  const folder = join(root, 'home', '.dsh-paper-reader')
+  mkdirSync(folder, {recursive:true})
+  const file = join(folder, 'translate.json')
+  const old = existsSync(file) ? readFileSync(file) : null
+  const endpoint = { id: 'batch', model: 'offline', baseUrl: 'http://127.0.0.1:9/v1', apiKey: 'unused' }
+  writeFileSync(file, JSON.stringify({activeId:'batch',endpoints:[endpoint]}))
+  const first = {topic:'Batch',name:'First'}, second = {topic:'Batch',name:'Second'}
+  paper(first.topic,first.name)
+  writeFileSync(paper(second.topic,second.name)+'-zh.pdf','%PDF')
+  const { libraryId } = await api('library')
+  const send = (action, extra = {}, expected = 200) => api('zh/queue', {libraryId,action,...extra}, expected)
+  try {
+    await send('list',{libraryId:'wrong'},409)
+    await send('pause')
+    const {available} = await send('list')
+    assert.deepEqual(available.filter(p=>p.topic==='Batch'),[first])
+    const choices = {papers:[first,first,second],endpointId:endpoint.id,model:endpoint.model}
+    await send('add',{...choices,model:'changed'},409)
+    const queued = await send('add',choices)
+    assert.equal(queued.added,1)
+    assert.equal(queued.rows[0].state,'waiting')
+    assert.deepEqual(queued.active,[])
+    await send('reorder',{papers:[second]},409)
+    assert.deepEqual((await send('reorder',{papers:[first]})).rows,queued.rows)
+    const summary = await send('summary')
+    assert.equal(summary.paused,true)
+    assert.equal(summary.waiting,1)
+    assert.equal('available' in summary,false)
+    await send('summary',{libraryId:'wrong'},409)
+    assert.equal((await send('add',choices)).added,0)
+    assert.equal((await send('remove',{papers:[first]})).rows.length,0)
+    assert.equal(JSON.stringify(queued).includes('unused'), false)
+  } finally {
+    await send('clear')
+    await send('resume')
+    if (old) writeFileSync(file,old)
+    else rmSync(file,{force:true})
+  }
 })
