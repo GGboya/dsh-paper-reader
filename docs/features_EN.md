@@ -78,7 +78,7 @@ By default text is extracted locally with pdf.js — **plain text-native PDFs ne
 - **Scanned PDFs** (old papers, book chapters, scanned handouts): no text layer, pdf.js can't read them; MinerU (OCR) can. The reader switches to view-only: Web and Electron desktop take the same path — pdf.js with pure-JS image decoding (no built-in browser PDF plugin, no wasm), paging/zoom work in both, and it says "Scanned file: view only" — text selection, notes, full-text search and translation are unavailable in that view; after MinerU transcription, search/Q&A works but the PDF stays view-only
 - **Click to cite a formula**: formulas in PDFs are graphical garbage — unselectable and unsearchable. Once MinerU recovers them as LaTeX, **clicking a formula in the PDF puts its LaTeX into the ask bubble** (send it and the formula is cited with your question); formula queries like `QK^T` hit search; the **… → 公式引用** (Formula citations) panel lists every formula by page
 
-**You need to set this up yourself (pick one)**, configured under **Settings → Paper Reader → Text & search → "MinerU parser"**:
+To configure the MinerU parser, go to **Settings → Paper Reader → Text & search → PDF transcription**. Choose **MinerU · Local** or **MinerU · Cloud** to see the relevant fields.
 
 | Option | Setup | For |
 | --- | --- | --- |
@@ -130,7 +130,7 @@ The plugin reads collections and items from **local Zotero**, turns collections 
 
 ## Embedding semantic search
 
-Point `search_paper` at an OpenAI-compatible `/embeddings` endpoint (Settings → Paper Reader → Text & search → "Embedding search (optional)" card: URL / model / key — a real request is fired as a precheck before saving): semantically close passages that share **zero keywords** with your query still enter the candidate set — plain-language questions ("how is the learning rate scheduled") hit terminology passages, fused with keyword hits, never replacing them. Unconfigured (or half-configured) = off by default: not a single request is sent, and search behaves exactly as before.
+Point `search_paper` at an OpenAI-compatible `/embeddings` endpoint (Settings → Paper Reader → Text & search → expand **Semantic search**: URL / model / key — a real request is fired as a precheck before saving): semantically close passages that share **zero keywords** with your query still enter the candidate set — plain-language questions ("how is the learning rate scheduled") hit terminology passages, fused with keyword hits, never replacing them. Unconfigured (or half-configured) = off by default: not a single request is sent, and search behaves exactly as before.
 
 > ⚠️ **Privacy notice**: once enabled, two kinds of text are sent to the endpoint you configure — ① the paper's chunk texts (body passages, for chunk vectors); ② the query text of every search (your input at each retrieval, for the query vector). The endpoint must be one you trust; if unconfigured, not a single request is sent.
 
@@ -271,7 +271,7 @@ An existing flat library (artifacts loose in the topic folder) **does not need m
 
 ## Storage directory: move the library to another disk
 
-The library defaults to `~/.dsh-paper-reader/data` (on Windows: `C:\Users\<you>\.dsh-paper-reader\data`). Imported PDFs, transcripts, generated translations, notes and study records all live there. If the system drive is tight on space, point it somewhere else under **Settings → Paper Reader → Storage directory**.
+The library defaults to `~/.dsh-paper-reader/data` (on Windows: `C:\Users\<you>\.dsh-paper-reader\data`). Imported PDFs, transcripts, generated translations, notes and study records all live there. If the system drive is tight on space, point it somewhere else under **Settings → Paper Reader → Storage directory → Change folder**.
 
 - **Takes effect immediately on save** — no restart. Precedence: the settings page > the profile's `dataDir` > the `DSH_PAPER_READER_DATA` environment variable > the default location; "Reset to default" falls back to the later ones without moving any file.
 - **Move existing papers too** (checkbox): the whole library (including the trash and translation versions) is **copied** to the new directory; the plugin switches only after every file has been checked against the manifest and its size, and the settings card shows copy progress. If it fails midway (disk full, no permission, file in use) **nothing is switched** and the original library is untouched.

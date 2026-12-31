@@ -98,7 +98,7 @@ Enable MinerU to search scanned pages and use **Click to cite a formula** to inc
 
 ## Files and privacy
 
-The default library is `~/.dsh-paper-reader/data`. Move it under **Settings → Paper Reader → Storage directory**. Saving takes effect immediately and preserves the original files. Use the **Trash button** at the top of the sidebar to restore papers or permanently delete them.
+The default library is `~/.dsh-paper-reader/data`. Move it under **Settings → Paper Reader → Storage directory → Change folder**. Saving takes effect immediately and preserves the original files. Use the **Trash button** at the top of the sidebar to restore papers or permanently delete them.
 
 Questions and translations send relevant content to your chosen model. Third-party parsing and embedding services are off by default. Check whether the paper can be shared with those services before enabling them.
 
