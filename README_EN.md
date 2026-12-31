@@ -54,7 +54,7 @@ dsh plugin --profile web add @ggboy123/dsh-paper-reader@latest
 
 ## Read in Chinese with the original layout
 
-Open a paper and choose **视图 → 中文** (View → Chinese). On first use, the plugin sets up BabelDOC and translates the PDF using the current Harness model by default. It keeps the original file, so you can switch back to check figure captions, formulas and terminology.
+Choose **视图 → 翻译全文为中文** (View → Translate the full paper into Chinese). Review the model and cost notice, then click **开始翻译** (Start translation). On first use, the plugin sets up BabelDOC and translates the PDF using the current Harness model by default. It keeps the original file, so you can switch back to check figure captions, formulas and terminology.
 
 See the [optional BabelDOC patches and PDF comparisons](docs/evidence/babeldoc/README.md) for contents pages, covers, glossaries and Chinese emphasis. The default installer is unchanged.
 
@@ -71,11 +71,14 @@ See the [optional BabelDOC patches and PDF comparisons](docs/evidence/babeldoc/R
 
 ## Organize papers by topic
 
-- **File papers as you go.** Start with a reading queue and create nested topics such as Natural Language Processing → Long Context. You can **drag a paper onto another topic** to move its translations, notes and highlights with it. Past chats stay linked to the original location. Use the Move to menu for an entire topic.
+- **File papers as you go.** Start with a reading queue and create nested topics such as Natural Language Processing → Long Context. You can **drag a paper onto another topic** to move its translations, notes and highlights with it. New uploads keep their chats when moved. Older path-based sessions stay linked to the original location. Use the Move to menu for an entire topic.
 - **Pick up where you left off.** Filter by title, topic path or reading status. The reader remembers where you stopped in each paper. A compact percentage shows the current page divided by the total page count.
+- **Ask the agent.** Uploading one PDF opens it when no paper is open. Batch uploads leave the reader where it is. Ask “Use the paper to generate BibTeX. Leave missing details blank.” The agent can check the first page. The new tools request DSH approval before changing records or sharing text notes. Highlights stay private.
 - **Import from Zotero.** Start Zotero and enable its local API. Collections become topics. The plugin has read-only access. It references PDFs in place by default and can also copy them on first use or at import.
 
 ## Where did that 44% increase come from?
+
+Ask “How do the authors build their argument?” for an overview. While reading, you can ask “Why do they do this here?” in the paper’s chat. The agent can look up the visible page in the original text. For a specific sentence, select it and click **提问** (Ask).
 
 Open the [MapReduce paper](https://research.google/pubs/mapreduce-simplified-data-processing-on-large-clusters/) and ask in the chat on the right. No agent preset is required.
 
@@ -101,7 +104,7 @@ Questions and translations send relevant content to your chosen model. Third-par
 <summary><strong>Backups, migration and file inventory</strong></summary>
 
 - **Back up the library** by copying its entire directory. Back up referenced Zotero originals separately. Reading positions and bookmarks stay on the current client. dsh manages chat history, and moving the library does not automatically attach past chats to its new location.
-- **Each paper** can have `<paper>.pdf`, `.txt`, `.pages.json`, `.transcript.json`, `.mineru.md`, `.mineru.json`, `.embeddings.json`, `.study.json`, `.notes.json`, `.highlights.json`, `.zotero.json`, the translation variants `<paper>-en.pdf`, `-zh.pdf`, `-dual.pdf` and a `.translations/` directory. The exact files depend on the features used.
+- **Each paper** can have `<paper>.pdf`, `.txt`, `.pages.json`, `.transcript.json`, `.mineru.md`, `.mineru.json`, `.embeddings.json`, `.study.json`, `.notes.json`, `.highlights.json`, `.zotero.json`, `.paper.json`, `.attachment-<UUID>`, the translation variants `<paper>-en.pdf`, `-zh.pdf`, `-dual.pdf` and a `.translations/` directory. The exact files depend on the features used.
 - **Deleting a paper** moves its files into `.trash/` and preserves chat history. Finish active sessions and translation jobs first.
 - **Deleting a topic** leaves scripts, images and other extra files in their original folders by default. The sidebar hides those folders. Select the option to include other files to move the whole topic to Trash and restore it in one step.
 - **Plugin endpoint credentials** are stored under `$DSH_HOME/.dsh-paper-reader/` with file permissions `0600`. The UI masks their values.

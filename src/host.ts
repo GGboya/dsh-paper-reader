@@ -7,6 +7,8 @@ import { mkdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { createHash, randomUUID } from 'node:crypto'
 import { pipeline } from 'node:stream'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { addAttachment, attachmentFile, byPaperId, catalogIndex, createEntry, paperWorkspace, sessionRecord, type CatalogHooks, type Position } from './catalog.ts'
+import { ID_TOPIC } from './paper-record.ts'
 import type { PluginConfig } from './tools.ts'
 import {
   caseVariantCollisions,
@@ -231,6 +233,7 @@ interface ConnectionLike {
 /** 工作区服务：专题目录注册为 dsh 工作区（幂等），让原生输入框可用（否则会话无工作区，composer 锁定）。 */
 interface WorkspaceControllerLike {
   create(request: { path: string }): Promise<{ workspace: { workspaceId: string }; created: boolean }>
+  rename?(request: { workspaceId: string; title: string }): Promise<unknown>
 }
 
 /** 工作区注册表（dsh-workspace）：归档集 + 归档操作。空白草稿被放弃时归档 —— 官方删除语义（日志保留、全列表隐藏）。 */
@@ -288,7 +291,8 @@ function decodeHdr(v: unknown): unknown {
 }
 
 export function registerRoutes(ctx: Context, config: PluginConfig,
-  getImages: () => ImageService | undefined = () => (ctx as unknown as { attachments?: ImageService }).attachments) {
+  getImages: () => ImageService | undefined = () => (ctx as unknown as { attachments?: ImageService }).attachments,
+  catalogHooks: CatalogHooks = {}) {
   const ws = (ctx as unknown as { webServer: WebServer }).webServer
   const connection = (ctx as unknown as { connection: ConnectionLike }).connection
   const sessionController = (ctx as unknown as { sessionController: SessionControllerLike }).sessionController
@@ -316,7 +320,7 @@ export function registerRoutes(ctx: Context, config: PluginConfig,
   // dist/host.js → 包根/reader/index.html
   const readerHtml = new URL('../reader/index.html', import.meta.url)
   const readerVendorDir = new URL('../reader/vendor/', import.meta.url)
-  // 插件版本（读包根 package.json，注入阅读器顶栏——用户截图反馈时一眼可见）
+  // 插件版本（读包根 package.json，注入阅读器的翻译设置）
   const pluginVersion = 'v' + (JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string }).version
 
   const locate = (url: URL) => {
@@ -341,17 +345,38 @@ export function registerRoutes(ctx: Context, config: PluginConfig,
    *  ——会话的工作目录是创建时的绝对路径，换盘后旧会话对不上新位置，按位置区分它们才会「脱钩」
    *  而不是留下一批工作目录已失效的会话（规则与 tools.ts / 客户端共用 storage-config.ts）。 */
   const sessionScope = () => sessionScopeFor(resolveLibraryDir(config.dataDir), config.dataDir)
-  const sessionPrefixFor = (ref: { topic: string; name: string }) =>
-    scopedSessionPrefix(ref.topic, ref.name, sessionScope())
+  const sessionPrefixes = (ref: Position, scope = sessionScope()) => {
+    const old = scopedSessionPrefix(ref.topic, ref.name, scope)
+    const r = sessionRecord(libDir(), ref)
+    if (!r) return [old]
+    const stable = scopedSessionPrefix(ID_TOPIC, r.id, scope)
+    return r.legacyAt === ref.topic + '/' + ref.name ? [stable, old] : [stable]
+  }
+  // 每个窗口只保留一份短时快照。关闭/切篇后仍保留序号，防止迟到的请求复活旧页。
+  type View = Position & { libraryId: string; session: string; page: number; total: number }
+  type ViewUpdate = { view: string; seq: number } & (View | { page: null })
+  const views = new Map<string, { seq: number; expires: number; current?: View }>()
+  catalogHooks.readingPage = (dir, session, paper) => {
+    let result: View | undefined
+    for (const { expires, current } of views.values()) {
+      if (!current || expires <= Date.now() || current.session !== session || current.libraryId !== libraryId(dir) ||
+          current.topic !== paper.topic || current.name !== paper.name) continue
+      // 同一会话在两个窗口看不同页时，不替用户猜。
+      if (result && (result.page !== current.page || result.total !== current.total)) return
+      result = current
+    }
+    return result && { page: result.page, total: result.total }
+  }
+  const sessionPrefixFor = (ref: Position) => sessionPrefixes(ref)[0]!
 
   /** 扫描某文献的全部伴读会话（不过滤）：按 dsh 会话列表过滤 id 前缀；兼容 v1 无后缀旧会话=会话1。
    *  n 的分配必须基于这份全量扫描（含归档/空白）——用过滤后的列表算 maxN 会跟
    *  磁盘上已存在（可能还被别的进程 flock 着）的会话目录撞号，create 直接失败（实测）。 */
   const scanPaperSessions = async (ref: { topic: string; name: string }) => {
-    const prefix = sessionPrefixFor(ref)
+    const prefixes = sessionPrefixes(ref)
     const all = await sessionController.list({}, AbortSignal.timeout(15_000))
     const out: Array<{ n: number; sessionId: string; running: boolean; blank: boolean; updatedAt: number }> = []
-    for (const s of all.items) {
+    for (const s of all.items) for (const prefix of prefixes) {
       if (s.sessionId === prefix) {
         out.push({ n: 1, sessionId: s.sessionId, running: s.running, blank: s.blank, updatedAt: s.updatedAt }) // 旧格式 → 会话1
         continue
@@ -394,11 +419,21 @@ export function registerRoutes(ctx: Context, config: PluginConfig,
       if (k === base || k.startsWith(prefix)) workspaceCache.delete(k)
     }
   }
-  const ensureWorkspaceDir = async (dir: string): Promise<string | undefined> => {
+  const ensureWorkspaceDir = async (dir: string, title?: string): Promise<string | undefined> => {
     const cached = workspaceCache.get(dir)
     if (cached) return cached
     try {
-      const { workspace } = await workspaceController.create({ path: dir })
+      const { workspace, created } = await workspaceController.create({ path: dir })
+      // 只命名本次新建的工作区，保留用户之后在 DSH 里自定义的标题。
+      if (created && title && workspaceController.rename) {
+        const label = title.replace(/\s+/g, ' ').trim().slice(0, 100)
+        try {
+          await workspaceController.rename({ workspaceId: workspace.workspaceId, title: label })
+        } catch {
+          // 同名工作区在部分宿主上会被拒绝，追加短 ID 区分。显示名不可用不影响会话。
+          try { await workspaceController.rename({ workspaceId: workspace.workspaceId, title: label + ' · ' + basename(dir).slice(0, 8) }) } catch {}
+        }
+      }
       workspaceCache.set(dir, workspace.workspaceId)
       return workspace.workspaceId
     } catch (err) {
@@ -409,10 +444,12 @@ export function registerRoutes(ctx: Context, config: PluginConfig,
 
   /** 创建新会话：论文伴读 preset 只注册到 dsh；论文入口不默认套用，避免替用户改变 agent。
    * 原生 composer 不经过 /api/ask，当前论文身份只能由工作区表达（issue #21）：
-   * 新布局挂到 <专题>/<论文>/，同专题多篇不再让模型猜；旧平铺库只能继续挂专题目录。 */
+   * 已登记文献使用不随目录名变化的工作区。旧文献继续挂原来的目录。 */
   const createPaperSession = async (sessionId: string, ref: PaperRef) => {
-    const dir = dirname(ref.pdfPath)
-    const workspaceId = await ensureWorkspaceDir(dir)
+    const record = sessionRecord(libDir(), ref)
+    if (record) byPaperId(libDir(), record.id)
+    const dir = record ? paperWorkspace(libDir(), record.id) : dirname(ref.pdfPath)
+    const workspaceId = await ensureWorkspaceDir(dir, record ? record.fields.title || ref.name : undefined)
     const created = await sessionController.create(workspaceId ? { sessionId, workspaceId } : { sessionId, cwd: dir })
     if (created?.sessionId && created.sessionId !== sessionId) {
       throw new ManageError('session-conflict', 409, '伴读会话已变化，请刷新文献库再试')
@@ -428,7 +465,7 @@ export function registerRoutes(ctx: Context, config: PluginConfig,
     const visible = visibleSessions(all)
     const latest = visible.at(-1)
     const target = mode === 'resume' ? (requested ? visible.find(s => s.n === requested) : latest)
-      : mode === 'new' && latest?.blank && !latest.running ? latest : undefined
+      : mode === 'new' && latest?.blank && !latest.running && (latest.sessionId === prefix || latest.sessionId.startsWith(prefix + '-')) ? latest : undefined
     if (target) return { n: target.n, sessionId: target.sessionId, reused: true }
     if (mode === 'resume' && requested && all.length) {
       throw new ManageError('session-conflict', 409, '指定会话已不可用，请重新选择伴读会话')
@@ -478,13 +515,15 @@ export function registerRoutes(ctx: Context, config: PluginConfig,
   /** 对外形状固定为 `{total, running}`（既有断言 deepEqual 它）；`unknown` 只在服务端内部用。 */
   const toWire = (i: { total: number; running: number }): { total: number; running: number } => ({ total: i.total, running: i.running })
 
-  const sessionInfo = async (ref: { topic: string; name: string }): Promise<{ total: number; running: number; unknown: boolean }> => {
-    if (typeof sessionController?.list !== 'function') return { total: 0, running: 0, unknown: true }
+  const sessionInfo = async (ref: { topic: string; name: string }): Promise<{ total: number; running: number; detached: number; unknown: boolean }> => {
+    if (typeof sessionController?.list !== 'function') return { total: 0, running: 0, detached: 0, unknown: true }
     try {
       const s = await scanPaperSessions(ref)
-      return { total: s.length, running: s.filter((x) => x.running).length, unknown: false }
+      const old = scopedSessionPrefix(ref.topic, ref.name, sessionScope())
+      const detached = s.filter(row => row.sessionId === old || row.sessionId.startsWith(old + '-')).length
+      return { total: s.length, detached, running: s.filter((x) => x.running).length, unknown: false }
     } catch {
-      return { total: 0, running: 0, unknown: true }
+      return { total: 0, running: 0, detached: 0, unknown: true }
     }
   }
 
@@ -494,8 +533,8 @@ export function registerRoutes(ctx: Context, config: PluginConfig,
    * 破坏的是用户当前正在用的工作目录。代价是「会话服务抖动时可能白拒一次」，用户重试即可——
    * 可恢复性远好于误删。unknown 用 503 + code=session-unknown，running 用 409 + code=session-running。
    */
-  const requireSessionClear = async (ref: { topic: string; name: string }, res: Res): Promise<boolean> => {
-    const info = await sessionInfo(ref)
+  const requireSessionClear = async (ref: Position, res: Res, snapshot?: Awaited<ReturnType<typeof sessionInfo>>): Promise<boolean> => {
+    const info = snapshot ?? await sessionInfo(ref)
     if (info.unknown) {
       json(res, 503, { error: '暂时无法确认该文献的伴读会话状态，为避免误删已取消本次操作；请稍后重试', code: 'session-unknown' })
       return false
@@ -580,7 +619,7 @@ export function registerRoutes(ctx: Context, config: PluginConfig,
     if (nextScope === prevScope) return 0
     if (typeof sessionController?.list !== 'function') return null
     try {
-      const prefixes = new Set(listPapers(from).map((p) => scopedSessionPrefix(p.topic, p.name, prevScope)))
+      const prefixes = new Set(listPapers(from).flatMap(p => sessionPrefixes(p, prevScope)))
       const all = await sessionController.list({}, AbortSignal.timeout(15_000))
       return all.items.filter((s) => {
         for (const pre of prefixes) if (s.sessionId === pre || s.sessionId.startsWith(pre + '-')) return true
@@ -702,6 +741,40 @@ export function registerRoutes(ctx: Context, config: PluginConfig,
     return true
   }
 
+  // 浏览器和 Agent 共用占用登记。所有写入在读取请求体后重新验证库，不跨存储位置执行。
+  const guardCatalog = (dir: string) => {
+    if (dir !== libDir() || relocateState || inflight.size || zoteroImport.running) {
+      throw new ManageError('busy', 409, '文献库位置已改变或有管理操作在进行，请刷新后重试')
+    }
+  }
+  catalogHooks.guard = guardCatalog
+  catalogHooks.move = async (dir, p, target, signal) => {
+    guardCatalog(dir)
+    const key = 'paper\0' + p.topic + '\0' + p.name
+    const pending = () => annotationWrites.has(p.topic + '/' + p.name) ||
+      activeTranscribes.has(p.topic + '\0' + p.name) || zhStatus(paperRefFor(dir, p.topic, p.name)).busy
+    if (pending()) throw new Error('文献正在使用，请稍后重试')
+    inflight.add(key)
+    try {
+      const info = await sessionInfo(p)
+      signal.throwIfAborted()
+      if (dir !== libDir() || pending() || info.unknown || info.running || inflight.size !== 1) {
+        throw new Error('无法安全移动。请在其他会话中操作并等待关联任务结束')
+      }
+      return movePaper(dir, p.topic, p.name, target)
+    } finally { inflight.delete(key) }
+  }
+  catalogHooks.note = async (dir, p, save) => {
+    guardCatalog(dir)
+    const key = p.topic + '/' + p.name
+    annotationWrites.set(key, (annotationWrites.get(key) || 0) + 1)
+    try { return await save() } finally {
+      const n = (annotationWrites.get(key) || 1) - 1
+      if (n) annotationWrites.set(key, n)
+      else annotationWrites.delete(key)
+    }
+  }
+
   const dispatch = async (req: Req, res: Res, url: URL) => {
     const sub = url.pathname.slice('/paper-reader'.length) // '' | '/' | '/api/...'
 
@@ -757,6 +830,63 @@ export function registerRoutes(ctx: Context, config: PluginConfig,
       return
     }
 
+    if (sub === '/api/reading/page') {
+      if (req.method !== 'POST') { json(res, 405, { error: '仅支持 POST' }); return }
+      const body = await readBody(req, 8192) as ViewUpdate
+      if (!body || typeof body.view !== 'string' || !/^[a-zA-Z0-9-]{8,80}$/.test(body.view) ||
+          !Number.isSafeInteger(body.seq) || body.seq <= 0) {
+        json(res, 400, { error: '窗口标识或序号无效' }); return
+      }
+      const { view, seq } = body
+      const now = Date.now()
+      for (const [key, value] of views) if (value.expires <= now) views.delete(key)
+      if (seq <= (views.get(view)?.seq ?? 0)) { json(res, 200, { ok: true }); return }
+      views.delete(view)
+      if (views.size >= 128) views.delete(views.keys().next().value!)
+      const expires = now + 65_000
+      views.set(view, { seq, expires })
+      if (body.page !== null) {
+        const { session, topic, name, page, total } = body
+        if (body.libraryId !== libraryId(libDir()) || typeof topic !== 'string' || typeof name !== 'string' ||
+            typeof session !== 'string' || !Number.isSafeInteger(page) || !Number.isSafeInteger(total) ||
+            page < 1 || page > total) { json(res, 400, { error: '阅读位置无效' }); return }
+        try {
+          if (!sessionPrefixes({ topic, name }).includes(session.replace(/-[1-9]\d*$/, ''))) throw new Error()
+        } catch { json(res, 409, { error: '当前会话与论文不匹配' }); return }
+        views.set(view, { seq, expires, current: { session, libraryId: body.libraryId, topic, name, page, total } })
+      }
+      json(res, 200, { ok: true }); return
+    }
+
+    if (sub === '/api/catalog/attachment') {
+      const dir = libDir()
+      const params = Object.fromEntries(url.searchParams)
+      try {
+        if (params.libraryId !== libraryId(dir)) throw new ManageError('busy', 409, '文献库位置已变动，请刷新')
+        if (req.method === 'GET') {
+          const f = attachmentFile(dir, params.id || '', params.file || '')
+          res.writeHead(200, {
+            'content-type': 'application/octet-stream', 'x-content-type-options': 'nosniff',
+            'content-disposition': "attachment; filename*=UTF-8''" + encodeURIComponent(f.name).replaceAll("'", '%27'),
+          })
+          pipeline(createReadStream(f.path), res, () => {})
+          return
+        }
+        if (req.method !== 'POST') { json(res, 405, { error: '仅支持 GET 和 POST' }); return }
+        guardCatalog(dir)
+        const chunks: Buffer[] = []
+        let bytes = 0
+        for await (const chunk of req) {
+          if ((bytes += chunk.length) > 128 * 1024 * 1024) { json(res, 413, { error: '单个附件上限 128 MB' }); return }
+          chunks.push(chunk)
+        }
+        guardCatalog(dir)
+        const { attachments } = addAttachment(dir, params, Number(params.revision), params.filename || '', Buffer.concat(chunks), params.primary === '1')
+        json(res, 200, { ok: true, attachments })
+      } catch (err) { if (!res.headersSent) libFail(res, err) }
+      return
+    }
+
     if (sub === '/api/library' && req.method === 'GET') {
       // F-C：pdfPath 必须按**该篇实际所在布局**给（新布局论文夹 / 旧布局平铺）。
       // 写死新布局会让未迁移旧库里的平铺论文 pdfPath 指向不存在的路径（直接影响用户现在正在用的库）。
@@ -768,7 +898,7 @@ export function registerRoutes(ctx: Context, config: PluginConfig,
         ? { dir: loc.dir, source: loc.source, available: true }
         : { dir: loc.dir, source: loc.source, available: false, error: avail.error }
       const snapshot = avail.ok ? librarySnapshot(loc.dir) : { topics: [], papers: [], tree: [] }
-      json(res, 200, { dataDir: loc.dir, libraryId: libraryId(loc.dir), ...snapshot, storage })
+      json(res, 200, { dataDir: loc.dir, libraryId: libraryId(loc.dir), sessionScope: sessionScope(), ...snapshot, papers: catalogIndex(snapshot.papers), storage })
       return
     }
 
@@ -932,9 +1062,9 @@ export function registerRoutes(ctx: Context, config: PluginConfig,
       }
       try {
         // 新布局（方案 §B1.3 #20）：先建**论文文件夹** `<topicDir>/<论文名>/`，PDF 落在里面
-        await mkdir(join(dir, stem), { recursive: true })
-        await writeFile(join(dir, stem, safeName), buf)
-      } catch (err) { fsError(res, err); return }
+        guardCatalog(uploadDir)
+        createEntry(uploadDir, { topic: topicPath, name: stem }, {}, buf)
+      } catch (err) { libFail(res, err); return }
       json(res, 200, { ok: true, topic: topicPath, name: stem, bytes: buf.length })
       return
     }
@@ -1053,13 +1183,14 @@ export function registerRoutes(ctx: Context, config: PluginConfig,
           const plan = planPaperDelete(libDir(), body.topic, body.name)
           const ref = resolveLibraryPaper(plan.topic, plan.name)
           const sessions = await sessionInfo(ref)
-          if (!(await requireSessionClear(ref, res))) return
+          if (!(await requireSessionClear(ref, res, sessions))) return
           if (zhStatus(ref).busy) {
             throw new ManageError('translation-busy', 409, '该文献正在生成译文，请等待完成后再重命名', {})
           }
+          const detachedSessions = sessions.detached
           const r = renamePaper(libDir(), ref.topic, ref.name, rawTo)
-          // 会话 id 内嵌 topic/name → 改名后旧会话不再出现在该文献的列表里（不删除，如实回显）
-          json(res, 200, { ...r, name: r.to, detachedSessions: sessions.total })
+          // 仅登记前按路径创建的会话会脱钩。
+          json(res, 200, { ...r, name: r.to, detachedSessions })
         } catch (err) {
           if (!libFail(res, err)) throw err
         }
@@ -1080,12 +1211,13 @@ export function registerRoutes(ctx: Context, config: PluginConfig,
           const plan = planPaperDelete(libDir(), topicPath, body.name)
           const ref = resolveLibraryPaper(plan.topic, plan.name)
           const sessions = await sessionInfo(ref)
-          if (!(await requireSessionClear(ref, res))) return
+          if (!(await requireSessionClear(ref, res, sessions))) return
           if (zhStatus(ref).busy) {
             throw new ManageError('translation-busy', 409, '该文献正在生成译文，请等待完成后再移动', {})
           }
+          const detachedSessions = sessions.detached
           const r = movePaper(libDir(), plan.topic, plan.name, toTopic)
-          json(res, 200, { ...r, topic: r.toTopic, name: r.name, detachedSessions: sessions.total })
+          json(res, 200, { ...r, topic: r.toTopic, name: r.name, detachedSessions })
         } catch (err) {
           if (!libFail(res, err)) throw err
         }
@@ -1172,7 +1304,7 @@ export function registerRoutes(ctx: Context, config: PluginConfig,
               json(res, 503, { error: '暂时无法确认该专题的伴读会话状态，为避免误删已取消本次操作；请稍后重试', code: 'session-unknown' })
               return
             }
-            detached += s.total
+            detached += s.detached
             if (zhStatus(ref).busy) busy++
           }
           if (busy > 0) throw new ManageError('translation-busy', 409, '该专题有正在生成译文的文献，请等待完成后再重命名', {})
@@ -1778,7 +1910,7 @@ export function registerRoutes(ctx: Context, config: PluginConfig,
       const body = (await readBody(req)) as { sessionId?: string; topic?: string; name?: string }
       const sessionId = body.sessionId ?? ''
       const ref = resolvePaper(libDir(), body)
-      if (!sessionId.startsWith(sessionPrefixFor(ref) + '-') && sessionId !== sessionPrefixFor(ref)) {
+      if (!sessionPrefixes(ref).some(pre => sessionId === pre || sessionId.startsWith(pre + '-'))) {
         json(res, 400, { error: '会话不属于该文献' })
         return
       }
@@ -1798,6 +1930,7 @@ export function registerRoutes(ctx: Context, config: PluginConfig,
     }
 
     if (sub === '/api/paper' && req.method === 'GET') {
+      const sourceId = libraryId(libDir())
       const ref = locate(url)
       const t = await readTranscript(ref)
       // 引用模式：PDF 在 Zotero 里，按需解析（惰性模式第一次会顺手复制进库）
@@ -1806,6 +1939,7 @@ export function registerRoutes(ctx: Context, config: PluginConfig,
       json(res, 200, {
         topic: ref.topic,
         name: ref.name,
+        libraryId: sourceId,
         pdfPath: physical,
         pdfBytes: st.size,
         hasTranscript: t !== null,
@@ -1905,7 +2039,7 @@ export function registerRoutes(ctx: Context, config: PluginConfig,
       return
     }
     if (sub === '/api/zotero/import' && req.method === 'POST') {
-      const body = (await readBody(req)) as { collections?: unknown; includeUnfiled?: unknown } | null
+      const body = (await readBody(req)) as { collections?: unknown; includeUnfiled?: unknown; includeDetails?: unknown } | null
       // 读取请求体会让出执行权，必须在它之后检查并立即占用任务槽。
       if (zoteroImport.running) {
         json(res, 409, { error: '已有 Zotero 导入任务在进行中', code: 'busy' })
@@ -1945,6 +2079,7 @@ export function registerRoutes(ctx: Context, config: PluginConfig,
             mode: cfg.importMode,
             collections,
             includeUnfiled,
+            includeDetails: body.includeDetails === true,
             existsPaper,
             onProgress: (p) => {
               zoteroImport = {

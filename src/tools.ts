@@ -1,10 +1,13 @@
 // tools.ts — 工具注册（Cordis 壳；核心逻辑在 library/transcribe/search 纯函数里）。
 
 import type { Context } from '@deepseek-ai/cordis'
+import { registerCatalogTools } from './catalog-tools.ts'
+import { byPaperId, type CatalogHooks } from './catalog.ts'
+import { ID_TOPIC } from './paper-record.ts'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { librarySnapshot, listPapers, resolvePaper, type PaperRef } from './library.ts'
 import { ensurePaperPdf } from './zotero.ts'
-import { ensureLibraryDir, parsePaperSessionId, resolveLibraryDir } from './storage-config.ts'
+import { ensureLibraryDir, parsePaperSessionId, resolveLibraryDir, sessionPrefixFor, sessionScopeFor } from './storage-config.ts'
 import { transcribePaper, readTranscript, type SourceArg } from './transcribe.ts'
 import { checkCitations, chunkQuote, citationContext, citationUnits, citationWarnings, overviewUnits, pageChunks } from './citations.ts'
 import { queryVariantsFor, searchChunksMulti, formatHits, overviewChunks, type SearchHit } from './search.ts'
@@ -41,18 +44,21 @@ function sourceArg(v: unknown): SourceArg {
 
 /** 文献定位参数（三工具共用的 args 子集）。 */
 interface LocateArgs {
+  id?: string
   path?: string
   topic?: string
   name?: string
 }
 
 const locateParams = {
+  id: { type: 'string', description: '文献永久 ID，可从 get_paper_metadata 获取。' },
   path: { type: 'string', description: 'PDF 绝对路径。与 topic+name 二选一。' },
   topic: { type: 'string', description: '专题路径（如 A 或 A/B）。同名论文优先匹配该专题本身。' },
   name: { type: 'string', description: '文献名（不带 .pdf 后缀）。省略时自动使用当前会话绑定的论文（伴读会话），只有查询别的论文才需要显式指定。' },
 } as const
 
-function locateIn(dataDir: string, args: LocateArgs, exec?: { agent?: { id?: string } }): PaperRef {
+function locateIn(dataDir: string, args: LocateArgs, exec?: { agent?: { id?: string } }, scope: string | null = null): PaperRef {
+  if (args.id) return resolvePaper(dataDir, byPaperId(dataDir, args.id))
   const refArgs: { path?: string; topic?: string; name?: string } = {}
   if (args.path) refArgs.path = args.path
   if (args.topic) refArgs.topic = args.topic
@@ -62,6 +68,11 @@ function locateIn(dataDir: string, args: LocateArgs, exec?: { agent?: { id?: str
   // 直接在输入框提问（不经选中即问）时靠它定位。
   if (!refArgs.path && !refArgs.name) {
     const paper = paperFromSessionId(exec?.agent?.id)
+    if (paper?.topic === ID_TOPIC) {
+      const prefix = sessionPrefixFor(ID_TOPIC, paper.name, scope)
+      if (exec?.agent?.id?.replace(/-\d+$/, '') !== prefix) throw new Error('文献库位置已改变，请重新打开文献')
+      return resolvePaper(dataDir, byPaperId(dataDir, paper.name))
+    }
     if (paper) return resolvePaper(dataDir, paper)
   }
   return resolvePaper(dataDir, refArgs)
@@ -95,13 +106,25 @@ function producerLabel(producer: string): string {
   }
 }
 
-export function registerTools(ctx: Context, config: PluginConfig) {
+export function registerTools(ctx: Context, config: PluginConfig, hooks: CatalogHooks = {}) {
   const shortlistSize = resolveShortlistSize(config.typesafe)
   // 跟列表和 HTTP 路由共用同一套位置优先级；每次执行重新解析，不能缓存注册时的目录。
   const location = () => resolveLibraryDir(config.dataDir)
-  const locate = (args: LocateArgs, exec: { agent?: { id?: string } }) => locateIn(location().dir, args, exec)
+  const locate = (args: LocateArgs, exec: { agent?: { id?: string } }) => {
+    const loc = location()
+    return locateIn(loc.dir, args, exec, sessionScopeFor(loc, config.dataDir))
+  }
   // 基准目录（profile / 环境变量 / 默认）不存在就建——与改造前「注册时 mkdir」一致（headless profile 没有路由，只靠这里）
   ensureLibraryDir(location())
+  registerCatalogTools(ctx, () => {
+    const loc = location()
+    const status = ensureLibraryDir(loc)
+    if (!status.ok) throw new Error(status.error)
+    return loc.dir
+  }, hooks, exec => {
+    const { topic, name } = locate({}, exec)
+    return { topic, name }
+  })
 
   ctx.tools.register(defineTool({
     name: 'list_papers',
@@ -236,13 +259,13 @@ export function registerTools(ctx: Context, config: PluginConfig) {
   ctx.tools.register(defineTool({
     name: 'search_paper',
     description:
-      '查论文原文和出处。通俗讲解、概括整篇时，先单独调用一次 query=":overview"，在本地一次选取摘要、方法、结果与局限。足够就直接回答。' +
+      '查论文原文和出处。用户问“这里”“这一页”且未明确引用对象时，用 query=":current" 读取当前会话可见页，省略论文参数。通俗讲解、概括整篇时，先单独调用一次 query=":overview"，在本地一次选取摘要、方法、结果与局限。足够就直接回答。' +
       '查具体细节用原文术语或章节号。每个〔引文 N.M〕对应右侧一行，只为关键判断引用最直接的一行。不要生成网址或文件路径。' +
       '论文未转录时会自动先转录。' +
       '概览只在本地选句。具体问题用关键词检索，配置了嵌入端点时可同时语义召回。',
     parameters: {
-      query: { type: 'string', required: true, description: '整篇概览填 :overview，具体问题填检索关键词，如 "backup task" 或 "locality"。' },
-      k: { type: 'integer', description: '返回片段数量，默认 5（整篇概览 6），最多 8。' },
+      query: { type: 'string', required: true, description: '当前可见页填 :current，整篇概览填 :overview，具体问题填检索关键词，如 "backup task" 或 "locality"。' },
+      k: { type: 'integer', description: '返回片段数量，默认 5（整篇概览 6，当前页 8），最多 8。' },
       ...locateParams,
     },
     output: {
@@ -315,6 +338,9 @@ export function registerTools(ctx: Context, config: PluginConfig) {
           const units = citationUnits(h.text)
           return { ...hit, units: overview ? overviewUnits(units, value.hits.length) : units }
         })
+        if (value.query.trim() === ':current') {
+          notes.push('（当前页）读者正在看第 ' + hits[0]?.page + ' 页，这里仅提供该页原文。未指定具体句子，若有歧义请读者划选。')
+        }
         if (overview) {
           const warnings = citationWarnings()
           for (const hit of hits) {
@@ -324,7 +350,7 @@ export function registerTools(ctx: Context, config: PluginConfig) {
             })
           }
           notes.push(...warnings.lines())
-          notes.push('（整篇概览）只问大意时直接回答，约 400～600 字。先单独打一个生活比方，再讲方法、代表性结果和一个局限。无需补搜例题、穷举数据或重复总结。' +
+          notes.push('（整篇概览）只问大意时直接回答，约 400～600 字。顺着作者的论证讲清问题、动机、做法、结果和限制，解释各部分为何衔接，材料不足时不猜章节。无需补搜例题、穷举数据或重复总结。' +
             '挑约 5～8 条原句，每条只用一次。把每一条忠实翻成通俗的话，紧跟该行的标记，再讲下一个要点。类比不用标。' +
             '读者点击后只看到这一行。对照专名和数字，保留原句的比较对象、条件和区间两端，不增加例子、频率或因果关系。转录丢失上下标时不要猜数字。省略号处不可引用。用户另有具体要求时按要求回答。')
         }
@@ -348,6 +374,10 @@ export function registerTools(ctx: Context, config: PluginConfig) {
     },
     execute: async (args, exec) => {
       const ref = locate(args, exec)
+      const current = args.query.trim() === ':current'
+      // 只在调用时读取一次，不能在等待转录时跟着滚动换页。
+      const visible = current && exec?.agent?.id ? hooks.readingPage?.(location().dir, exec.agent.id, ref) : undefined
+      if (current && !visible) throw new Error('无法确定当前阅读页，请读者划选原文或说明页码，不要猜测。')
       let cached = await readTranscript(ref)
       if (!cached) {
         const mineru = await resolveMineruConfig(config.mineru)
@@ -358,13 +388,27 @@ export function registerTools(ctx: Context, config: PluginConfig) {
       if (!cached) throw new Error('转录失败，无法检索')
       const { chunks, pages } = pageChunks(cached.text, cached.pages)
       const overview = args.query.trim() === ':overview'
-      const k = Math.max(1, Math.min(args.k ?? (overview ? 6 : 5), 8))
+      const k = Math.max(1, Math.min(args.k ?? (current ? 8 : overview ? 6 : 5), 8))
       const present = ({ chunk, page }: SearchHit) => {
         const hit = { chunk: chunk.index, page, text: chunk.text }
         if (page === null) return hit
         const span = pages?.find(p => p.page === page)
         const quote = span && !overview ? chunkQuote(cached.text, chunk, span, args.query) : ''
         return { ...hit, text: span ? citationContext(cached.text, chunk, span) : chunk.text, citation: `〔引文 ${chunk.index}〕`, ...(quote ? { quote } : {}) }
+      }
+      if (visible) {
+        const span = pages?.find(p => p.page === visible.page)
+        if (!span || visible.total !== cached.pageCount) {
+          throw new Error('当前页与原文页码无法可靠对应，请读者划选原文，不要猜测。')
+        }
+        const hits = chunks.filter(c => c.start >= span.start && c.end <= span.end)
+          .slice(0, k).map(chunk => present({ chunk, page: span.page, score: 0 }))
+        if (!hits.length) throw new Error('当前页没有可检索的文字，请读者提供截图或具体内容。')
+        return {
+          paper: `${ref.topic}/${ref.name}`, query: args.query, totalChunks: chunks.length, hits,
+          reranked: false, compactQuery: null,
+          embedding: { configured: (await resolveEmbedConfig(config.embed)).enabled, used: false, fromCache: false, degraded: null },
+        }
       }
       if (overview) {
         // 概览按论文结构抽取，不发嵌入或重排请求。与关键词路径共用页码、原句和展示元数据。

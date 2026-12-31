@@ -4,8 +4,8 @@
 //   <dataDir>/<专题路径>/<论文名>/<论文名>.pdf          原始 PDF
 //   <dataDir>/<专题路径>/<论文名>/<论文名>.txt          转录缓存（清洗后的全文文本）
 //   <dataDir>/<专题路径>/<论文名>/<论文名>.pages.json   页码偏移表（转录时生成，检索映射页码用）
-// 其中 <专题路径> = `A` / `A/B` / `A/B/C`（**目录即层级**，不引入元数据文件）。
-// 结构不变量：存在同名常规 PDF 或有效的 Zotero 引用侧车 ⇒ 该目录是**论文目录**，
+// 其中 <专题路径> = `A` / `A/B` / `A/B/C`（**目录即层级**，逻辑集合另存于 .paper.json）。
+// 结构不变量：存在同名常规 PDF、有效的 Zotero 引用侧车或无 PDF 的文献记录 ⇒ 该目录是**论文目录**，
 // 遍历到此为止（绝不递归进论文目录 —— 否则复跑迁移会产生 X/X/X.pdf 套娃）。
 // pdf2zh 的产物（-en / -zh / -dual）不算用户文献。
 // （问答不落盘存档——会话持久化交给 dsh 自己；pdfqa 时代的 -qa/ 目录不再读写。）
@@ -18,6 +18,7 @@ import { isAbsolute, join, resolve, extname, basename, dirname, sep } from 'node
 import { homedir } from 'node:os'
 // 破坏性原语与回收站实现（我们的加固层）：适配器只做「复用 #4 边界层 + 翻译签名/返回形状」，
 // 真正的删除/改名永远只有 library-manage 一份实现。
+import { isEntryOnly } from './paper-record.ts'
 import * as manage from './library-manage.ts'
 
 export interface PaperRef {
@@ -149,14 +150,14 @@ export function paperDir(dataDir: string, topic: string, name: string): string {
 }
 
 /**
- * 论文目录：常规 PDF 或有效的 Zotero 引用侧车；符号链接不算。
+ * 论文目录：常规 PDF、有效的 Zotero 引用侧车或无 PDF 的文献记录；符号链接不算。
  */
 export function isPaperDir(dir: string): boolean {
   const stem = basename(dir)
   try {
     if (lstatSync(join(dir, stem + '.pdf')).isFile()) return true
   } catch { /* 引用/惰性模式可以没有本地 PDF */ }
-  return hasZoteroReference(dir, stem)
+  return hasZoteroReference(dir, stem) || isEntryOnly(dir, stem)
 }
 
 // ── 写侧布局碰撞预检（评审 B/C：绝不让写操作把已有条目遮蔽成「不可见 / 不可删」） ─────────────

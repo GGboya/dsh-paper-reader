@@ -40,6 +40,7 @@ import {
   validateEntryName,
 } from './library.ts'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
+import { isEntryOnly, UUID } from './paper-record.ts'
 import { translationStoreEntryName } from './translation-versions.ts'
 import { createHash, randomBytes } from 'node:crypto'
 
@@ -306,7 +307,7 @@ export function resolveExistingTopicDir(dataDir: string, topic: unknown): string
 // 改名后笔记留在旧名下（阅读器读不到）、删除不回收、残留的 `P.notes.json` 让删专题 409
 // 而界面里已无可删文献。放在这里与 `.study.json` 同组，改名/删除自然连带。
 // `.highlights.json` = 阅读器划词高亮（src/highlights.ts），同理。
-export const PAPER_STEM_SUFFIXES = ['.pdf', '.txt', '.pages.json', '.transcript.json', '.mineru.md', '.mineru.json', '.embeddings.json', '.study.json', '.notes.json', '.highlights.json', '.zotero.json'] as const
+export const PAPER_STEM_SUFFIXES = ['.pdf', '.txt', '.pages.json', '.transcript.json', '.mineru.md', '.mineru.json', '.embeddings.json', '.study.json', '.notes.json', '.highlights.json', '.zotero.json', '.paper.json'] as const
 export const PDF2ZH_VARIANT_SUFFIXES = ['-en', '-zh', '-dual'] as const
 /** atomicTempPath(): `${path}.tmp-${pid}-${uuid.slice(0,8)}`（src/transcribe.ts）。 */
 const TMP_RE = /\.tmp-\d+-[0-9a-f]{8}$/
@@ -330,6 +331,8 @@ export function matchArtifactName(paperName: string, entry: string): boolean {
   let base = entry
   const m = TMP_RE.exec(entry)
   if (m) base = entry.slice(0, m.index)
+  const prefix = paperName + '.attachment-'
+  if (base.startsWith(prefix) && UUID.test(base.slice(prefix.length))) return true
   for (const s of PAPER_STEM_SUFFIXES) if (base === paperName + s) return true
   for (const v of PDF2ZH_VARIANT_SUFFIXES) if (base === paperName + v + '.pdf') return true
   return false
@@ -575,7 +578,7 @@ export function planPaperDelete(dataDir: string, topic: unknown, name: unknown):
   assertArtifactsContained(dataDir, paperDirAbs, files)
   // 新布局也可能只有 Zotero 引用侧车；管理文献时无需读取 Zotero 的原始 PDF。
   if (!files.some((f) => f.kind === 'pdf' && !f.symlink) &&
-      !(layout === 'folder' && hasZoteroReference(paperDirAbs, paperName))) {
+      !(layout === 'folder' && (hasZoteroReference(paperDirAbs, paperName) || isEntryOnly(paperDirAbs, paperName)))) {
     throw new ManageError('not-found', 404, `文献不存在：${paperName}.pdf`)
   }
   return {
@@ -1432,7 +1435,7 @@ function topicBlock(dataDir: string, topic: string): TrashBlock | null {
 function paperBlock(dataDir: string, topic: string, name: string, dir: string, allowReference: boolean): TrashBlock | null {
   try { validateEntryBoundary(name, 'paper') } catch { return 'bad-name' }
   if (topicBlock(dataDir, topic) !== null) return 'bad-topic'
-  return isRegularFile(join(dir, name + '.pdf')) || (allowReference && hasZoteroReference(dir, name)) ? null : 'incomplete'
+  return isRegularFile(join(dir, name + '.pdf')) || (allowReference && (hasZoteroReference(dir, name) || isEntryOnly(dir, name))) ? null : 'incomplete'
 }
 
 /** 读一个包，拆成条目。包读不了（竞态 / 权限）⇒ 当空包。 */

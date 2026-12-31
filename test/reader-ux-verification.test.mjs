@@ -2044,10 +2044,13 @@ test('VA15[契约·实现方自查②] openPaper 先 await loadFormulas 再 load
   assert.equal(R.t.eqHotEnabled(), false)
 })
 
-test('VA15b[顶栏回归] 未转录论文保留独立手动转录入口', () => {
+test('VA15b[顶栏回归] 视图菜单保留手动转录，扫描件可从提示处操作', () => {
   const button = READER_HTML.match(/<button id="transcribe-open"[^>]*>转录<\/button>/)
-  assert.ok(button, '顶栏必须有独立的「转录」按钮，不能只靠提问时自动转录')
-  assert.ok(!/tucked/.test(button[0]), '手动转录入口不得被顶栏收纳隐藏')
+  assert.ok(button, '未转录时仍可手动触发转录')
+  const menu = READER_HTML.split('<div id="view-menu"')[1].split('</div>')[0]
+  assert.ok(menu.includes(button[0]))
+  assert.ok(SCRIPT_SRC.includes("banner.appendChild($('transcribe-open'))"))
+  assert.ok(SCRIPT_SRC.includes("$('view-menu').appendChild($('transcribe-open'))"))
   const open = READER_HTML.slice(READER_HTML.indexOf('async function openPaper'), READER_HTML.indexOf('async function refreshZhState'))
   assert.match(open, /currentHasTranscript = Boolean\(meta\.hasTranscript\)/, '按钮显隐必须跟随当前论文的真实转录状态')
   assert.match(open, /openingPaper = false;\s+syncTranscribeButton\(\)/, '元信息与首屏就绪后必须恢复手动入口')

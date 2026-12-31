@@ -47,7 +47,7 @@
   #bar.focused .bar-tools { display: contents; }
   #bar.focused .bar-tools > :not(.zoom-set) { display: none; }
   #bar.focused .zoom-set { grid-area: zoom; justify-self: end; margin-top: 0; }
-  #bar.focused .bar-info > :is(#theme-toggle,#cfg-open,#ver) { display: none; }
+  #bar.focused .bar-info > :is(#theme-toggle,#cfg-open) { display: none; }
   @media (max-width: 800px) {
     #bar.focused {
       grid-template-columns: minmax(0,1fr) auto;
@@ -101,7 +101,6 @@
   #bar #view-menu-btn:hover { box-shadow: inset 0 0 0 1px var(--accent); }
   #bar #theme-toggle { font-family: Georgia,serif; font-weight: 600; font-size: 16px; }
   #bar #eq-toggle { padding-inline: 6px; }
-  #bar #ver { margin-right: 5px; }
   .zoom-set { background: color-mix(in srgb, var(--bg) 78%, var(--panel)); border-radius: 8px; gap: 0; }
   .zoom-set #zoom-label { font-size: 12px; font-variant-numeric: tabular-nums; color: var(--text); font-weight: 550; line-height: 26px; }
   #bar .zoom-set .tbtn:enabled:hover { background: var(--panel); box-shadow: 0 1px 4px #12274920; }
@@ -159,7 +158,6 @@
   #pdf-path { flex: 0 1 auto; min-width: 0; max-width: 34%; padding: 0; border: none; background: none; color: var(--text-2); font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
   #pdf-path:hover { color: var(--accent); }
   /* 窄列（<560px）：版本号让位——它只是排障辅助信息 */
-  @media (max-width: 560px) { #ver { display: none; } }
 
   /* ---------- PDF 区 ---------- */
   /* #split-wrap 是分屏（模式 B）的两列行容器：非分屏时只有原文列，行为与改造前一致。
@@ -474,10 +472,9 @@
   .note-item .ni-hl[data-hl="pink"] { background: #ff78aa; }
 
   /* ---------- 划词工具栏与提问框 ---------- */
-  #ask-scope-row { display: flex; align-items: center; gap: 6px; margin: 2px 0 4px; font-size: 12px; color: var(--text-2); }
-  #ask-scope-label { flex: none; white-space: nowrap; }
-  #ask-scope-row select { font: inherit; font-size: 12px; padding: 2px 4px; border: 1px solid var(--border); border-radius: 5px; background: var(--panel); color: var(--text); max-width: 60%; }
-  #ask-scope-hint { flex: 1; min-width: 0; opacity: .75; font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #ask-scope-row { display: flex; align-items: center; margin-right: auto; }
+  #ask-scope { width: 66px; font-size: 12px; padding: 4px; border: 1px solid var(--border); border-radius: 6px; background: var(--panel); color: var(--text-2); }
+  #ask-scope.topic { width: 152px; color: var(--accent); border-color: var(--accent); }
   #cfg-pop hr { border: none; border-top: 1px solid var(--border); margin: 12px 0 8px; }
   #cfg-theme-hint { font-size: 11.5px; color: var(--text-2); line-height: 1.5; margin-top: 4px; }
   #ask-pop { position: fixed; z-index: 50; display: none; background: var(--panel); border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 6px 24px rgba(0,0,0,.16); padding: 10px; width: 320px; }
@@ -619,7 +616,8 @@
   .cfg-empty { padding: 14px; border: 1px dashed var(--border); border-radius: 7px; color: var(--text-2); font-size: 11px; line-height: 1.6; text-align: center; }
   #cfg-scope { padding: 0 16px 13px; color: var(--text-2); font-size: 11px; line-height: 1.5; text-align: center; }
   #generate-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; }
-  #generate-hint { font-size: 12px; color: var(--text-2); line-height: 1.55; }
+  #generate-model { overflow-wrap: anywhere; font-size: 13px; line-height: 1.5; }
+  #generate-hint { margin-top: 6px; font-size: 12px; color: var(--text-2); line-height: 1.55; }
   @media (max-width: 520px) { #cfg-provider-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .cfg-modes { flex-direction: column; } }
 
   #toast { position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%); background: rgba(30,30,30,.92); color: #fff; padding: 8px 16px; border-radius: 8px; font-size: 13px; display: none; z-index: 99; max-width: 70%; }
@@ -715,7 +713,6 @@
   <div class="bar-info">
   <button id="theme-toggle" class="tbtn" title="PDF 深色模式：跟随 dsh 主题（点击调整清晰度和深色模式）">A</button>
   <button id="cfg-open" class="tbtn" title="翻译端点设置" data-icon="settings"></button>
-  <span id="ver" title="插件版本">__DPR_VERSION__</span>
   <button id="focus-notes" class="tbtn" data-icon="note" aria-label="笔记与高亮" title="笔记与高亮">笔记</button>
   <button id="focus-toggle" class="tbtn" data-icon="focus" title="专注阅读，收起工具栏" aria-label="专注阅读" aria-pressed="false"></button>
   </div>
@@ -732,8 +729,7 @@
   <!-- 语言视图收纳（17 控件 → 分组）：原文/中文/对照/分屏 四态 + 重译 → 「视图」下拉。
        原按钮 DOM 保留（.tucked 隐藏）——菜单项转发它们的 click，状态机零改动。
        「同步滚动」仍按原逻辑仅在分屏下出现（见其原注释）。 -->
-  <button id="view-menu-btn" class="tbtn" aria-controls="view-menu" aria-expanded="false" title="语言视图：原文 / 中文 / 对照 / 分屏 / 重新翻译">视图：原文 ▾</button>
-  <button id="transcribe-open" class="tbtn" style="display:none" title="提问时会自动转录，也可以现在转录（MinerU 关闭时用 pdf.js）">转录</button>
+  <button id="view-menu-btn" class="tbtn" aria-controls="view-menu" aria-expanded="false" title="语言视图：原文 / 中文 / 对照 / 分屏 / 重新翻译 / 转录">视图：原文 ▾</button>
   <button id="zh-toggle" class="tbtn tucked" title="切换中文译文（没有译文时可生成）" style="display:none" data-icon="translate"></button>
   <button id="dual-toggle" class="tbtn tucked" title="用 babeldoc 的中英对照 PDF（模式 A）" style="display:none" data-icon="columns">对照</button>
   <button id="split-toggle" class="tbtn tucked" title="原文与中文版并排同步滚动（模式 B）" style="display:none" data-icon="split">分屏</button>
@@ -767,6 +763,7 @@
   <hr>
   <button data-act="versions">译文版本…</button>
   <button data-act="regen">新建翻译版本…</button>
+  <button id="transcribe-open" class="tbtn" style="display:none" title="提问时会自动转录，也可以现在转录（MinerU 关闭时用 pdf.js）">转录</button>
 </div>
 
 <div id="main">
@@ -884,15 +881,6 @@
 <div id="ask-pop">
   <div class="pop-grip" id="ask-grip" title="拖动移动气泡"></div>
   <div id="ask-quote"></div>
-  <!-- 提问范围（方案 §B3.3 入口 1）：默认「本篇」＝改造前行为；「所在专题」会带上整棵子专题的目录内容 -->
-  <div id="ask-scope-row">
-    <label id="ask-scope-label" for="ask-scope">范围</label>
-    <select id="ask-scope" title="提问时只提供该范围内的目录内容">
-      <option value="paper">本篇（默认）</option>
-      <option value="topic">所在专题（含子专题）</option>
-    </select>
-    <span id="ask-scope-hint">范围外内容不会提供给模型</span>
-  </div>
   <textarea id="ask-input" rows="2" aria-label="提问内容" placeholder="围绕选中内容提问…"></textarea>
   <div class="selection-tools" role="group" aria-label="选区操作">
     <!-- 高亮调色板：只对文字选区出现（扫描件没有文本层，画不出色带） -->
@@ -908,6 +896,12 @@
       <button id="ask-note" style="display:none" title="给这段文字加一条笔记">笔记</button>
       <button id="ask-find" style="display:none" title="在全文里查找这段文字">查找</button>
       <button id="ask-expand" aria-controls="ask-input" title="引用选中文字提问">提问</button>
+      <div id="ask-scope-row">
+        <select id="ask-scope" aria-label="提问范围" title="提问范围">
+          <option value="paper">本篇</option>
+          <option value="topic">所在专题（含子专题）</option>
+        </select>
+      </div>
       <button id="ask-cancel">取消</button>
       <button id="ask-send">发送</button>
     </div>
@@ -923,7 +917,7 @@
 </div>
 
 <div id="cfg-pop" data-mode="follow">
-  <div id="cfg-head"><h3>全文翻译模型</h3><button id="cfg-cancel" title="关闭" aria-label="关闭">✕</button></div>
+  <div id="cfg-head"><h3>全文翻译模型</h3><span id="ver" title="插件版本">__DPR_VERSION__</span><button id="cfg-cancel" title="关闭" aria-label="关闭">✕</button></div>
   <div id="cfg-hint">生成中文版与划词翻译共用。默认跟随 Harness；专用配置只作用于翻译，不改变宿主模型设置。</div>
   <div class="cfg-modes" role="radiogroup" aria-label="翻译模型来源">
     <button id="cfg-follow" class="cfg-mode selected" role="radio" aria-checked="true"><span class="cfg-radio"></span><span><span class="cfg-mode-name">跟随 Harness <small>默认</small></span><span class="cfg-desc">与 Harness 当前模型保持一致</span></span></button>
@@ -985,10 +979,10 @@
 </div>
 
 <div id="generate-pop">
-  <h3>选择翻译模型</h3>
-  <div id="generate-hint">本次整篇翻译使用哪个已保存端点？Key 只会显示掩码。</div>
-  <label for="generate-endpoint">模型 / API Key</label>
-  <select id="generate-endpoint"></select>
+  <h3 id="generate-title">翻译全文</h3>
+  <div id="generate-model"></div>
+  <select id="generate-endpoint" aria-label="本次翻译模型"></select>
+  <div id="generate-hint">论文内容将发送给所选模型，可能产生费用。</div>
   <div id="generate-actions">
     <button id="generate-manage" class="tbtn">管理端点</button>
     <button id="generate-cancel" class="tbtn">取消</button>
@@ -1334,7 +1328,12 @@ function askScopeMode() {
 }
 function setAskScopeMode(mode) {
   try { localStorage.setItem(askScopeKey(), mode); } catch (e) { /* 忽略 */ }
-  const sel = $('ask-scope'); if (sel) sel.value = mode;
+  const sel = $('ask-scope');
+  if (sel) {
+    sel.value = mode;
+    sel.classList.toggle('topic', mode === 'topic');
+    sel.title = mode === 'topic' ? '提问范围包括本专题及所有子专题' : '只问这篇论文，点击可改为所在专题';
+  }
 }
 $('ask-scope').onchange = () => setAskScopeMode($('ask-scope').value);
 
@@ -1349,7 +1348,8 @@ $('status').style.cursor = 'pointer';
 $('status').onclick = () => $('pdf-path').click();
 
 let current = null;        // { topic, name }
-let currentHasTranscript = null; // null=元信息未回；false=未转录（顶栏显示手动「转录」入口）
+let currentLibraryId = null;
+let currentHasTranscript = null; // null=元信息未回；false=菜单可手动转录
 let zhState = { zh: false, dual: false, busy: false, activeId: null };
 // null = 跟随服务端当前版本；vN = 只预览历史版本，不改变 activeId。
 let selectedVersion = null;
@@ -1513,8 +1513,12 @@ async function openPaper(topic, name, opts = {}) {
   citationVisit = null;
   exitScannedView();
   openingPaper = true;
+  closeGeneratePop();
+  closeCfgPop();
+  postToParent({ type: 'dpr:viewport' });
   // P2：打开/切换文献后先留出静默窗，别让译文预取在这段里挤进来
   preloadNotBefore = Date.now() + PRELOAD_GRACE_MS;
+  currentLibraryId = null;
   currentHasTranscript = null;
   syncTranscribeButton();
   globalThis.dprDesk?.reset();
@@ -1545,8 +1549,9 @@ async function openPaper(topic, name, opts = {}) {
   $('status').textContent = '加载 PDF…';
   const q = `topic=${encodeURIComponent(topic)}&name=${encodeURIComponent(name)}`;
   const meta = await api('/paper?' + q);
+  currentLibraryId = meta.libraryId;
   currentHasTranscript = Boolean(meta.hasTranscript);
-  statusMeta = meta.hasTranscript ? name : `${name} · 未转录`;
+  statusMeta = name;
   $('status').textContent = statusMeta;
   // 文件路径：不再占顶栏一行——挂在 #status 的 title（悬停可见）+ 点击 #status 复制；
   // #pdf-path 按钮 tucked 隐藏，textContent 仍作为路径的唯一载体（复制逻辑读它）
@@ -1618,6 +1623,7 @@ async function openPaper(topic, name, opts = {}) {
   else consumeRestore(); // 接着上次读到的位置（首帧没画出来时它会先留着，等补画再落地）
   openingPaper = false;
   syncTranscribeButton();
+  postToParent({ type: 'dpr:viewport' });
   schedulePreload();
 }
 
@@ -3472,7 +3478,7 @@ function updateViewButtons() {
   dt.classList.toggle('active', viewMode === 'dual');
   dt.disabled = zhState.busy || !hasDual;
   dt.title = zhState.busy ? (zhState.phase || '翻译进行中…')
-    : !hasDual ? '还没有中英对照版，先用「中」生成（babeldoc，需要几分钟）'
+    : !hasDual ? '还没有中英对照版，先点「翻译全文为中文」（babeldoc，需要几分钟）'
     : viewMode === 'dual' ? '当前：中英对照（模式 A），点击回到原文'
     : '用 babeldoc 的中英对照 PDF（模式 A）';
 
@@ -3480,7 +3486,7 @@ function updateViewButtons() {
   st.classList.toggle('active', splitOn);
   st.disabled = zhState.busy || !hasZh;
   st.title = zhState.busy ? (zhState.phase || '翻译进行中…')
-    : !hasZh ? (hasDual ? '需先生成中文版（模式 B 用 -zh.pdf 与原文并排）' : '还没有中文版，先用「中」生成（babeldoc，需要几分钟）')
+    : !hasZh ? (hasDual ? '需先生成中文版（模式 B 用 -zh.pdf 与原文并排）' : '还没有中文版，先点「翻译全文为中文」（babeldoc，需要几分钟）')
     : splitOn ? '当前：分屏对照（模式 B），点击回到原文'
     : '原文与中文版并排同步滚动（模式 B）';
 
@@ -3592,10 +3598,12 @@ function endpointDisplay(e) {
 }
 function closeGeneratePop() { $('generate-pop').style.display = 'none'; }
 async function openGeneratePop(force) {
-  generateForce = force;
+  const paper = current;
   let cfg;
   try { cfg = await api('/translate/config'); }
   catch (e) { toast('读取翻译端点失败：' + e.message, 8000); return; }
+  if (!paper || paper !== current || openingPaper) return;
+  generateForce = force;
   generateEndpoints = (cfg.endpoints || []).filter((e) => e.complete);
   if (!generateEndpoints.length) {
     cfgRetryForce = force;
@@ -3610,6 +3618,12 @@ async function openGeneratePop(force) {
     sel.appendChild(opt);
   }
   sel.value = generateEndpoints.some((e) => e.id === cfg.activeId) ? cfg.activeId : generateEndpoints[0].id;
+  $('generate-title').textContent = force ? '新建翻译版本' : '翻译全文';
+  const single = generateEndpoints.length === 1;
+  sel.hidden = single;
+  const label = $('generate-model');
+  label.hidden = !single;
+  label.textContent = single ? endpointDisplay(generateEndpoints[0]) : '';
   const pop = $('generate-pop');
   pop.style.display = 'block';
   pop.style.left = Math.max(8, (window.innerWidth - pop.offsetWidth) / 2) + 'px';
@@ -3629,17 +3643,21 @@ $('generate-manage').onclick = () => {
 
 // 生成/新版本共用：force=true 时旧版本保持可读；成功后服务端自动切换 activeId。
 async function startGenerate(force, endpointId) {
+  const paper = current;
+  if (!paper || openingPaper) return;
   try {
     const r = await api('/zh/generate', {
       method: 'POST', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ ...current, ...(force ? { force: true } : {}), ...(endpointId ? { endpointId } : {}) }),
     });
+    if (current !== paper) return;
     const m = zhState.model ? `（${zhState.model}）` : '';
     toast(r.firstRun
       ? '首次使用：正在自动安装翻译引擎（uv + Python + babeldoc，约几分钟），装完自动开始翻译…'
       : (force ? `开始创建新翻译版本${m}，当前版本保留…` : `开始生成中文版${m}（约几分钟）…`), 6000);
   } catch (e) {
-    // 没配端点 → 直接弹配置表单；填好保存后自动回来重试（记住是不是重翻）
+    if (current !== paper) return;
+    // 保存配置后回到本次翻译确认，保留新建版本的选择。
     if (e.code === 'no-endpoint') { cfgRetryForce = force; openCfgPop(true); return; }
     if (e.code === 'endpoint-not-found') { toast(e.message, 6000); await openGeneratePop(force); return; }
     toast(e.message, 8000); return;
@@ -4106,11 +4124,13 @@ $('cfg-delete').onclick = async () => {
 };
 
 async function openCfgPop(retryGenerate) {
+  const paper = current;
   $('theme-pop').style.display = 'none';
   cfgRetryGenerate = Boolean(retryGenerate);
   let cfg;
   try { cfg = await api('/translate/config'); }
   catch (e) { toast('读取配置失败：' + e.message, 8000); return; }
+  if (current !== paper) return;
   cfgData = cfg;
   cfgOptions = cfg.options || { splitTokens: 100000, maxOutputTokens: 32768, qps: 16 };
   cfgEndpoints = (cfg.endpoints || []).filter((e) => e.source !== 'harness');
@@ -4147,7 +4167,7 @@ $('cfg-follow').onclick = async () => {
     await api('/translate/config/selection', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: 'harness' }) });
     closeCfgPop();
     await refreshZhState();
-    if (retry) startGenerate(force, 'harness');
+    if (retry) await openGeneratePop(force);
     else if (retryTr) translateSelection();
     else toast('已恢复为跟随 Harness，自定义配置已保留');
   } catch (e) { cfgMessage(e.message, false); } finally { cfgBusy = ''; }
@@ -4176,7 +4196,7 @@ async function saveCfg(saveAsNew, modelOverride) {
   } finally { cfgBusy = ''; }
   closeCfgPop();
   await refreshZhState();
-  if (retry) startGenerate(force, saved.id);
+  if (retry) await openGeneratePop(force);
   else if (retryTr) translateSelection();
   else toast('翻译模型已保存，仅影响翻译');
 }
@@ -4457,13 +4477,15 @@ async function docLooksScanned(doc) {
 }
 
 const SCAN_TITLE = '扫描件：只能查看';
-const SCAN_MSG = '这篇 PDF 没有文本层，只能按原样查看；选词提问、笔记、全文查找与翻译在此视图不可用。如需 OCR，可在「设置 → 论文伴读」启用 MinerU 后点顶栏「转录」。';
+const SCAN_MSG = '这篇 PDF 没有文本层，只能按原样查看；选词提问、笔记、全文查找与翻译在此视图不可用。如需 OCR，可在「设置 → 论文伴读」启用 MinerU 后点此处的「转录」。';
 
 /** 进入扫描件查看态：Web 与客户端统一走 pdf.js 画页（纯 JS 图像解码），只显示提示、禁用文本功能。 */
 function enterScannedView(url) {
   const banner = $('scan-banner');
   if (!banner) return;
   scannedPdfMode = true;
+  // 扫描件没有语言视图菜单，手动 OCR 入口随提示显示。
+  banner.appendChild($('transcribe-open'));
   document.body.classList.add('dpr-scan');
   banner.classList.add('on');
   $('scan-title').textContent = SCAN_TITLE;
@@ -4477,6 +4499,7 @@ function enterScannedView(url) {
 function exitScannedView() {
   if (!scannedPdfMode) return;
   scannedPdfMode = false;
+  $('view-menu').appendChild($('transcribe-open'));
   document.body.classList.remove('dpr-scan');
   $('scan-banner').classList.remove('on');
 }
@@ -6371,6 +6394,7 @@ function updatePager() {
   if (document.activeElement !== input) input.value = total ? curPage : '';
   $('page-prev').disabled = pageMode === 'paged' && curPage <= 1;
   $('page-next').disabled = pageMode === 'paged' && curPage >= total;
+  if (typeof postToParent === 'function') postToParent({ type: 'dpr:viewport' });
   schedulePosSave(); // 页码变了（翻页 / 滚动跨页 / 跳转）：顺手把阅读位置落盘
 }
 
@@ -7057,7 +7081,7 @@ $('transcribe-open').onclick = async () => {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       // 与公式面板的重转录共用后端选择：local/cloud 走 MinerU，off 走 pdf.js；
-      // 顶栏入口只在无缓存时出现，因此不强制覆盖已有转录。
+      // 手动入口只在无缓存时出现，因此不强制覆盖已有转录。
       body: JSON.stringify({ ...ref, force: false, source: 'auto' }),
     });
     if (!samePaper()) return;
@@ -7146,6 +7170,8 @@ function syncViewMenu() {
     el.disabled = !!disabled;
     if (title) el.title = title;
   }
+  const zhEl = $('view-menu').querySelector('[data-act="zh"]');
+  if (zhEl) zhEl.textContent = !zhState.zh && !zhState.dual ? '翻译全文为中文…' : '中文（纯译文）';
   const origEl = $('view-menu').querySelector('[data-act="orig"]');
   if (origEl) origEl.classList.toggle('active', label === '原文');
   // 重译：与 refreshZhState 的 canRegen 同判据（有译文且空闲）
@@ -8102,6 +8128,7 @@ function updateSyncToggle() {
 /** 唯一写入口（按钮点击 / 设置面板的 storage 事件都走这里）：落持久化 → 刷新控件 → 打开时立刻对齐。 */
 function setSyncScroll(on, { persist = true, realign = true } = {}) {
   syncScroll = !!on;
+  if (typeof postToParent === 'function') postToParent({ type: 'dpr:viewport' });
   if (persist) persistSyncPref();
   updateSyncToggle();
   if (syncScroll && realign) {
@@ -8405,8 +8432,14 @@ async function bootstrap() {
     $('empty').innerHTML = '文献库为空。<br>在左侧文献库树上传 PDF 或新建专题即可开始。';
     return;
   }
+  const available = lib.papers.filter(p => !p.entryOnly && !p.catalogError);
+  if (!available.length && lib.papers.length) {
+    $('empty').style.display = 'block';
+    $('empty').textContent = '还没有可阅读的原文。点击文献库里标有「补原文」的论文，选择 PDF 即可。';
+    return;
+  }
   let target = null;
-  if (pTopic && pName && lib.papers.some((p) => p.topic === pTopic && p.name === pName)) target = { topic: pTopic, name: pName };
+  if (pTopic && pName && available.some((p) => p.topic === pTopic && p.name === pName)) target = { topic: pTopic, name: pName };
   else if (pDoc || (pPage && pTopic && pName)) {
     $('empty').style.display = 'block';
     $('empty').textContent = pDoc ? '找不到标注对应的论文，请检查文献库、专题或论文名称是否已更改。' : '找不到引用的论文，请检查专题和篇名。';
@@ -8414,8 +8447,8 @@ async function bootstrap() {
   }
   else {
     const last = JSON.parse(localStorage.getItem('dpr.last') || 'null');
-    if (last && lib.papers.some((p) => p.topic === last.topic && p.name === last.name)) target = last;
-    else target = lib.papers[0];
+    if (last && available.some((p) => p.topic === last.topic && p.name === last.name)) target = last;
+    else target = available[0];
   }
   if (target) {
     current = target;               // 范围记忆的键带 topic/name（避免跨论文串味）
@@ -8526,6 +8559,10 @@ window.addEventListener('message', (e) => {
 
 window.dpr = {
   version: document.getElementById('ver').textContent,
+  readingPage: () => {
+    if (!current || openingPaper || pendingRestore || !pdfDoc || (viewMode === 'split' && !syncScroll)) return null;
+    return { libraryId: currentLibraryId, topic: current.topic, name: current.name, page: curPage, total: pdfDoc.numPages };
+  },
   openPaper: (topic, name, page, q) => openPaper(topic, name, { page, q }),
   jumpToPage,
   // 伴读会话的跳转链接用：当前文档里原地跳转，不重载 —— 用户正在看中文版就落在中文版；

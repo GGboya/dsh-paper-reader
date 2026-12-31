@@ -54,7 +54,7 @@ dsh plugin --profile web add @ggboy123/dsh-paper-reader@latest
 
 ## 在原来的版面读中文
 
-打开论文，在顶栏选 **视图 → 中文**。首次使用时，插件会准备 BabelDOC 引擎并翻译整篇 PDF。翻译默认跟随 Harness 当前模型，原文件保留。完成后，切回英文就能核对图注、公式和专业术语。
+打开论文，选 **视图 → 翻译全文为中文**，确认模型和费用提示后点 **开始翻译**。首次使用时，插件会准备 BabelDOC 引擎并翻译整篇 PDF。翻译默认跟随 Harness 当前模型，原文件保留。完成后，切回英文就能核对图注、公式和专业术语。
 
 需要改善目录、封面、术语列表或中文强调字形时，可查看 [BabelDOC 可选补丁与 PDF 对比](docs/evidence/babeldoc/README.md)。默认安装流程不变。
 
@@ -71,11 +71,14 @@ dsh plugin --profile web add @ggboy123/dsh-paper-reader@latest
 
 ## 按专题整理论文
 
-- **从待读到归档**。先把 PDF 放进「待读」，再建「自然语言处理 → 长文本」这样的多级专题。论文可直接**拖到别的专题**，译文、笔记和高亮一起移动，旧对话保留在原位置。移动整个专题请用菜单里的「移动到…」。
+- **从待读到归档**。先把 PDF 放进「待读」，再建「自然语言处理 → 长文本」这样的多级专题。论文可直接**拖到别的专题**，译文、笔记和高亮一起移动，新上传论文的对话也能一起移动，早期按路径创建的对话保留在原位置。移动整个专题请用菜单里的「移动到…」。
 - **接着上次读**。按论文名、专题路径或阅读状态筛选。阅读器会记住每篇论文读到哪。侧栏用紧凑的百分比显示进度，按当前页除以总页数计算。
+- **交给 Agent 整理**。没在读论文时，单独上传一份 PDF 就会打开。批量上传不会切走当前论文。需要参考文献时，直接说「根据原文为这篇论文生成 BibTeX，查不到的留空」。Agent 可以核对 PDF 首页，修改文献库或分享单篇文字笔记前会请求授权。高亮不会提供给模型。
 - **从 Zotero 导入**。启动 Zotero 并启用本地 API，集合会映射为专题。插件只读访问，默认引用原 PDF，也可在首次使用时复制或导入时立即复制。
 
 ## AI 说耗时增加了 44%，依据在哪？
+
+想先听总结，可以直接问「作者是怎么一步步展开论证的？」。读到有疑问的地方，也可以在同篇对话里问「这里为什么要这样做？」。Agent 可以按当前可见页查原文。要问某句话，划选后点 **提问** 更准确。
 
 打开 [MapReduce 论文](https://research.google/pubs/mapreduce-simplified-data-processing-on-large-clusters/)，在右侧对话框直接问，无需切换预设。
 
@@ -101,7 +104,7 @@ dsh plugin --profile web add @ggboy123/dsh-paper-reader@latest
 <summary><strong>备份、迁移与文件清单</strong></summary>
 
 - **备份文献库**时复制整个数据目录。只引用的 Zotero 原件需另行备份。阅读位置与书签保存在当前客户端，聊天历史由 dsh 管理，切换存储位置后旧对话不会自动关联到新位置。
-- **每篇论文的文件**包括 `<文献>.pdf`、`.txt`、`.pages.json`、`.transcript.json`、`.mineru.md`、`.mineru.json`、`.embeddings.json`、`.study.json`、`.notes.json`、`.highlights.json`、`.zotero.json`，以及译文变体 `<文献>-en.pdf`、`-zh.pdf`、`-dual.pdf` 和译文版本目录 `.translations/`。实际文件取决于使用过的功能。
+- **每篇论文的文件**包括 `<文献>.pdf`、`.txt`、`.pages.json`、`.transcript.json`、`.mineru.md`、`.mineru.json`、`.embeddings.json`、`.study.json`、`.notes.json`、`.highlights.json`、`.zotero.json`、`.paper.json`、`.attachment-<UUID>`，以及译文变体 `<文献>-en.pdf`、`-zh.pdf`、`-dual.pdf` 和译文版本目录 `.translations/`。实际文件取决于使用过的功能。
 - **删除论文**会将相关文件一起移入库内的 `.trash/`，保留聊天历史。运行中会话或翻译任务占用论文时，请先等任务结束。
 - **删除专题**时，脚本、图片等其他文件默认留在原目录，侧栏会隐藏这些目录。勾选「同时将其他文件移入回收站」后，可从回收站一次恢复整个专题。
 - **插件端点凭据**保存在 `$DSH_HOME/.dsh-paper-reader/`，文件权限为 `0600`，界面只显示掩码。

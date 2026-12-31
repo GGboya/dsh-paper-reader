@@ -20,6 +20,9 @@
 //   · 溯源：落 `<论文>.zotero.json`（key/version/DOI/附件 key/路径），
 //     供 UI 与后续「重新导入/更新」判断，也是「这条论文从哪来」的答案。
 
+import { collectDetails } from './zotero-details.ts'
+import { prepareTopic, zoteroFields } from './catalog.ts'
+import { isEntryOnly, newRecord, storeRecord } from './paper-record.ts'
 import { constants, copyFileSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { mkdir as mkdirAsync, readFile as readFileAsync, writeFile as writeFileAsync } from 'node:fs/promises'
 import { basename, dirname, extname, join } from 'node:path'
@@ -29,7 +32,6 @@ import {
   caseVariantCollisions,
   encodedEscapeError,
   flatArtifactNames,
-  isPaperDir,
   MAX_TOPIC_DEPTH,
   MAX_TOPIC_SEG,
   readZoteroSidecarAt,
@@ -234,6 +236,14 @@ export interface ZoteroItem {
   title: string
   date: string
   doi: string
+  venue?: string
+  abstract?: string
+  volume?: string
+  issue?: string
+  pages?: string
+  publisher?: string
+  isbn?: string
+  url?: string
   creators: string[]
   collections: string[]
   tags: string[]
@@ -250,6 +260,17 @@ interface RawItem {
     title?: unknown
     date?: unknown
     DOI?: unknown
+    publicationTitle?: string
+    conferenceName?: string
+    abstractNote?: string
+    proceedingsTitle?: string
+    bookTitle?: string
+    volume?: string
+    issue?: string
+    pages?: string
+    publisher?: string
+    ISBN?: string
+    url?: string
     creators?: unknown
     collections?: unknown
     tags?: unknown
@@ -284,6 +305,7 @@ export function normalizeItem(raw: RawItem): ZoteroItem | null {
   const tags = Array.isArray(data.tags)
     ? (data.tags as Array<{ tag?: unknown }>).map((t) => (typeof t?.tag === 'string' ? t.tag : '')).filter(Boolean)
     : []
+  const venue = data.publicationTitle || data.conferenceName || data.proceedingsTitle || data.bookTitle
   const fast = raw?.links?.attachment
   let attachment: ZoteroPdfAttachment | null = null
   if (data.itemType === 'attachment' && isPdfAttachment(data)) {
@@ -304,6 +326,14 @@ export function normalizeItem(raw: RawItem): ZoteroItem | null {
     itemType: typeof data.itemType === 'string' ? data.itemType : 'unknown',
     title,
     date: typeof data.date === 'string' ? data.date : '',
+    ...(venue ? { venue } : {}),
+    ...(data.volume ? { volume: data.volume } : {}),
+    ...(data.issue ? { issue: data.issue } : {}),
+    ...(data.pages ? { pages: data.pages } : {}),
+    ...(data.publisher ? { publisher: data.publisher } : {}),
+    ...(data.ISBN ? { isbn: data.ISBN } : {}),
+    ...(data.url ? { url: data.url } : {}),
+    ...(data.abstractNote ? { abstract: data.abstractNote } : {}),
     doi: typeof data.DOI === 'string' ? data.DOI : '',
     creators,
     collections,
@@ -314,7 +344,13 @@ export function normalizeItem(raw: RawItem): ZoteroItem | null {
 
 /** 子条目（附件）列表；只返回 PDF。 */
 export async function listPdfChildren(itemKey: string): Promise<ZoteroPdfAttachment[]> {
-  const raw = await getList(`/users/0/items/${encodeURIComponent(itemKey)}/children`)
+  return parsePdfChildren(await listChildren(itemKey))
+}
+
+function listChildren(key: string) {
+  return getList('/users/0/items/' + encodeURIComponent(key) + '/children')
+}
+function parsePdfChildren(raw: unknown[]) {
   const out: ZoteroPdfAttachment[] = []
   for (const child of raw as Array<{ key?: unknown; data?: { contentType?: unknown; filename?: unknown; linkMode?: unknown } }>) {
     const key = typeof child?.key === 'string' ? child.key : ''
@@ -334,10 +370,10 @@ export async function listPdfChildren(itemKey: string): Promise<ZoteroPdfAttachm
  * 否则在子条目里挑第一个 PDF——但跳过本插件/翻译工具生成的 `-zh/-en/-dual` 变体，
  * 避免把中文对照版当成原文导入。
  */
-export async function pickPdfAttachment(item: ZoteroItem): Promise<ZoteroPdfAttachment | null> {
+export async function pickPdfAttachment(item: ZoteroItem, children?: unknown[]): Promise<ZoteroPdfAttachment | null> {
   const isVariant = (a: ZoteroPdfAttachment) => /-(?:zh|en|dual)\.pdf$/i.test(a.filename)
   if (item.itemType === 'attachment') return item.attachment && !isVariant(item.attachment) ? item.attachment : null
-  const candidates = await listPdfChildren(item.key)
+  const candidates = children ? parsePdfChildren(children) : await listPdfChildren(item.key)
   if (item.attachment?.key) {
     const exact = candidates.find((c) => c.key === item.attachment!.key)
     if (exact && !isVariant(exact)) return exact
@@ -465,7 +501,7 @@ export interface ZoteroImportPlanEntry {
   item: ZoteroItem
   topicPath: string
   paperName: string
-  attachment: ZoteroPdfAttachment
+  attachment: ZoteroPdfAttachment | null
 }
 
 export interface ZoteroImportPlanSkip {
@@ -489,6 +525,7 @@ export function planImport(args: {
   topicPaths: ReadonlyMap<string, string>
   /** 目标是否已有同名论文（按专题+论文名） */
   existsPaper: (topicPath: string, paperName: string) => boolean
+  includeDetails?: boolean
   includeUnfiled?: boolean | undefined
   unresolvedAttachments: ReadonlyMap<string, ZoteroPdfAttachment | null>
 }): ZoteroImportPlan {
@@ -507,7 +544,7 @@ export function planImport(args: {
       seenItems.add(item.key)
       const picked = args.unresolvedAttachments.get(item.key)
       const attachment = picked === undefined ? item.attachment : picked
-      if (!attachment) {
+      if (!attachment && (!args.includeDetails || ['attachment', 'note', 'annotation'].includes(item.itemType))) {
         skipped.push({ title: item.title, reason: '条目没有 PDF 附件', code: 'no-pdf' })
         continue
       }
@@ -537,24 +574,6 @@ export interface ZoteroImportResult {
   errors: Array<{ title: string; message: string }>
 }
 
-/** 沿专题逐段验证：不能把旧平铺论文遮住，也不能写进符号链接或论文目录。 */
-function prepareTopic(root: string, topic: string): string {
-  let parent = root
-  for (const [index, segment] of topic.split('/').entries()) {
-    const dir = join(parent, segment)
-    const entry = lstatSync(dir, { throwIfNoEntry: false })
-    const clash = caseVariantCollisions(parent, segment)
-    if (clash.length) throw new Error(`专题与现有条目大小写冲突：${clash.join('、')}`)
-    if (index > 0 && (flatArtifactNames(parent, segment).length || (entry?.isDirectory() && isPaperDir(dir)))) {
-      throw new Error(`专题与现有论文冲突：${segment}`)
-    }
-    if (entry && !entry.isDirectory()) throw new Error(`专题路径不是普通目录：${segment}`)
-    if (!entry) mkdirSync(dir)
-    parent = dir
-  }
-  return parent
-}
-
 /**
  * 执行导入：按模式保存 PDF 或引用，再写溯源 sidecar。状态只通过返回值/onProgress 传递。
  * 失败逐条记录（不中断整批）；落盘失败会回滚刚建的论文目录。
@@ -563,6 +582,7 @@ export async function importFromZotero(opts: {
   rootDir: string
   collections?: readonly string[]
   includeUnfiled?: boolean
+  includeDetails?: boolean
   /** 导入方式（引用/惰性/复制）；省略时按默认设置（reference）。 */
   mode?: ZoteroImportMode
   existsPaper: (topicPath: string, paperName: string) => boolean
@@ -591,10 +611,12 @@ export async function importFromZotero(opts: {
   const attachments = new Map<string, ZoteroPdfAttachment | null>()
   const failed = new Map<string, ZoteroImportResult['errors'][number]>()
   let scanned = 0
+  const details = new Map<string, unknown[]>()
   for (const item of items.values()) {
     opts.onProgress?.({ phase: 'collect', total: items.size, done: scanned, current: item.title })
     try {
-      attachments.set(item.key, await pickPdfAttachment(item))
+      if (opts.includeDetails && item.itemType !== 'attachment') details.set(item.key, await listChildren(item.key))
+      attachments.set(item.key, await pickPdfAttachment(item, details.get(item.key)))
     } catch (e) {
       if (e instanceof ZoteroError && (e.code === 'local-api-disabled' || e.code === 'not-running')) throw e
       failed.set(item.key, { title: item.title, message: e instanceof Error ? e.message : String(e) })
@@ -607,6 +629,7 @@ export async function importFromZotero(opts: {
     topicPaths,
     existsPaper: opts.existsPaper,
     includeUnfiled: opts.includeUnfiled ?? false,
+    includeDetails: !!opts.includeDetails,
     unresolvedAttachments: attachments,
   })
 
@@ -628,10 +651,15 @@ export async function importFromZotero(opts: {
       if (topicPrefixes.has(`${entry.topicPath}/${entry.paperName}`.toLowerCase())) {
         throw new Error(`论文名称与所选专题冲突：${entry.paperName}`)
       }
-      const src = await resolveAttachmentPath(entry.attachment.key)
-      if (!validZoteroPdf(src)) {
+      const src = entry.attachment ? await resolveAttachmentPath(entry.attachment.key) : null
+      if (src !== null && !validZoteroPdf(src)) {
         throw new ZoteroError('Zotero 附件不存在或不是有效的 PDF 文件', 'file-missing')
       }
+      const collections = entry.item.collections.flatMap(key => topicPaths.get(key) || [])
+      const record = newRecord(zoteroFields(entry.paperName, { ...entry.item }, collections), !src)
+      const saveDetails = opts.includeDetails
+        ? await collectDetails(details.get(entry.item.key) ?? [], entry.attachment?.key, listChildren, resolveAttachmentPath)
+        : undefined
       const topicDir = prepareTopic(root, entry.topicPath)
       if (lstatSync(paperDir, { throwIfNoEntry: false }) || flatArtifactNames(topicDir, entry.paperName).length ||
           caseVariantCollisions(topicDir, entry.paperName).length) {
@@ -641,9 +669,9 @@ export async function importFromZotero(opts: {
       mkdirSync(paperDir)
       created = true
       // 引用/惰性模式不复制 PDF：只记附件 key + 本次解析到的真实路径（Zotero 没开也能靠它读）
-      if (importMode === 'copy') copyFileSync(src, join(paperDir, pdfNameFor(entry.paperName)))
+      if (src && importMode === 'copy') copyFileSync(src, join(paperDir, pdfNameFor(entry.paperName)))
       writeZoteroSidecar(paperDir, entry.paperName, {
-        mode: importMode,
+        mode: src ? importMode : 'copy',
         itemKey: entry.item.key,
         version: entry.item.version,
         doi: entry.item.doi || null,
@@ -652,11 +680,13 @@ export async function importFromZotero(opts: {
         creators: entry.item.creators,
         tags: entry.item.tags,
         collections: entry.item.collections,
-        attachmentKey: entry.attachment.key,
-        attachmentFilename: entry.attachment.filename || null,
+        attachmentKey: entry.attachment?.key ?? null,
+        attachmentFilename: entry.attachment?.filename || null,
         lastPath: src,
         importedAt: new Date().toISOString(),
       })
+      saveDetails?.(paperDir, entry.paperName, record)
+      storeRecord(paperDir, entry.paperName, record)
       result.imported.push({ topic: entry.topicPath, name: entry.paperName, itemKey: entry.item.key })
     } catch (e) {
       if (created) {
@@ -713,6 +743,7 @@ export async function ensurePaperPdf(ref: PaperRef): Promise<string> {
 
   const dir = dirname(ref.pdfPath)
   const stem = basename(ref.pdfPath, extname(ref.pdfPath))
+  if (isEntryOnly(dir, stem)) throw new ZoteroError('这条文献还没有原文，点击侧栏中的文献即可选择 PDF', 'file-missing')
   const info = readZoteroSidecarAt(dir, stem)
   if (!info || info.mode === 'copy') {
     throw new ZoteroError('这篇论文的 PDF 不在文献库里，也没有可用的 Zotero 引用信息；请在导入窗口重新导入', 'file-missing')

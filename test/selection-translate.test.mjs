@@ -1279,7 +1279,7 @@ test('E8 按钮状态机：无产物时「对照/分屏」disabled + title 口�
   R.t.updateViewButtons()
   const dt = R.els.get('dual-toggle'), st = R.els.get('split-toggle')
   assert.equal(dt.disabled, true)
-  assert.match(dt.title, /先用「中」生成/)
+  assert.match(dt.title, /先点「翻译全文为中文」/)
   assert.equal(st.disabled, true)
   assert.match(st.title, /还没有中文版/)
   R.t.setZhState({ zh: true, dual: false, busy: false })
@@ -1715,7 +1715,7 @@ test('D1 无任何变体时「对照/分屏」按钮可见但 disabled，且 tit
   R.t.setZhState({ zh: false, dual: false, busy: false })
   R.t.updateViewButtons()
   const dt = R.els.get('dual-toggle'), st = R.els.get('split-toggle')
-  for (const [name, btn, want] of [['对照', dt, /先用「中」生成/], ['分屏', st, /还没有中文版/]]) {
+  for (const [name, btn, want] of [['对照', dt, /先点「翻译全文为中文」/], ['分屏', st, /还没有中文版/]]) {
     assert.notEqual(btn.style.display, 'none', `${name} 按钮必须可见（disabled 而不是隐藏）`)
     assert.equal(btn.disabled, true, `${name} 按钮必须 disabled`)
     assert.match(String(btn.title), want, `${name} 按钮的 title 必须说明原因`)

@@ -426,6 +426,52 @@ test('Windows 专注阅读：原生标题栏下方能点缩放、笔记和退出
   } finally { await browser.close() }
 })
 
+test('工具栏隐藏版本与转录，全文翻译预选默认模型，仅确认后启动（Chromium）', {
+  skip: process.env.DPR_BROWSER ? false : '需要 Chromium 和 playwright-core',
+}, async () => {
+  const { createRequire } = await import('node:module')
+  const { chromium } = createRequire(import.meta.url)('playwright-core')
+  const browser = await chromium.launch({ channel: process.env.DPR_BROWSER, headless: true })
+  try {
+    const ref = { topic: 'Browser', name: 'Translate' }
+    const base = paper(ref.topic, ref.name)
+    const page = await browser.newPage()
+    page.setDefaultTimeout(6000)
+    await page.setContent('<p>' + 'Read the paper first. '.repeat(50) + '</p>')
+    await page.pdf({ path: base + '.pdf' })
+    const harness = { id: 'harness', source: 'harness', model: 'example', complete: true }
+    const saved = { id: 'saved', source: 'file', model: 'second', complete: true, baseUrl: 'https://example.invalid' }
+    const endpoints = [harness], jobs = []
+    await page.route('**/api/translate/config', route => route.fulfill({
+      json: { endpoints, activeId: endpoints.at(-1).id },
+    }))
+    await page.route('**/api/zh/generate', route => {
+      jobs.push(route.request().postDataJSON())
+      return route.fulfill({ status: 409, json: { error: 'Test only' } })
+    })
+    await page.goto('http://127.0.0.1:' + server.address().port + '/paper-reader/?' + new URLSearchParams(ref))
+    await page.waitForFunction(() => window.dpr?.readingPage()?.page === 1)
+    assert.equal(await page.locator('#bar #ver, #bar #transcribe-open').count(), 0)
+    assert.equal(await page.locator('#cfg-head #ver').count(), 1)
+    await page.click('#view-menu-btn')
+    assert.equal(await page.locator('#view-menu #transcribe-open').isVisible(), true)
+    await page.click('[data-act="zh"]')
+    await page.waitForSelector('#generate-model')
+    assert.equal(await page.locator('#generate-endpoint').isVisible(), false)
+    assert.match(await page.innerText('#generate-model'), /example/)
+    assert.match(await page.innerText('#generate-hint'), /费用/)
+    await page.click('#generate-cancel')
+    endpoints.push(saved)
+    await page.click('#view-menu-btn')
+    await page.click('[data-act="zh"]')
+    await page.waitForSelector('#generate-endpoint')
+    assert.equal(await page.inputValue('#generate-endpoint'), saved.id)
+    assert.deepEqual(jobs, [])
+    await Promise.all([page.waitForResponse('**/api/zh/generate'), page.click('#generate-start')])
+    assert.deepEqual(jobs, [{ ...ref, endpointId: saved.id }])
+  } finally { await browser.close() }
+})
+
 // 用 Playwright 的打印功能生成有目录的长 PDF。fixture 和宿主服务都只用本测试的临时目录。
 test('划词、目录、返回、书签、停靠与 Markdown 导出（Chromium）', {
   skip: process.env.DPR_BROWSER ? false : '设置 DPR_BROWSER=chrome 并安装 playwright-core 后启用',
@@ -480,6 +526,12 @@ test('划词、目录、返回、书签、停靠与 Markdown 导出（Chromium�
     await page.waitForSelector('#ask-input:focus')
     assert.equal(await page.locator('#ask-input').inputValue(), '')
     assert.equal((await page.locator('#ask-quote').textContent()).trim(), 'We')
+    const scope = page.locator('#ask-scope')
+    assert.equal(await scope.inputValue(), 'paper')
+    await scope.selectOption('topic')
+    assert.match(await scope.locator(':checked').textContent(), /含子专题/)
+    assert.deepEqual(Object.keys(await page.evaluate(() => window.dpr.readingPage())).sort(),
+      ['libraryId', 'name', 'page', 'topic', 'total'], '不发送选区、正文或笔记')
     await page.keyboard.press('Escape')
     assert.equal(await page.locator('#ask-pop').isVisible(), false)
     await selectWord()
@@ -490,8 +542,10 @@ test('划词、目录、返回、书签、停靠与 Markdown 导出（Chromium�
     const internal = page.locator('.page[data-page="1"] .textLayer span').filter({hasText:'See methods'}).first()
     await internal.click()
     await at(8)
+    assert.equal(await page.evaluate(() => window.dpr.readingPage().page), 8)
     await click('desk-back')
     await at(1)
+    assert.equal(await page.evaluate(() => window.dpr.readingPage().page), 1)
     await click('desk-nav')
     await page.locator('#desk-rows button').filter({ hasText: 'Chapter 13' }).click()
     await at(13)
@@ -506,6 +560,7 @@ test('划词、目录、返回、书签、停靠与 Markdown 导出（Chromium�
     await at(1)
     await page.reload()
     await ready()
+    assert.equal(await scope.inputValue(), 'topic')
     await click('desk-nav')
     await page.locator('#desk-bookmarks button').click()
     await at(13)

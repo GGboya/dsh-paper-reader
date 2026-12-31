@@ -822,3 +822,49 @@ test('Z17 引用与惰性复制拒绝非 PDF 文件，即使侧车中的路径�
     }
   } finally { rmSync(data, { recursive: true, force: true }) }
 })
+
+test('详细导入保留集合关系、文字笔记、主 PDF 标注原件、附加 PDF 与无原文条目', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'dpr-zotero-details-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const src = join(root, 'original.pdf')
+  writeFileSync(src, PDF_BYTES)
+  const link = (_, res) => {
+    res.writeHead(302, { location: pathToFileURL(src).href })
+    res.end()
+  }
+  const main = item('ITEM0001', 'A', { collections: ['C1', 'C2'] })
+  main.data.abstractNote = 'Abstract'
+  main.data.publicationTitle = 'Journal'
+  await withZotero({
+    '/api/users/0/collections': (_, res) => okJson(res, [collection('C1', '甲'), collection('C2', '乙')]),
+    '/api/users/0/collections/C1/items/top': (_, res) => okJson(res, [main, item('ITEM0002', 'B', { collections: ['C1'] })]),
+    '/api/users/0/collections/C2/items/top': (_, res) => okJson(res, [main]),
+    '/api/users/0/items/ITEM0001/children': (_, res) => okJson(res, [
+      attachment('MAIN0001', 'a.pdf'), attachment('EXTRA001', 'data.pdf'),
+      { data: { itemType: 'note', note: '<p>A &amp; B</p>' } },
+    ]),
+    '/api/users/0/items/ITEM0002/children': (_, res) => okJson(res, []),
+    '/api/users/0/items/MAIN0001/children': (_, res) => okJson(res, [
+      { data: { itemType: 'annotation', annotationText: 'private-highlight' } },
+    ]),
+    '/api/users/0/items/MAIN0001/file': link,
+    '/api/users/0/items/EXTRA001/file': link,
+  }, async () => {
+    const rootDir = join(root, 'library')
+    const result = await importFromZotero({ rootDir, includeDetails: true, mode: 'copy', existsPaper: () => false })
+    assert.deepEqual(result.errors, [])
+    assert.equal(result.imported.length, 2)
+    const { paperDetails, attachmentFile } = await import('../dist/catalog.js')
+    const a = paperDetails(rootDir, { topic: '甲', name: 'A' })
+    assert.deepEqual(a.fields.collections, ['甲', '乙'])
+    assert.equal(a.fields.venue, 'Journal')
+    assert.equal(a.fields.abstract, 'Abstract')
+    assert.deepEqual(a.attachments.map(f => f.name), ['data.pdf', 'Zotero.json'])
+    assert.match(readFileSync(attachmentFile(rootDir, a.id, a.attachments[1].id).path, 'utf8'), /private-highlight/)
+    const notes = readFileSync(join(rootDir, '甲', 'A', 'A.notes.json'), 'utf8')
+    assert.doesNotMatch(notes, /private-highlight/)
+    assert.equal(JSON.parse(notes).notes[0].body, 'A & B')
+    assert.equal(paperDetails(rootDir, { topic: '甲', name: 'B' }).entryOnly, true)
+    assert.deepEqual(readFileSync(src), PDF_BYTES)
+  })
+})
