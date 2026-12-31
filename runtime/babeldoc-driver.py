@@ -218,6 +218,10 @@ def split_text(text: str, limit_tokens: int) -> tuple[list[str], str]:
     return (pieces, joiner) if len(pieces) > 1 else ([text], "")
 
 
+class TruncatedOutput(RuntimeError):
+    output_truncated = True
+
+
 def install_translation(pool=None):
     import logging
 
@@ -316,26 +320,25 @@ def install_translation(pool=None):
 
     def split_translate(self, text, llm_mode, rate_limit_params, depth=0):
         """输出被截断/输入太长时的兜底：拆段翻译再拼回（占位符不平衡就不拆）。"""
-        fallback_budget = MAX_OUT if MAX_OUT > 0 else 0
-        if depth >= 2:
-            return send(self, text, fallback_budget, llm_mode, rate_limit_params)[0]
-        limit = max(400, SPLIT_TOKENS // (2**depth))
+        # LLM mode carries a complete prompt and possibly a JSON schema.
+        # Never split that envelope or return incomplete output as a cache hit.
+        if llm_mode or depth >= 2:
+            raise TruncatedOutput("模型输入或输出超出长度限制")
+        limit = max(100, min(SPLIT_TOKENS // (2**depth), rough_tokens(text) // 2))
         pieces, joiner = split_text(text, limit)
         if len(pieces) <= 1:
-            return send(self, text, fallback_budget, llm_mode, rate_limit_params)[0]
+            raise TruncatedOutput("无法安全拆分超长段落")
         stats["splits"] += 1
         note(f"long input split into {len(pieces)} pieces (depth={depth}, llm={llm_mode})")
         outputs = []
         for piece in pieces:
-            out, reason = send(
-                self, piece, budget_for(piece), llm_mode, rate_limit_params
-            )
-            if reason == "length":
-                out = split_translate(self, piece, llm_mode, rate_limit_params, depth + 1)
+            out = run(self, piece, llm_mode, rate_limit_params, depth + 1)
+            if not out:
+                raise ValueError("empty translation")
             outputs.append(out)
         return joiner.join(outputs)
 
-    def run(self, text, llm_mode, rate_limit_params):
+    def run(self, text, llm_mode, rate_limit_params, depth=0):
         if not isinstance(text, str) or not text.strip():
             return ""
         budget = budget_for(text)
@@ -352,16 +355,17 @@ def install_translation(pool=None):
             elif _TOO_LONG_RE.search(message):
                 stats["truncated"] += 1
                 note("endpoint says input too long, splitting")
-                return split_translate(self, text, llm_mode, rate_limit_params)
+                return split_translate(self, text, llm_mode, rate_limit_params, depth)
             else:
                 raise
         if reason == "length":
             stats["truncated"] += 1
-            note("output truncated (finish_reason=length)")
-            if budget < MAX_OUT:
+            if stats["truncated"] == 1:
+                note("output truncated (finish_reason=length), trying recovery")
+            if budget < MAX_OUT and not getattr(self, "_dpr_no_max_tokens", False):
                 out, reason = send(self, text, MAX_OUT, llm_mode, rate_limit_params)
             if reason == "length":
-                return split_translate(self, text, llm_mode, rate_limit_params)
+                return split_translate(self, text, llm_mode, rate_limit_params, depth)
         return out
 
     def do_translate(self, text, rate_limit_params=None):
@@ -530,11 +534,15 @@ def load_layout_engine() -> str:
 def main() -> int:
     _reconfigure_streams()
     if os.getenv("DPR_CONTROL") and sys.argv[1:2] != ["--dpr-prewarm"]:
-        from dpr_volumes import child_guard, translate_volumes
+        from dpr_volumes import VolumeTranslationError, child_guard, translate_volumes
         if os.getenv("DPR_HEARTBEAT"):
             child_guard()
         else:
-            result = translate_volumes(emit)
+            try:
+                result = translate_volumes(emit)
+            except VolumeTranslationError as exc:
+                note(str(exc))
+                return 1
             if result is not None:
                 return result
     engine = load_layout_engine()

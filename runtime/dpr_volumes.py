@@ -329,6 +329,10 @@ class NextVolume:
         self.stop_process()
 
 
+class VolumeTranslationError(RuntimeError):
+    pass
+
+
 def supervise(
     args, env, emit, ledger, first, stop, index, total, count, stats, ahead=None
 ):
@@ -349,6 +353,7 @@ def supervise(
     stage = None
     usage = {}
     failed = numeric_error = False
+    failures = []
     try:
         with subprocess.Popen(
             [sys.executable, *args],
@@ -402,6 +407,8 @@ def supervise(
                     }
                 elif kind in ("pool-unavailable", "translation-failed"):
                     failed = True
+                    if kind == "translation-failed":
+                        failures.append(event.get("reason") or "请求失败")
                 elif kind == "exit":
                     continue
                 emit(event)
@@ -413,6 +420,12 @@ def supervise(
             ):
                 raise LayoutNumericError(
                     f"第 {index}/{total} 卷（第 {first + 1}–{stop} 页）版面检测返回无效数值，已保留完成卷"
+                )
+            if failures:
+                reasons = "、".join(dict.fromkeys(failures))[:100]
+                raise VolumeTranslationError(
+                    f"第 {index}/{total} 卷（第 {first + 1}–{stop} 页）有 {len(failures)} 个请求失败："
+                    f"{reasons}。已保留完成卷和请求缓存，请重试。"
                 )
             if code or failed:
                 raise RuntimeError(

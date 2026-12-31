@@ -89,6 +89,35 @@ class Scheduler(unittest.TestCase):
         self.assertTrue(lane.disabled)
         self.assertTrue(any(e["kind"] == "pool-unavailable" for e in self.events))
 
+    def test_single_lane_retry_budget(self):
+        class Owner:
+            model = "first"
+            lang_in, lang_out = "en", "zh"
+            translate_call_count = 0
+            ignore_cache = True
+
+        self.pool.lanes.remove(self.alt)
+        calls = []
+        release = self.pool.release
+
+        def immediate(lane, error):
+            release(lane, error)
+            lane.next_at = 0
+
+        def run(*args):
+            calls.append(1)
+            if len(calls) != 5:
+                raise Error(429)
+            return "complete"
+
+        self.pool.release = immediate
+        self.pool.install(Owner, run, lambda e: False)
+        self.assertEqual(Owner().translate("first"), "complete")
+        with self.assertRaises(RuntimeError):
+            Owner().translate("second")
+        self.assertEqual(len(calls), 10)
+        self.assertEqual(self.events[-1], dict(kind="translation-failed", reason="HTTP 429", attempts=5))
+
     def test_document_isolation_and_corrupt_entry(self):
         path = self.root / "same.pdf"
         path.write_bytes(b"first")

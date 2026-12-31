@@ -449,17 +449,21 @@ class Pool:
                                 return saved
                     excluded = set()
                     last = None
-                    for _ in range(5):
+                    attempts = 0
+                    while attempts < 5:
                         lane = self.acquire(excluded)
                         if not lane:
                             if (
                                 last
                                 and any(not x.disabled for x in self.lanes)
-                                and (getattr(last, "status_code", None) or 500) >= 429
+                                and (getattr(last, "status_code", None) in (408, 429)
+                                     or (getattr(last, "status_code", None) or 500) >= 500)
+                                and not getattr(last, "output_truncated", False)
                             ):
                                 excluded.clear()
                                 continue
                             break
+                        attempts += 1
                         error = None
                         try:
                             self.local.primary_model = owner.model
@@ -488,7 +492,16 @@ class Pool:
                                 except Exception:
                                     pass
                         return out
-                    self.emit({"kind": "translation-failed"})
+                    status = getattr(last, "status_code", None)
+                    if getattr(last, "output_truncated", False):
+                        reason = "模型输出仍被截断"
+                    elif isinstance(status, int):
+                        reason = f"HTTP {status}"
+                    elif isinstance(last, ValueError) and str(last) == "empty translation":
+                        reason = "模型返回空译文"
+                    else:
+                        reason = type(last).__name__ if last else "无可用端点"
+                    self.emit({"kind": "translation-failed", "reason": reason, "attempts": attempts})
                     raise RuntimeError(
                         "翻译端点均不可用，请检查额度、凭据或网络"
                     ) from None
