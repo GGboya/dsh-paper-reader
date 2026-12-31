@@ -1013,3 +1013,38 @@ test('空闲精绘遵守像素预算，切换档位保持文本层和阅读位�
     assert.equal(await p.inputValue('#pdf-quality'),'max')
   } finally { await browser.close() }
 })
+
+test('单页快速往返立即显示目标页预览，停止后恢复文本层，远跳后预览仍有上限', {
+  skip: process.env.DPR_BROWSER ? false : '需要 Chromium 和 playwright-core',
+}, async () => {
+  const { createRequire } = await import('node:module')
+  const { chromium } = createRequire(import.meta.url)('playwright-core')
+  const browser = await chromium.launch({channel:process.env.DPR_BROWSER})
+  try {
+    const ref = {topic:'Browser',name:'FastTurn'}
+    const base = paper(ref.topic,ref.name,'turn')
+    const p = await browser.newPage({viewport:{width:960,height:720}})
+    p.setDefaultTimeout(12000)
+    await p.setContent('<style>section+section{break-before:page}</style>' +
+      Array.from({length:40},(_,i)=>'<section>Marker '+(i+1)+'</section>').join(''))
+    await p.pdf({path:base+'.pdf',format:'A4'})
+    await p.addInitScript(()=>localStorage.setItem('dpr.pageMode','paged'))
+    await p.goto('http://127.0.0.1:'+server.address().port+'/paper-reader/?'+new URLSearchParams(ref))
+    await p.waitForFunction(()=>previewPools.get(document.querySelector('#pdf-pages'))?.images.size===28)
+    const hits = await p.evaluate(() => [2,3,4,5,4,3].map(i=>{
+      void goPage(i)
+      return !!document.querySelector('#pdf-pages .page[data-page="'+i+'"] canvas[data-preview]')
+    }))
+    assert.ok(hits.every(Boolean))
+    await p.waitForSelector('#pdf-pages .page[data-page="3"] canvas[data-hd="high"]')
+    assert.match(await p.innerText('#pdf-pages .textLayer'),/Marker 3/)
+    await p.evaluate(()=>goPage(38))
+    await p.waitForFunction(()=>previewPools.get(document.querySelector('#pdf-pages')).images.has(39))
+    await p.keyboard.press('PageDown')
+    await p.waitForSelector('#pdf-pages .page[data-page="39"] .textLayer span')
+    assert.match(await p.innerText('#pdf-pages .textLayer'),/Marker 39/)
+    assert.equal(await p.evaluate(()=>previewPools.get(document.querySelector('#pdf-pages')).images.size),28)
+    await p.evaluate(()=>teardownLazy())
+    assert.equal(await p.evaluate(()=>previewPools.size),0)
+  } finally { await browser.close() }
+})

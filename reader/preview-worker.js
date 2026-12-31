@@ -32,7 +32,7 @@ async function pump() {
       } finally { task = null }
       const bitmap = canvas.transferToImageBitmap()
       done.add(i)
-      self.postMessage({i,bitmap},[bitmap])
+      self.postMessage({i,bitmap,width:base.width,height:base.height},[bitmap])
       page.cleanup()
     }
     if (!order.length) self.postMessage({complete:true})

@@ -5094,9 +5094,40 @@ async function refineVisible() {
 }
 // Small documents get a bounded strip of previews on a dedicated worker.
 // Keep bitmap ownership off-DOM until a page approaches the viewport.
-function discardPreview(e) {
-  e.preview?.close()
-  e.preview = null
+// 单页翻页会重建视图。预览按栏和文档复用，只有池持有位图所有权。
+const previewPools = new Map()
+function disposePool(pool) {
+  pool.worker?.terminate()
+  clearTimeout(pool.timer)
+  for (const bitmap of pool.images.values()) bitmap.close()
+  previewPools.delete(pool.container)
+}
+function savePreview(pool, i, bitmap, width, height) {
+  if (previewPools.get(pool.container) !== pool || pool.images.has(i)) { bitmap.close(); return }
+  pool.images.set(i, bitmap)
+  pool.sizes.set(i, {width,height})
+  const lv = pool.view
+  const e = lv?.pages.get(i)
+  if (e && validView(lv)) {
+    e.preview = bitmap
+    if (!gesture && (e.near || lv.pages.size === 1)) attachPreview(e)
+  }
+  if (pool.images.size > 28) {
+    const center = lv?.pages.size === 1 ? lv.order[0] : Math.min(curPage,pool.doc.numPages)
+    const far = [...pool.images.keys()].sort((a,b)=>Math.abs(b-center)-Math.abs(a-center))[0]
+    pool.images.get(far).close()
+    pool.images.delete(far)
+    pool.sizes.delete(far)
+    const old = lv?.pages.get(far)
+    if (old) old.preview = null
+  }
+}
+// 复用预览的宽高比，避免空白等待 getPage。正式绘制仍使用该页的实际 viewport。
+function previewSize(container, doc, i, scale) {
+  const pool = previewPools.get(container)
+  const size = pool?.doc === doc && pool.sizes.get(i)
+  if (!size?.width || !size.height) return null
+  return {width:size.width*scale, height:size.height*scale, scale}
 }
 function attachPreview(e) {
   if (!e?.preview || e.rendered || e.div.querySelector('canvas')) return
@@ -5109,33 +5140,90 @@ function attachPreview(e) {
   e.div.prepend(c)
 }
 async function preparePreviews(lv) {
-  if (lv.hidden || lv.pages.size < 2 || lv.worker || typeof Worker === 'undefined' ||
+  if (lv.hidden || lv.doc.numPages < 2 || typeof Worker === 'undefined' ||
       typeof OffscreenCanvas === 'undefined' || !lv.doc.getData) return
+  let pool = previewPools.get(lv.container)
+  if (pool && pool.doc !== lv.doc) { disposePool(pool); pool = null }
+  if (pool) {
+    pool.view = lv
+    for (const [i,bitmap] of pool.images) {
+      const e = lv.pages.get(i)
+      if (!e) continue
+      e.preview = bitmap
+      if (lv.pages.size === 1) attachPreview(e)
+    }
+    lv.direction = curPage < pool.last ? -1 : 1
+    pool.last = curPage
+    return
+  }
+  pool = {container:lv.container, doc:lv.doc, sizes:new Map(), images:new Map(), view:lv, last:curPage}
+  previewPools.set(lv.container, pool)
+  const live = () => previewPools.get(lv.container) === pool
   try {
     const info = await lv.doc.getDownloadInfo()
-    if (!validView(lv) || info.length > 16*1024*1024) return
+    if (!live() || info.length > 16*1024*1024) return
     const bytes = await lv.doc.getData()
-    if (!validView(lv) || !bytes.length) return
-    const worker = lv.worker = new Worker(PR_ASSET_BASE+'preview-worker.js',{type:'module'})
-    const close = () => { worker.terminate(); lv.worker = null }
+    if (!live() || !bytes.length) return
+    const worker = pool.worker = new Worker(PR_ASSET_BASE+'preview-worker.js',{type:'module'})
+    const close = () => { worker.terminate(); pool.worker = null; if (live()) warmNeighbors(pool) }
     worker.onerror = close
     worker.onmessage = ({data}) => {
       if (data.error || data.complete) { close(); return }
       if (!data.bitmap) return // PDF.js worker readiness/control message
-      const e = lv.pages.get(data.i)
-      if (!validView(lv) || !e) { data.bitmap.close();return }
-      e.preview = data.bitmap
-      if (!gesture && e.near) attachPreview(e)
+      savePreview(pool, data.i, data.bitmap, data.width, data.height)
     }
-    const order = [...lv.pages.keys()].filter(i=>i!==curPage)
-      .sort((a,b)=> Math.abs(a-curPage)-Math.abs(b-curPage)).slice(0,28)
+    const order = []
+    const center = Math.min(curPage,lv.doc.numPages)
+    for (let d=1; d<lv.doc.numPages && order.length<28; d++) {
+      if (center+d<=lv.doc.numPages) order.push(center+d)
+      if (center-d>=1 && order.length<28) order.push(center-d)
+    }
+    if (order.length<28) order.push(center)
     // Transfer a copy so PDF.js can keep serving search, print and download.
     const pdf = bytes.slice()
     worker.postMessage({pdf,order,pause:!!gesture},[pdf.buffer])
-  } catch { lv.worker?.terminate();lv.worker=null }
+  } catch { pool.worker?.terminate();pool.worker=null }
+}
+// 超出初始预览范围或文件过大时，只在空闲时借用现有 PDF 补相邻页。
+// 不再复制文件，长文档仍共用每栏 28 张的上限。
+function warmNeighbors(pool) {
+  const lv = pool.view
+  clearTimeout(pool.timer)
+  if (!lv || !validView(lv) || pool.worker || pool.images.size === lv.doc.numPages) return
+  pool.timer = setTimeout(async () => {
+    const idle = () => pool.view === lv && validView(lv) && !gesture && !resumeAt &&
+      !pendingPaint.size && !runningPaint.size && !document.hidden
+    if (!idle() || pool.task) return
+    if (fineJob) { warmNeighbors(pool); return }
+    const center = lv.pages.size === 1 ? lv.order[0] : Math.min(curPage,lv.doc.numPages)
+    const i = [1,-1,2,3,-2].map(d=>center+d*(lv.direction || 1)).find(n=>
+      n>=1 && n<=lv.doc.numPages && !pool.images.has(n) && !lv.pages.get(n)?.rendered)
+    if (!i) return
+    let page, c
+    try {
+      page = await lv.doc.getPage(i)
+      if (!idle() || pool.task || pool.images.has(i)) return
+      const base = page.getViewport({scale:1})
+      const viewport = page.getViewport({scale:480/Math.max(base.width,base.height)})
+      c = new OffscreenCanvas(Math.ceil(viewport.width),Math.ceil(viewport.height))
+      const task = pool.task = page.render({canvasContext:c.getContext('2d'),viewport,annotationMode:0})
+      await task.promise
+      if (idle()) savePreview(pool, i, c.transferToImageBitmap(), base.width, base.height)
+    } catch { return } finally {
+      if (c) {
+        c.width = c.height = 0
+        pool.task = null
+        if (!pool.view?.pages.get(i)?.page) page.cleanup?.()
+      }
+    }
+    if (idle()) warmNeighbors(pool)
+  }, 100)
 }
 function pausePreviews(pause) {
-  for (const lv of paneViews.values()) lv.worker?.postMessage({pause})
+  for (const pool of previewPools.values()) {
+    if (pause) pool.task?.cancel?.()
+    pool.worker?.postMessage({pause})
+  }
 }
 function abortPage(e) {
   e.job && (e.job.cancelled = true)
@@ -5143,26 +5231,34 @@ function abortPage(e) {
   const queued = pendingPaint.get(e)
   if (queued) { pendingPaint.delete(e); queued.resolve() }
 }
-function dropPane(lv) {
+function dropPane(lv, keepPreviews = false) {
   stopFine()
   lv.observer?.disconnect()
   lv.container.style.translate = ''
   lv.pane.removeEventListener?.('scroll', lv.scroll)
-  lv.worker?.terminate()
-  for (const e of lv.pages.values()) { abortPage(e); discardPreview(e) }
+  const pool = previewPools.get(lv.container)
+  if (pool) {
+    pool.view = null
+    clearTimeout(pool.timer)
+    pool.task?.cancel?.()
+    if (!keepPreviews) disposePool(pool)
+  }
+  for (const e of lv.pages.values()) abortPage(e)
   paneViews.delete(lv.container)
   if (lazyView === lv) lazyView = null
 }
-function teardownLazy() {
+function teardownLazy(keepPreviews = false) {
   stopCapture()
   cancelZoom()
-  for (const lv of paneViews.values()) dropPane(lv)
+  for (const lv of paneViews.values()) dropPane(lv, keepPreviews)
+  if (!keepPreviews) for (const pool of previewPools.values()) disposePool(pool)
 }
 function validView(lv) {
   return lv.token === renderToken && paneViews.get(lv.container) === lv
 }
 function pausePaint(ms) {
   stopFine()
+  for (const pool of previewPools.values()) pool.task?.cancel?.()
   resumeAt = Date.now() + ms
   clearTimeout(quietTimer)
   quietTimer = setTimeout(() => {
@@ -5173,11 +5269,20 @@ function pausePaint(ms) {
   }, ms)
 }
 function pumpPaint() {
-  if (!pendingPaint.size) scheduleFine()
-  else if (fineJob) stopFine()
-  if (gesture || resumeAt || runningPaint.size || !pendingPaint.size) return
+  if (!pendingPaint.size) {
+    scheduleFine()
+    if (!runningPaint.size) for (const pool of previewPools.values()) warmNeighbors(pool)
+  } else {
+    if (fineJob) stopFine()
+    for (const pool of previewPools.values()) pool.task?.cancel?.()
+  }
+  if (gesture || runningPaint.size || !pendingPaint.size) return
   let next
-  for (const j of pendingPaint.values()) if (!next || j.rank < next.rank) next = j
+  for (const j of pendingPaint.values()) {
+    if (resumeAt && ((!j.e.visible && !j.e.ahead) || j.e.div.firstChild)) continue
+    if (!next || j.rank < next.rank) next = j
+  }
+  if (!next) return
   const { lv, e, i, resolve } = next
   pendingPaint.delete(e)
   runningPaint.add(next)
@@ -5296,11 +5401,12 @@ function refreshPages(lv, visibleOnly = false) {
     const e = lv.pages.get(i)
     const gap = Math.max(r.top - b.bottom, b.top - r.bottom)
     e.visible = gap < 0
+    e.ahead = gap >= 0 && gap <= .8*h && (lv.direction === -1 ? b.bottom <= r.top : b.top >= r.bottom)
     // 查找、目录和引文会先请求远处页的文本层再滚动。视口刷新不能取消显式定位。
     if (e.pins || (pendingPaint.get(e) || e.job)?.rank < 0) continue
     if (gap > 2*h && lv.resident.has(i)) unrenderLazyPage(i, lv)
     else if (gap > h * .8) abortPage(e)
-    else if (!visibleOnly || e.visible) {
+    else if (!visibleOnly || e.visible || (resumeAt && e.ahead && !e.preview)) {
       if (e.visible) e.used = Date.now()
       jobs.push({i, rank: Math.abs((b.top+b.bottom-r.top-r.bottom)/2) + (e.visible ? 0 : h*2)})
     }
@@ -5337,7 +5443,11 @@ function setupLazyObserver(lv) {
       if (e.near) attachPreview(e)
       else if (e.div.firstChild?.dataset?.preview) e.div.firstChild.remove()
     }
-    if (resumeAt) return
+    if (resumeAt) {
+      // 没有低清预览的页（大文件或远跳）不能等滚动完全停止才开始绘制。
+      if (entries.some(en=>en.isIntersecting)) refreshPages(lv,true)
+      return
+    }
     if (!lv.pane.getBoundingClientRect().height) return
     refreshPages(lv)
   }, { root: lv.pane, rootMargin: '80% 0px' })
@@ -5434,7 +5544,7 @@ async function ensurePageReadyForJump(n) {
 /** 翻页模式：只渲染 curPage 一页（按需渲染，天然无长文档性能问题）。 */
 async function renderPaged(opts = {}) {
   if ($('pdf-pane').clientHeight === 0 && !opts.pane) { pendingRerender = true; return; } // 同 renderAllPages：跳过并标记，恢复后补画
-  if (!opts.noUi) teardownLazy()
+  if (!opts.noUi) teardownLazy(true)
   const doc = opts.doc || pdfDoc;
   const container = opts.container || $('pdf-pages');
   const scale = opts.scale ?? zoomScale;
@@ -5453,9 +5563,10 @@ async function renderPaged(opts = {}) {
     container.innerHTML = '';
     container.classList.add('paged');
   }
-  const page = await getPageForRender(doc, pageNo, token);
-  if (!page || token !== renderToken) return;
-  const viewport = page.getViewport({ scale });
+  const size = !opts.noUi && previewSize(container, doc, pageNo, scale)
+  const page = size ? null : await getPageForRender(doc, pageNo, token)
+  if ((!page && !size) || token !== renderToken) return
+  const viewport = size || page.getViewport({ scale })
   const div = makeLazyPageNode(pageNo, viewport, docKeyOf(docKey), docKey)
   container.appendChild(div)
   const pages = new Map([[pageNo, {div, page, vp: viewport}]])
@@ -5774,6 +5885,7 @@ function updatePager() {
 }
 
 /** 跳到第 n 页（夹取）：paged 重渲单页+闪烁；scroll 平滑滚到该页。 */
+let lastTurn = 0
 async function goPage(n, restoring = false, destTop = null, fromRight = false) {
   stopCapture()
   cancelZoom()
@@ -5811,13 +5923,18 @@ async function goPage(n, restoring = false, destTop = null, fromRight = false) {
   }
   if (pageMode === 'paged') {
     if (p === curPage) { flashPage(); return; }
+    const now = Date.now()
+    // 快速连按时先显示目标页，停下后只为最后一页构建文本和标注层。
+    if (now-lastTurn < 180 && lazyView && [...paneViews.values()].filter(v=>!v.hidden).every(v=>
+      previewPools.get(v.container)?.images.has(Math.min(p,v.doc.numPages)))) pausePaint(125)
+    lastTurn = now
     curPage = p;
     await rerender();
-    flashPage();
+    if (curPage === p) flashPage();
   } else {
     curPage = p;
-    jumpToPage(p);
-    if (lazyView) void ensureLazyPage(p);
+    jumpToPage(p, true);
+    if (lazyView) void ensureLazyPage(p, lazyView, 0);
   }
 }
 
@@ -5876,14 +5993,17 @@ document.addEventListener('keydown', (e) => {
   else if (e.key === 'End') { e.preventDefault(); goPage(pdfDoc.numPages); }
 });
 
-function jumpToPage(n) {
+function jumpToPage(n, direct = false) {
   if (pageMode === 'paged') { goPage(n); return; }
   const div = origPageNode(n);   // 引文跳转只作用于原文列（分屏时中文列不得被滚到）
   if (!div) return;
   // 跨多页时直接落到目标，避免动画经过的页被误存为书签或返回位置。
   const pane = $('pdf-pane');
   const far = Math.abs(div.offsetTop - pane.scrollTop) > 2 * pane.clientHeight;
-  const instant = far || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+  const instant = direct || far || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+  if (direct) for (const lv of paneViews.values()) {
+    if (!lv.hidden && (lv === lazyView || syncScroll)) attachPreview(lv.pages.get(n))
+  }
   div.scrollIntoView({ behavior: instant ? 'instant' : 'smooth', block: 'start' });
   div.classList.add('flash');
   setTimeout(() => div.classList.remove('flash'), 1600);
@@ -7585,9 +7705,10 @@ function onSplitScroll(src) {
 async function renderColumn(doc, docKey, container, pages, token, scale) {
   const pane = $(docKey === 'zh' ? 'pdf-pane-zh' : 'pdf-pane')
   const lv = { doc, pane, container, scale, token, pages:new Map() }
-  const first = await getPageForRender(doc, pages[0], token)
-  if (!first || token !== renderToken) return
-  const vp = first.getViewport({scale})
+  const size = pages.length === 1 && previewSize(container, doc, pages[0], scale)
+  const first = size ? null : await getPageForRender(doc, pages[0], token)
+  if ((!first && !size) || token !== renderToken) return
+  const vp = size || first.getViewport({scale})
   for (const i of pages) {
     const div = makeLazyPageNode(i, vp, docKey, docKey)
     container.appendChild(div)
@@ -7628,7 +7749,7 @@ function zhOwnAnchorUsable(box, doc, paged) {
 
 /** 分屏全量渲染入口：两列同时渲（滚动=各列全量、翻页=两列同渲 curPage）。 */
 async function renderSplit() {
-  teardownLazy()
+  teardownLazy(pageMode === 'paged')
   if (viewMode !== 'split') return rerender();
   const origDoc = pdfDoc;
   const zhDoc = pdfDocZh;
