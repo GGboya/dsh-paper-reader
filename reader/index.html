@@ -4842,11 +4842,55 @@ function makeLazyPageNode(i, viewport, doc = 'orig', variant = doc) {
 
 /** 渲染单页内容（canvas 位图 + pdf.js 6.x TextLayer 文本层）。token 失效（被更新的渲染
     抢占）时中途放弃——旧 renderAllPages 循环体里的守卫原样搬进来。 */
+// Cold remote jumps: show just the visible horizontal band before completing
+// the full page. Use the same viewport and leave text/annotation geometry alone.
+async function paintVisibleBand(page, entry, viewport, canvas, live) {
+  const lv = entry.job?.lv
+  if (!lv || lv.hidden || resumeAt || gesture || quality === 'fast' || entry.div.firstChild) return
+  const box = entry.div.getBoundingClientRect(), pane = lv.pane.getBoundingClientRect()
+  if (!box.height || Math.abs(viewport.height-box.height)>1) return
+  const scaleY = canvas.height / box.height
+  const y = Math.max(0,Math.floor((pane.top-box.top)*scaleY)-2)
+  const end = Math.min(canvas.height,Math.ceil((pane.bottom-box.top)*scaleY)+2)
+  const h = end-y, w = canvas.width
+  if (h < 32 || h > .8*canvas.height) return
+  const free = freeCanvasPixels()-canvas.width*canvas.height
+  if (free < w*h*2) return
+  const factor = fineScale(w,h,free-w*h)
+  const band = document.createElement('canvas')
+  const temp = document.createElement('canvas')
+  const job = entry.job
+  try {
+    band.width=w; band.height=h
+    temp.width=Math.floor(w*factor); temp.height=Math.floor(h*factor)
+    job.reserved = w*h + temp.width*temp.height + canvas.width*canvas.height
+    const sy = temp.height/h
+    entry.task = page.render({canvasContext:temp.getContext('2d',{alpha:false}), viewport,
+      transform:[temp.width/viewport.width,0,0,canvas.height*sy/viewport.height,0,-y*sy]})
+    await entry.task.promise
+    if (!live() || entry.div.firstChild) return
+    const ctx = band.getContext('2d')
+    ctx.imageSmoothingQuality = factor===2?'low':'high'
+    ctx.drawImage(temp,0,0,w,h)
+    band.dataset.band = '1'
+    band.style.cssText = 'position:absolute;left:0;pointer-events:none;width:100%;top:'+100*y/canvas.height+'%;height:'+100*h/canvas.height+'%'
+    entry.div.prepend(band)
+  } finally {
+    job.reserved = 0
+    temp.width = temp.height = 0
+  }
+}
+
 async function paintPage(page, div, viewport, token, entry, live = () => token === renderToken) {
   const canvas = div.firstChild;
   const tl = div.lastChild;
   try {
     // 急停时若仍在显示预览，直接绘制最终分辨率，省掉一次中间位图。
+    if (entry && fastViewport && !entry.div.firstChild) {
+      try { await paintVisibleBand(page,entry,viewport,canvas,live) }
+      catch { /* Full-page rendering is the fallback. */ }
+      if (!live()) return
+    }
     const shown = entry?.div.firstChild
     if (entry?.visible && shown?.dataset?.preview && !resumeAt && !gesture && !fineJob) {
       const plan = finePlan(canvas, shown.getBoundingClientRect(), freeCanvasPixels()-canvas.width*canvas.height)
@@ -4872,7 +4916,7 @@ async function paintPage(page, div, viewport, token, entry, live = () => token =
     if (!live()) return
     // 位图已可读，无需等文本提取和选区构建结束才替换低清预览。
     const preview = entry?.div.firstChild
-    if (preview?.dataset?.preview) preview.replaceWith(canvas)
+    if (preview?.dataset?.preview || preview?.dataset?.band) preview.replaceWith(canvas)
   } catch (e) {
     if (token !== renderToken) return; // 文档被释放/被新渲染抢占：静默丢弃
     throw e;
