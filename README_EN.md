@@ -34,7 +34,7 @@ Current version **[v1.24.0](https://www.npmjs.com/package/@ggboy123/dsh-paper-re
    ```
 
 2. Open the plugin details, turn on **Enable** and restart the app.
-3. Click **Paper Reading** at the bottom of the sidebar. Create a topic and upload a PDF. Click the switch again to restore your workspace.
+3. Click **Paper Reading** at the bottom of the sidebar. Use **Library → Add** to create a topic, upload a PDF or import from Zotero. Click the switch again to restore your workspace.
 
 <details>
 <summary><strong>CLI installation, upgrades and troubleshooting</strong></summary>
