@@ -2,7 +2,20 @@
 
 在文献库里一次选好待译文档，按顺序执行。长文档分卷处理，翻译当前卷时可提前分析下一卷的版面。重启 DSH 后由用户决定是否继续队列。
 
-下图来自本地 Edge 中运行的插件组件。文档、端点和进度使用测试数据。图中的 69%、模型吞吐和缓存计数仅用于展示界面。实际验证结果见文末。
+## 与上游 v1.24.0 对照
+
+对照基线为 [GGboya/dsh-paper-reader v1.24.0](https://github.com/GGboya/dsh-paper-reader/tree/3e629dbfef524acf2307b5174e8e9c36f8784a99)。下表按用户能观察到的变化区分已有功能、修复和新增能力。
+
+| 场景 | v1.24.0 已提供 | 本次变化 |
+| --- | --- | --- |
+| 版面检测设备 | [CPU、自动、DirectML、CUDA](https://github.com/GGboya/dsh-paper-reader/blob/v1.24.0/lib/client.js#L4634-L4643)，选择器在[自定义模型的高级设置](https://github.com/GGboya/dsh-paper-reader/blob/v1.24.0/lib/client.js#L4707-L4721)中 | 两种模型模式下都直接显示选择器。保存设备与保存数字参数互不覆盖，修复从齿轮调整 QPS 后设备被重置的问题。 |
+| 翻译服务 | [跟随 Harness、自定义多端点、启动时选择模型、QPS 与单段参数](https://github.com/GGboya/dsh-paper-reader/blob/v1.24.0/docs/features.md#L216-L219) | 同一任务内多个端点并行处理段落，运行中可增减端点。新增按端点控制的并发窗口、RPM 和 TPM 软限额。 |
+| 文献库 | 批量导入 PDF、文献排序、Zotero 导入和回收站 | 新增批量**翻译**与独立的等待队列排序。Zotero 和回收站改从「⋯ 更多」进入。 |
+| 单篇翻译 | [新建译文版本、查看进度和取消](https://github.com/GGboya/dsh-paper-reader/blob/v1.24.0/docs/features.md#L203-L220) | 统一展示单篇与批量任务的运行进度。批量任务支持持久化、恢复、历史和失败重试。 |
+| 长文档 | [启动后固定计时 45 分钟](https://github.com/GGboya/dsh-paper-reader/blob/v1.24.0/src/translate.ts#L553-L557)，支持长段拆分和 BabelDOC 自身缓存 | 以有效进展更新超时。按页分卷，校验完成卷，按文档保存版面和请求检查点，内存允许时预分析下一卷或下一篇。 |
+| 排版引擎 | [三份可选补丁、样例与对比 PDF](https://github.com/GGboya/dsh-paper-reader/blob/v1.24.0/docs/evidence/babeldoc/README.md) | 将既有补丁的构建、对应源码及许可证随包分发。符合条件的 Windows x64 托管环境默认加载，增加校验与回退。 |
+
+本页的任务中心和设置截图来自 Edge 中运行的插件组件。文档、端点和进度使用测试数据。图中的 69%、模型吞吐和缓存计数仅用于展示界面。第 5 节的排版对比沿用上游材料。实际验证结果见文末。
 
 ## 1. 从文献库查看进度
 
@@ -28,7 +41,15 @@
 
 ## 3. 分卷、限速与版面检测设备
 
-在「设置 → 论文伴读 → 翻译」里，跟随 Harness 与自定义模型都能选择 CPU、自动、DirectML 或 CUDA。设备和翻译参数独立保存，修改 QPS 不会重置版面设备。设备设置对下一篇 PDF 生效。GPU 仅用于版面分析，不改变远端模型的处理速度。
+在「设置 → 论文伴读 → 翻译」中，使用相同的跟随模式和已保存的 DirectML 配置渲染两个版本。上游可在[自定义模型的高级设置](v124-advanced.png)中选择设备。现在跟随模式也能直接查看和修改设备，选项保持不变。
+
+| 上游 v1.24.0 · 跟随 Harness | 本次 · 跟随 Harness |
+| --- | --- |
+| ![上游跟随模式，仅显示当前模型](v124-follow.png) | ![跟随模式下显示现有的 DirectML 选项](follow.png) |
+
+原来的[齿轮面板](https://github.com/GGboya/dsh-paper-reader/blob/v1.24.0/reader/index.html#L4095-L4104)只提交三个数字参数，[服务端](https://github.com/GGboya/dsh-paper-reader/blob/v1.24.0/src/translate-config.ts#L170-L176)按默认值补齐未提交的字段。现在保存时先合并已存配置再校验。可先保存 DirectML，再从齿轮修改 QPS，重开设置确认设备保持不变。反向修改设备时，QPS 也应保留。
+
+设备设置从下一篇 PDF 生效。GPU 仅用于版面分析，不改变远端模型的处理速度。
 
 ![浅色翻译设置，展示 DirectML 及长文档分卷、内存、RPM 和 TPM 设置](settings.png)
 
