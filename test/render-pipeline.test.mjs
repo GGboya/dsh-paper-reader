@@ -259,7 +259,7 @@ test('DPR 2 分屏的屏外高清预览不突破 canvas 像素预算', {
     await p.waitForFunction(() => !openingPaper && pdfDoc?.numPages === 32)
     await p.evaluate(() => setViewMode('split'))
     await p.waitForSelector('#pdf-pages-zh canvas')
-    await p.waitForFunction(() => paneViews.size === 2 && !runningPaint.size && !fineJob)
+    await p.waitForFunction(() => paneViews.size === 2 && !runningPaint.size && !fineJob && !splitSyncing && !resumeAt && !gesture)
     await p.evaluate(() => goPage(8))
     await p.waitForSelector('#pdf-pages .page[data-page="8"] canvas[data-hd="high"]')
     await p.waitForSelector('#pdf-pages-zh .page[data-page="8"] canvas[data-hd="high"]')
