@@ -157,7 +157,7 @@ self.onmessage = async ({data}) => {
     try {
       doc = await pdf.getDocument({data:data.pdf, ownerDocument, useWasm:false, wasmUrl:vendor,
         cMapUrl:vendor, cMapPacked:true, useSystemFonts:true, useWorkerFetch:true,
-        isEvalSupported:false, maxImageSize:16_000_000,verbosity:0}).promise
+        isEvalSupported:false, verbosity:0}).promise
     } catch(err) { self.postMessage({error:err.name}); return }
     self.postMessage({ready:true})
   }

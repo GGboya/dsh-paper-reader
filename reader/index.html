@@ -4888,6 +4888,7 @@ async function paintVisibleBand(page, entry, viewport, canvas, live) {
 async function paintPage(page, div, viewport, token, entry, live = () => token === renderToken) {
   let canvas = div.firstChild;
   const tl = div.lastChild;
+  const targetWidth = canvas.width, targetHeight = canvas.height
   try {
     // 急停时若仍在显示预览，直接绘制最终分辨率，省掉一次中间位图。
     if (entry && fastViewport && !entry.div.firstChild) {
@@ -4896,13 +4897,15 @@ async function paintPage(page, div, viewport, token, entry, live = () => token =
       if (!live()) return
     }
     const shown = entry?.div.firstChild
-    if (entry?.job && shown?.dataset?.sharp === cacheKey(entry.job.lv) &&
-        canvas.width===shown.width && canvas.height===shown.height) {
+    const renderKey = entry?.job ? cacheKey(entry.job.lv) : ''
+    if (entry?.job && shown?.dataset?.sharp === renderKey &&
+        targetWidth===shown.width && targetHeight===shown.height) {
       // Reuse the displayed pixels. Only the selectable layer still needs work.
       canvas = shown
       delete canvas.dataset.preview
       delete canvas.dataset.sharp
       canvas.dataset.hd = quality
+      sharpCanvasKeys.set(canvas, renderKey)
       renderMetrics.adopted++
     } else if (entry?.visible && !gesture &&
         (shown?.dataset?.preview || shown?.dataset?.band || !shown)) {
@@ -4940,11 +4943,13 @@ async function paintPage(page, div, viewport, token, entry, live = () => token =
     // Keep the sharper pixels instead of replacing them with the late native
     // result. The job still completes selection and annotations around it.
     const arrived = entry?.div.firstChild
-    if (entry?.job && arrived?.dataset?.sharp === cacheKey(entry.job.lv) && arrived !== canvas) {
+    if (entry?.job && arrived?.dataset?.sharp === renderKey && arrived !== canvas &&
+        arrived.width===targetWidth && arrived.height===targetHeight) {
       canvas = arrived
       delete canvas.dataset.preview
       delete canvas.dataset.sharp
       canvas.dataset.hd = quality
+      sharpCanvasKeys.set(canvas, renderKey)
       renderMetrics.adopted++
     }
     // 位图已可读，无需等文本提取和选区构建结束才替换低清预览。
@@ -5077,6 +5082,9 @@ async function renderAllPages(opts = {}) {
 const paneViews = new Map()
 const pendingPaint = new Map()
 const runningPaint = new Set()
+// Pixel ownership proof for canvases mounted by the fast path. A canvas is
+// reusable only under the exact scale/DPR/quality key that produced it.
+const sharpCanvasKeys = new WeakMap()
 const renderMetrics = { adopted:0, native:0, workerHd:0, evicted:0, fineDone:0, maxParallel:0, workerMs:[], workerTrace:[] }
 // A single switch disables the new parallel, stripe and predictive paths.
 const fastViewport = (() => {
@@ -5141,14 +5149,59 @@ function fineScale(w, h, available) {
   return factor < 1.35 ? 1 : factor
 }
 function freeCanvasPixels() {
-  let available = CANVAS_BUDGET
-  for (const lv of paneViews.values()) for (const i of lv.resident) {
-    const c = lv.pages.get(i).div.querySelector('canvas')
-    if (c) available -= c.width * c.height
-  }
+  let available = CANVAS_BUDGET - mountedCanvasPixels()
   for (const job of runningPaint) available -= job.reserved || 0
   if (fineJob) available -= fineJob.reserved || 0
   return available
+}
+function mountedCanvasPixels() {
+  let pixels = 0
+  const seen = new Set()
+  for (const lv of paneViews.values()) for (const e of lv.pages.values()) {
+    const c = e.div.querySelector?.('canvas')
+    if (!c || seen.has(c)) continue
+    seen.add(c)
+    pixels += c.width * c.height
+  }
+  return pixels
+}
+function pageIsOnScreen(e, lv) {
+  if (lv.hidden) return false
+  const pane = lv.pane.getBoundingClientRect()
+  const r = e.div.getBoundingClientRect()
+  if (!pane.width || !pane.height) return !!e.visible
+  return r.bottom > pane.top && r.top < pane.bottom && r.right > pane.left && r.left < pane.right
+}
+// Make room before mounting a worker bitmap into the DOM. Offscreen sharp
+// previews can be returned to the bitmap pool; visible content gets priority.
+function ensureCanvasRoom(keepE, keepLv, old, nextPixels) {
+  const oldPixels = old ? old.width*old.height : 0
+  let total = mountedCanvasPixels() - oldPixels
+  if (total + nextPixels <= CANVAS_BUDGET) return true
+  const candidates = []
+  for (const lv of paneViews.values()) {
+    if (lv.hidden) continue
+    const pane = lv.pane.getBoundingClientRect()
+    const center = (pane.top+pane.bottom)/2
+    for (const [i,e] of lv.pages) {
+      if (e === keepE || e.pins || e.job || pageIsOnScreen(e,lv)) continue
+      const pending = pendingPaint.get(e)
+      if (pending?.rank < 0) continue
+      const c = e.div.querySelector?.('canvas')
+      if (!c) continue
+      const r = e.div.getBoundingClientRect()
+      candidates.push({lv,i,e,size:c.width*c.height,distance:Math.abs((r.top+r.bottom)/2-center),sharp:!!c.dataset.sharp})
+    }
+  }
+  // Reclaim far previews first; sharp previews are especially cheap to keep in
+  // the dedicated bitmap pool and reattach later without rerasterizing.
+  candidates.sort((a,b)=>Number(b.sharp)-Number(a.sharp) || b.distance-a.distance)
+  for (const item of candidates) {
+    if (total + nextPixels <= CANVAS_BUDGET) break
+    unrenderLazyPage(item.i,item.lv)
+    total -= item.size
+  }
+  return total + nextPixels <= CANVAS_BUDGET || pageIsOnScreen(keepE,keepLv)
 }
 function finePlan(c, r, available) {
   // 分数 DPI 下，左右边界独立取整。相差一列像素也会使整行字被再次插值。
@@ -5230,6 +5283,7 @@ async function refineVisible() {
         if (!live()) return
         const viewport = page.getViewport({scale:lv.scale})
         await drawFine(page, viewport, c, plan, job, live)
+        if (live()) sharpCanvasKeys.set(c, cacheKey(lv))
       } catch (err) {
         if (live()) {
           c.dataset.hd = 'fallback'
@@ -5427,7 +5481,13 @@ function attachPreview(e,lv,i) {
   const bitmap = sharp || e.preview
   const old = e.div.querySelector('canvas')
   if (!bitmap || (old && (!sharp || !old.dataset.preview || old.dataset.sharp===pool.key))) return
+  if (sharp && sharp instanceof HTMLCanvasElement && sharpCanvasKeys.get(sharp) !== pool.key) {
+    releaseHD(pool,i)
+    return
+  }
+  if (sharp && !ensureCanvasRoom(e,lv,old,bitmap.width*bitmap.height)) return
   if (sharp instanceof HTMLCanvasElement) {
+    if (pool.hd.get(i) !== sharp) return
     takeHD(pool,i)
     bitmap.dataset.preview = '1'
     bitmap.dataset.sharp = pool.key
@@ -5435,6 +5495,7 @@ function attachPreview(e,lv,i) {
     else if (!old) e.div.prepend(bitmap)
     return
   }
+  if (sharp && pool.hd.get(i) !== bitmap) return
   const c = document.createElement('canvas')
   c.dataset.preview = '1'
   if (sharp) c.dataset.sharp = pool.key
@@ -5442,6 +5503,7 @@ function attachPreview(e,lv,i) {
   c.height = bitmap.height
   c.style.width = c.style.height = '100%'
   c.getContext('2d').drawImage(bitmap,0,0)
+  if (sharp) sharpCanvasKeys.set(c, pool.key)
   if (old) old.replaceWith(c)
   else e.div.prepend(c)
   // The DOM canvas now owns its pixels. Keeping the same bitmap in pool.hd
@@ -5697,6 +5759,7 @@ function pumpPaint(prefetch = false) {
     e.rendered = true
     e.renderedScale = lv.scale
     e.used = Date.now()
+    if (div.firstChild && div.firstChild.width && div.firstChild.height) sharpCanvasKeys.set(div.firstChild, cacheKey(lv))
     const pool = previewPools.get(lv.container)
     if (pool?.key === cacheKey(lv)) pool.rendered?.add(i)
 
@@ -5745,8 +5808,13 @@ function unrenderLazyPage(i, lv = lazyView) {
   let cached = false
   // Finished sharp pages move from the DOM budget into the bounded GPU cache.
   // Returning to a recently read page then needs a transfer instead of raster.
-  if (canvas && fastViewport && pool?.worker && pool.key === cacheKey(lv) &&
-      canvas.dataset.hd === quality && !pool.hd.has(+i)) {
+  // Only pixels produced under this exact scale/DPR/quality key may move: zoom
+  // temporarily leaves old canvases in the DOM, and they must not be adopted
+  // as if they were rendered at the new zoom.
+  const renderKey = cacheKey(lv)
+  const canvasKey = canvas ? sharpCanvasKeys.get(canvas) : null
+  if (canvas && fastViewport && pool?.worker && pool.key === renderKey && canvasKey === renderKey &&
+      !pool.hd.has(+i) && (canvas.dataset.hd === quality || canvas.dataset.sharp === renderKey)) {
     pool.hd.set(+i, canvas)
     hdBytes += canvas.width*canvas.height*4
     if (hdBytes > hdPeakBytes) hdPeakBytes = hdBytes
@@ -5774,16 +5842,17 @@ function unrenderLazyPage(i, lv = lazyView) {
   e.rendered = false
 }
 function trimCanvases() {
-  let pixels = 0
+  let pixels = mountedCanvasPixels()
+  if (pixels <= CANVAS_BUDGET) return
   const cold = []
-  for (const lv of paneViews.values()) for (const i of lv.resident) {
-    const e = lv.pages.get(i)
+  for (const lv of paneViews.values()) for (const [i,e] of lv.pages) {
     if (!e.div.firstChild) continue
     const c = e.div.querySelector('canvas')
     if (!c) continue
     const size = c.width * c.height
-    pixels += size
-    if (!e.visible && !e.pins && !e.job && !pendingPaint.has(e)) cold.push({lv, i, size, used: e.used || 0})
+    const pending = pendingPaint.get(e)
+    if (!pageIsOnScreen(e,lv) && !e.pins && !e.job &&
+        (!pending || (pending.rank >= 0 && c.dataset.sharp))) cold.push({lv, i, size, used: e.used || 0})
   }
   for (const item of cold.sort((a,b) => a.used - b.used)) {
     if (pixels <= CANVAS_BUDGET) break
