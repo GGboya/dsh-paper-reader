@@ -4846,7 +4846,7 @@ function makeLazyPageNode(i, viewport, doc = 'orig', variant = doc) {
 // the full page. Use the same viewport and leave text/annotation geometry alone.
 async function paintVisibleBand(page, entry, viewport, canvas, live) {
   const lv = entry.job?.lv
-  if (!lv || lv.hidden || resumeAt || gesture || quality === 'fast' || entry.div.firstChild) return
+  if (!lv || lv.hidden || gesture || quality === 'fast' || entry.div.firstChild) return
   const box = entry.div.getBoundingClientRect(), pane = lv.pane.getBoundingClientRect()
   if (!box.height || Math.abs(viewport.height-box.height)>1) return
   const scaleY = canvas.height / box.height
@@ -4873,6 +4873,10 @@ async function paintVisibleBand(page, entry, viewport, canvas, live) {
     ctx.imageSmoothingQuality = factor===2?'low':'high'
     ctx.drawImage(temp,0,0,w,h)
     band.dataset.band = '1'
+    // It is already a sharp, clipped page sample. The preview marker keeps
+    // other progressive layers free to replace it and keeps paint bookkeeping
+    // from mistaking it for the final full-page bitmap.
+    band.dataset.preview = '1'
     band.style.cssText = 'position:absolute;left:0;pointer-events:none;width:100%;top:'+100*y/canvas.height+'%;height:'+100*h/canvas.height+'%'
     entry.div.prepend(band)
   } finally {
@@ -4899,8 +4903,14 @@ async function paintPage(page, div, viewport, token, entry, live = () => token =
       delete canvas.dataset.preview
       delete canvas.dataset.sharp
       canvas.dataset.hd = quality
-    } else if (entry?.visible && shown?.dataset?.preview && !resumeAt && !gesture && !fineJob) {
-      const plan = finePlan(canvas, shown.getBoundingClientRect(), freeCanvasPixels()-canvas.width*canvas.height)
+      renderMetrics.adopted++
+    } else if (entry?.visible && !gesture &&
+        (shown?.dataset?.preview || shown?.dataset?.band || !shown)) {
+      // Draw the final sharp page once. A visible stripe (or low-cost preview)
+      // stays on screen underneath until those pixels are complete, so the
+      // cold path never regresses to a softer native canvas in between.
+      const plan = finePlan(canvas, shown?.getBoundingClientRect?.() || entry.div.getBoundingClientRect(),
+        freeCanvasPixels()-canvas.width*canvas.height)
       if (plan) {
         try { await drawFine(page, viewport, canvas, plan, entry, live) }
         catch {
@@ -4919,11 +4929,27 @@ async function paintPage(page, div, viewport, token, entry, live = () => token =
       })
       if (entry) entry.task = task
       await task.promise
+      renderMetrics.native++
+      // On high-resolution windows the native bitmap can already exceed the
+      // useful supersampling cap. It is the best result this budget can draw;
+      // label it so idle refinement does not loop on the same page.
+      if (fineScale(canvas.width,canvas.height,CANVAS_BUDGET) === 1) canvas.dataset.hd = quality
     }
     if (!live()) return
+    // A worker bitmap can arrive while a foreground fallback is rasterizing.
+    // Keep the sharper pixels instead of replacing them with the late native
+    // result. The job still completes selection and annotations around it.
+    const arrived = entry?.div.firstChild
+    if (entry?.job && arrived?.dataset?.sharp === cacheKey(entry.job.lv) && arrived !== canvas) {
+      canvas = arrived
+      delete canvas.dataset.preview
+      delete canvas.dataset.sharp
+      canvas.dataset.hd = quality
+      renderMetrics.adopted++
+    }
     // 位图已可读，无需等文本提取和选区构建结束才替换低清预览。
     const preview = entry?.div.firstChild
-    if (preview?.dataset?.preview || preview?.dataset?.band) preview.replaceWith(canvas)
+    if (preview !== canvas && (preview?.dataset?.preview || preview?.dataset?.band)) preview.replaceWith(canvas)
   } catch (e) {
     if (token !== renderToken) return; // 文档被释放/被新渲染抢占：静默丢弃
     throw e;
@@ -5051,6 +5077,7 @@ async function renderAllPages(opts = {}) {
 const paneViews = new Map()
 const pendingPaint = new Map()
 const runningPaint = new Set()
+const renderMetrics = { adopted:0, native:0, workerHd:0, evicted:0, fineDone:0, maxParallel:0, workerMs:[], workerTrace:[] }
 // A single switch disables the new parallel, stripe and predictive paths.
 const fastViewport = (() => {
   try { return localStorage.getItem('dpr.fastViewport') !== 'off' } catch { return true }
@@ -5076,6 +5103,13 @@ if (qualitySelect) {
     try { localStorage.setItem('dpr.pdfQuality', quality) } catch {}
     stopFine()
     for (const pool of previewPools.values()) planHD(pool)
+    for (const lv of paneViews.values()) for (const [i,e] of lv.pages) {
+      const c = e.div.firstChild
+      if (c?.dataset?.preview && c.dataset.sharp && c.dataset.sharp !== cacheKey(lv)) {
+        c.remove()
+        if (e.preview) attachPreview(e,lv,i)
+      }
+    }
     scheduleFine()
   }
 }
@@ -5113,6 +5147,7 @@ function freeCanvasPixels() {
     if (c) available -= c.width * c.height
   }
   for (const job of runningPaint) available -= job.reserved || 0
+  if (fineJob) available -= fineJob.reserved || 0
   return available
 }
 function finePlan(c, r, available) {
@@ -5129,7 +5164,11 @@ async function drawFine(page, viewport, c, {w,h,factor}, owner, live) {
   const tmp = document.createElement('canvas')
   const level = quality
   const job = owner.job
-  if (job) job.reserved = Math.ceil(w*h*(1+factor*factor))
+  const reserved = Math.ceil(w*h*(1+factor*factor))
+  // Foreground paints reserve on their entry job; idle refinement reserves on
+  // fineJob itself. Both reduce freeCanvasPixels while scratch exists.
+  const slot = job || owner
+  slot.reserved = reserved
   try {
     tmp.width = Math.floor(w * factor)
     tmp.height = Math.floor(h * factor)
@@ -5146,8 +5185,9 @@ async function drawFine(page, viewport, c, {w,h,factor}, owner, live) {
     ctx.imageSmoothingQuality = factor === 2 ? 'low' : 'high'
     ctx.drawImage(tmp,0,0,c.width,c.height)
     c.dataset.hd = level
+    renderMetrics.fineDone++
   } finally {
-    if (job) job.reserved = 0
+    slot.reserved = 0
     tmp.width = tmp.height = 0
   }
 }
@@ -5211,56 +5251,26 @@ const previewPools = new Map()
 // Shared per reader, not per pane. Reserve the original 32 MP for foreground
 // canvases plus room for two worker scratch surfaces and the navigation strip.
 const hdLimit = (() => {
-  try { return localStorage.getItem('dpr.cacheMiB') === '256' ? 256 : 512 }
-  catch { return 512 }
+  try {
+    const n = Number(localStorage.getItem('dpr.cacheMiB'))
+    return n === 256 || n === 512 || n === 1024 ? n : 512
+  } catch { return 512 }
 })()
-let hdBytes = 0
+let hdBytes = 0, hdPeakBytes = 0, hdEvictions = 0
 const hdBudget = (hdLimit - 208)*1024*1024
 function cacheKey(lv) { return [lv.scale, dpr, quality].join('/') }
-function releaseHD(pool,i) {
+function takeHD(pool,i) {
   const bitmap = pool.hd.get(i)
-  if (!bitmap) return
+  if (!bitmap) return null
   hdBytes -= bitmap.width*bitmap.height*4
   pool.hd.delete(i)
-  bitmap.close()
+  return bitmap
 }
-function resetHD(pool) {
-  for (const i of pool.hd.keys()) releaseHD(pool,i)
-  pool.key = null
-  pool.plan = ''
+function freeHD(bitmap) {
+  if (typeof bitmap.close === 'function') bitmap.close()
+  else bitmap.width = bitmap.height = 0
 }
-function planHD(pool, center) {
-  const lv = pool?.view
-  if (!lv || !pool.ready || !pool.worker || !validView(lv) || gesture || document.hidden) return
-  const key = cacheKey(lv)
-  if (pool.key !== key) resetHD(pool)
-  pool.key = key
-  const anchor = Math.max(1, Math.min(center || pool.anchor || curPage,lv.doc.numPages))
-  pool.anchor = anchor
-  const direction = lv.direction || 1
-  const depth = lv.fast ? 16 : 12
-  const plan = [key,anchor,direction,depth].join(':')
-  if (pool.plan === plan) return
-  pool.plan = plan
-  const targets = []
-  if (quality !== 'fast') {
-    for (let d=0;d<=depth;d++) {
-      if (d<=5 && d>0) targets.push(anchor-d*direction)
-      targets.push(anchor+d*direction)
-    }
-  }
-  const pages = targets.filter(i=>i>=1 && i<=lv.doc.numPages && !pool.hd.has(i))
-  pool.worker.postMessage({predict:{key,pages,scale:lv.scale,density:dpr,limit:4000000,
-    factor:quality==='max'?3:quality==='balanced' && dpr>1.25?1:2,
-    pixels:quality==='max'?8000000:quality==='balanced'?3000000:6000000}})
-}
-function receiveHD(pool, data) {
-  const {i,bitmap,key} = data
-  const lv = pool.view
-  if (!lv || !validView(lv) || key!==pool.key || key!==cacheKey(lv) || pool.hd.has(i) ||
-      document.hidden || Math.abs(i-pool.anchor)>16) { bitmap.close(); return }
-  pool.hd.set(i,bitmap)
-  hdBytes += bitmap.width*bitmap.height*4
+function evictToBudget() {
   while (hdBytes>hdBudget) {
     let victim, score = -1
     for (const p of previewPools.values()) for (const n of p.hd.keys()) {
@@ -5268,26 +5278,109 @@ function receiveHD(pool, data) {
       if (distance>score) { victim = [p,n]; score=distance }
     }
     if (!victim) break
-    releaseHD(...victim)
+    freeHD(takeHD(...victim))
+    hdEvictions++
+    renderMetrics.evicted++
   }
+}
+function releaseHD(pool,i) {
+  const bitmap = takeHD(pool,i)
+  if (bitmap) freeHD(bitmap)
+}
+function resetHD(pool) {
+  for (const i of pool.hd.keys()) releaseHD(pool,i)
+  pool.key = null
+  pool.plan = ''
+  pool.shown?.clear?.()
+}
+function planHD(pool, center, urgent = false) {
+  const lv = pool?.view
+  if (!fastViewport || !lv || !pool.worker || !validView(lv) || gesture || document.hidden || lv.hidden || lv.pages.size === 1) return
+  const key = cacheKey(lv)
+  if (pool.key !== key) {
+    resetHD(pool)
+    pool.rendered?.clear?.()
+  }
+  pool.key = key
+  const anchor = Math.max(1, Math.min(center || pool.anchor || curPage,lv.doc.numPages))
+  pool.anchor = anchor
+  const direction = lv.direction || 1
+  const depth = 16
+  const plan = [key,anchor,direction,depth,urgent?1:0].join(':')
+  if (pool.plan === plan) return
+  pool.plan = plan
+  const targets = []
+  if (quality !== 'fast') {
+    // Follow the reading direction first. Reverse pages are a small safety
+    // margin; filling them before the next page wastes the stop-latency budget.
+    targets.push(anchor)
+    for (let d=1;d<=depth;d++) {
+      targets.push(anchor+d*direction)
+      if (d<=4) targets.push(anchor-d*direction)
+    }
+  }
+  const pages = targets.filter(i=>i>=1 && i<=lv.doc.numPages && !pool.hd.has(i) && !pool.rendered?.has(i) &&
+    lv.pages.get(i)?.div.firstChild?.dataset?.sharp !== key)
+  pool.worker.postMessage({predict:{key,pages,scale:lv.scale,density:dpr,limit:MAX_PIXELS,
+    factor:quality==='max'?3:quality==='balanced' && dpr>1.25?1:2,
+    pixels:quality==='max'?8000000:quality==='balanced'?3000000:6000000,urgent:!!urgent,
+    spacing:quality==='fast'?0:40,burst:urgent?2:0}})
+  if (urgent && !pool.hd.has(anchor) && !pool.rendered?.has(anchor)) {
+    const avg = pool.workerEwma
+    const grace = avg == null ? 60 : avg <= 35 ? 140 : avg <= 70 ? 80 : 0
+    if (grace) {
+      pool.urgent = {i:anchor,until:Date.now()+grace}
+      setTimeout(()=>{
+        if (pool.urgent?.until <= Date.now()) {
+          pool.urgent = null
+          pumpPaint()
+        }
+      },grace+2)
+    }
+  }
+}
+function receiveHD(pool, data) {
+  const {i,bitmap,key} = data
+  const lv = pool.view
+  if (!lv || !validView(lv) || key!==pool.key || key!==cacheKey(lv) || pool.hd.has(i) ||
+      document.hidden || Math.abs(i-pool.anchor)>16) { bitmap.close(); return }
+  pool.hd.set(i,bitmap)
+  renderMetrics.workerHd++
+  if (data.ms != null) {
+    renderMetrics.workerMs.push(data.ms)
+    if (renderMetrics.workerMs.length > 64) renderMetrics.workerMs.shift()
+    pool.workerEwma = pool.workerEwma == null ? data.ms : pool.workerEwma*.8 + data.ms*.2
+  }
+  hdBytes += bitmap.width*bitmap.height*4
+  if (hdBytes > hdPeakBytes) hdPeakBytes = hdBytes
+  evictToBudget()
   const e = lv.pages.get(i)
-  if (!gesture && e && (e.near || lv.pages.size===1)) attachPreview(e,lv,i)
+  if (!gesture && e && (data.urgent || e.near || lv.pages.size===1) && !e.rendered &&
+      (!resumeAt || data.urgent)) {
+    attachPreview(e,lv,i)
+    // The sharp preview is now present; let the foreground job adopt it and
+    // build the text layer instead of waiting for the fallback timer.
+    if (e.div.firstChild?.dataset?.sharp) pumpPaint()
+  }
+}
+function pageUnderCenter(lv) {
+  let low=0,high=lv.order.length-1
+  const center=lv.pane.getBoundingClientRect().top+lv.pane.clientHeight/2
+  while (low<high) {
+    const mid=(low+high)>>>1
+    if (lv.pages.get(lv.order[mid]).div.getBoundingClientRect().bottom<center) low=mid+1
+    else high=mid
+  }
+  return lv.order[low]
 }
 function predictOnScroll(lv) {
   const pool = previewPools.get(lv.container)
-  if (!pool?.ready || pool.frame) return
+  if (!pool?.worker || pool.frame) return
   pool.frame = requestAnimationFrame(()=>{
     pool.frame = 0
     if (!validView(lv) || pool.view!==lv) return
     // Binary search measured positions; pages in the same PDF may differ in size.
-    let low=0,high=lv.order.length-1
-    const center=lv.pane.getBoundingClientRect().top+lv.pane.clientHeight/2
-    while (low<high) {
-      const mid=(low+high)>>>1
-      if (lv.pages.get(lv.order[mid]).div.getBoundingClientRect().bottom<center) low=mid+1
-      else high=mid
-    }
-    planHD(pool,lv.order[low])
+    planHD(pool,pageUnderCenter(lv))
   })
 }
 
@@ -5295,6 +5388,7 @@ function disposePool(pool) {
   resetHD(pool)
   if (pool.frame) cancelAnimationFrame(pool.frame)
   pool.worker?.terminate()
+  pool.worker = null
   clearTimeout(pool.timer)
   for (const bitmap of pool.images.values()) bitmap.close()
   previewPools.delete(pool.container)
@@ -5333,6 +5427,14 @@ function attachPreview(e,lv,i) {
   const bitmap = sharp || e.preview
   const old = e.div.querySelector('canvas')
   if (!bitmap || (old && (!sharp || !old.dataset.preview || old.dataset.sharp===pool.key))) return
+  if (sharp instanceof HTMLCanvasElement) {
+    takeHD(pool,i)
+    bitmap.dataset.preview = '1'
+    bitmap.dataset.sharp = pool.key
+    if (old && old !== bitmap) old.replaceWith(bitmap)
+    else if (!old) e.div.prepend(bitmap)
+    return
+  }
   const c = document.createElement('canvas')
   c.dataset.preview = '1'
   if (sharp) c.dataset.sharp = pool.key
@@ -5342,6 +5444,9 @@ function attachPreview(e,lv,i) {
   c.getContext('2d').drawImage(bitmap,0,0)
   if (old) old.replaceWith(c)
   else e.div.prepend(c)
+  // The DOM canvas now owns its pixels. Keeping the same bitmap in pool.hd
+  // would charge the page twice and leave the worker cache needlessly small.
+  if (sharp) releaseHD(pool,i)
 }
 async function preparePreviews(lv) {
   if (lv.hidden || lv.doc.numPages < 2 || typeof Worker === 'undefined' ||
@@ -5358,10 +5463,16 @@ async function preparePreviews(lv) {
     }
     lv.direction = curPage < pool.last ? -1 : 1
     pool.last = curPage
+    if (lv.pages.size === 1 && pool.lowresComplete && pool.worker) {
+      pool.worker.terminate()
+      pool.worker = null
+      pool.ready = false
+      resetHD(pool)
+    } else if (!gesture && !document.hidden) pool.worker?.postMessage({pause:false,hold:false})
     planHD(pool,curPage)
     return
   }
-  pool = {container:lv.container, doc:lv.doc, hd:new Map(), sizes:new Map(), images:new Map(), view:lv, last:curPage}
+  pool = {container:lv.container, doc:lv.doc, hd:new Map(), rendered:new Set(), sizes:new Map(), images:new Map(), view:lv, last:curPage}
   previewPools.set(lv.container, pool)
   const live = () => previewPools.get(lv.container) === pool
   try {
@@ -5370,13 +5481,27 @@ async function preparePreviews(lv) {
     const bytes = await lv.doc.getData()
     if (!live() || !bytes.length) return
     const worker = pool.worker = new Worker(PR_ASSET_BASE+'preview-worker.js',{type:'module'})
-    const close = () => { worker.terminate(); pool.worker = null; if (live()) warmNeighbors(pool) }
+    const close = () => {
+      worker.terminate()
+      pool.worker = null
+      pool.ready = false
+      resetHD(pool)
+      if (live()) warmNeighbors(pool)
+    }
     worker.onerror = close
     worker.onmessage = ({data}) => {
       if (data.error || !live()) { data.bitmap?.close(); close(); return }
+      if (data.trace) {
+        renderMetrics.workerTrace.push({...data.trace,at:Math.round(data.trace.at)})
+        if (renderMetrics.workerTrace.length > 100) renderMetrics.workerTrace.shift()
+        return
+      }
+      if (data.ready) { pool.ready = true; return }
       if (data.complete) {
-        if (!fastViewport) { close(); return }
-        pool.ready = true
+        // Paged mode only reuses the bounded low-resolution strip. Keep the
+        // resident prediction worker for scrolling documents.
+        if (!fastViewport || pool.view?.pages.size === 1) { close(); return }
+        pool.lowresComplete = true
         planHD(pool,curPage)
         return
       }
@@ -5394,6 +5519,7 @@ async function preparePreviews(lv) {
     // Transfer a copy so PDF.js can keep serving search, print and download.
     const pdf = bytes.slice()
     worker.postMessage({pdf,order,pause:!!gesture},[pdf.buffer])
+    planHD(pool,curPage)
   } catch { pool.worker?.terminate();pool.worker=null }
 }
 // 超出初始预览范围或文件过大时，只在空闲时借用现有 PDF 补相邻页。
@@ -5434,7 +5560,8 @@ function warmNeighbors(pool) {
 function pausePreviews(pause) {
   for (const pool of previewPools.values()) {
     if (pause) pool.task?.cancel?.()
-    pool.worker?.postMessage({pause})
+    else pool.holding = false
+    pool.worker?.postMessage(pause ? {pause:true} : {pause:false,hold:false})
   }
 }
 function abortPage(e) {
@@ -5451,6 +5578,8 @@ function dropPane(lv, keepPreviews = false) {
   const pool = previewPools.get(lv.container)
   if (pool) {
     pool.view = null
+    pool.plan = ''
+    pool.worker?.postMessage({pause:true})
     clearTimeout(pool.timer)
     pool.task?.cancel?.()
     if (!keepPreviews) disposePool(pool)
@@ -5470,7 +5599,16 @@ function validView(lv) {
 }
 function pausePaint(ms) {
   stopFine()
-  for (const pool of previewPools.values()) pool.task?.cancel?.()
+  for (const pool of previewPools.values()) {
+    pool.task?.cancel?.()
+    if (ms > 0 && pool.worker && pool.workerEwma != null && pool.workerEwma <= 40 && !pool.holding) {
+      pool.holding = true
+      pool.worker.postMessage({hold:true})
+    }
+  }
+  if (ms > 0) for (const job of [...runningPaint]) {
+    if (!job.e.pins && !job.lv.hidden) abortPage(job.e)
+  }
   resumeAt = Date.now() + ms
   clearTimeout(quietTimer)
   quietTimer = setTimeout(() => {
@@ -5478,8 +5616,25 @@ function pausePaint(ms) {
     // 两栏都按最终位置更新优先级后再选择第一张，避免沿用经过中间页时的旧排序。
     try {
       for (const v of paneViews.values()) refreshPages(v)
+      // The pointer has stopped. Preempt speculative worker pages with the
+      // page actually under the viewport; both panes get the same treatment.
+      for (const v of paneViews.values()) {
+        const pool = previewPools.get(v.container)
+        if (pool?.worker && !v.hidden && validView(v)) planHD(pool,pageUnderCenter(v),true)
+      }
     } finally {
       resumeAt = 0
+      for (const pool of previewPools.values()) pool.holding = false
+      // Bitmaps predicted during motion stayed off-DOM to protect frame
+      // cadence. Transfer only the pages now at the viewport before painting.
+      for (const v of paneViews.values()) {
+        const pool = previewPools.get(v.container)
+        if (!pool || pool.key !== cacheKey(v) || !validView(v)) continue
+        for (const i of [...pool.hd.keys()]) {
+          const e = v.pages.get(i)
+          if (e && (e.visible || e.near)) attachPreview(e,v,i)
+        }
+      }
       pumpPaint()
     }
   }, ms)
@@ -5498,18 +5653,29 @@ function pumpPaint(prefetch = false) {
     for (const pool of previewPools.values()) pool.task?.cancel?.()
   }
   if (gesture || !pendingPaint.size || runningPaint.size >= (fastViewport ? 2 : 1)) return
+  // During wheel motion the pane worker owns off-thread previews. Starting a
+  // foreground PDF raster here competes with the compositor on the same GPU.
+  if (resumeAt && fastViewport) return
   const busy = new Set([...runningPaint].map(job=>job.lv.container))
   let next
   for (const j of pendingPaint.values()) {
     if (busy.has(j.lv.container)) continue
     if (runningPaint.size && !j.e.visible && j.rank >= 0) continue
     if (resumeAt && ((!j.e.visible && !j.e.ahead) || j.e.div.firstChild)) continue
+    const pool = previewPools.get(j.lv.container)
+    if (fastViewport && j.e.visible && pool?.urgent?.until > Date.now() &&
+        !j.e.div.firstChild?.dataset?.sharp) continue
+    // A fast pane worker can finish offscreen predictions without occupying
+    // the UI raster path. Keep their text jobs pending until they scroll in.
+    if (fastViewport && quality !== 'fast' && j.rank >= 0 && !j.e.visible && pool?.worker &&
+        pool.key === cacheKey(j.lv) && pool.workerEwma != null && pool.workerEwma <= 60) continue
     if (!next || j.rank < next.rank) next = j
   }
   if (!next) return
   const { lv, e, i, resolve } = next
   pendingPaint.delete(e)
   runningPaint.add(next)
+  if (runningPaint.size > renderMetrics.maxParallel) renderMetrics.maxParallel = runningPaint.size
   e.job = next
   const generation = lv.generation
   const live = () => !next.cancelled && validView(lv) && generation === lv.generation
@@ -5531,6 +5697,8 @@ function pumpPaint(prefetch = false) {
     e.rendered = true
     e.renderedScale = lv.scale
     e.used = Date.now()
+    const pool = previewPools.get(lv.container)
+    if (pool?.key === cacheKey(lv)) pool.rendered?.add(i)
 
     try { findReapply() } catch {}
     trimCanvases()
@@ -5571,9 +5739,29 @@ function unrenderLazyPage(i, lv = lazyView) {
   if (!e || e.pins || (pendingPaint.get(e) || e.job)?.rank < 0) return
   abortPage(e)
   lv.resident.delete(+i)
+  previewPools.get(lv.container)?.rendered?.delete(+i)
   const canvas = e.div.querySelector('canvas')
-  if (canvas) canvas.width = canvas.height = 0
+  const pool = previewPools.get(lv.container)
+  let cached = false
+  // Finished sharp pages move from the DOM budget into the bounded GPU cache.
+  // Returning to a recently read page then needs a transfer instead of raster.
+  if (canvas && fastViewport && pool?.worker && pool.key === cacheKey(lv) &&
+      canvas.dataset.hd === quality && !pool.hd.has(+i)) {
+    pool.hd.set(+i, canvas)
+    hdBytes += canvas.width*canvas.height*4
+    if (hdBytes > hdPeakBytes) hdPeakBytes = hdBytes
+    canvas.dataset.preview = '1'
+    canvas.dataset.sharp = pool.key
+    delete canvas.dataset.hd
+    evictToBudget()
+    cached = true
+  }
+  if (canvas && !cached) canvas.width = canvas.height = 0
   e.div.innerHTML = ''
+  if (pool) {
+    pool.plan = ''
+    pool.shown?.delete(+i)
+  }
   if (e.div.dataset.doc === 'orig' && !lv.hidden) EQ_BY_PAGE.delete(+i)
   if (activeEvidence?.page === +i) {
     const bands = activeEvidence.bands.filter(b => b.isConnected)
@@ -5661,7 +5849,7 @@ function setupLazyObserver(lv) {
       lv.lastSignal = Date.now()
       postToParent({type:'dpr:reader-busy'})
     }
-    pausePaint(40)
+    pausePaint(24)
   }
   lv.pane.addEventListener?.('scroll', lv.scroll, { passive:true })
   if (typeof IntersectionObserver !== 'function') return

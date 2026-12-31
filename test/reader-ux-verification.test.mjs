@@ -1836,12 +1836,14 @@ test('VC1[C1/C2] 回归：测试文件改动仅限逐条登记的例外、工作
   //   · OpenCode Go 轮：runtime/（驱动脚本给整篇翻译加 x-opencode-session），src/opencode.ts 新增
   //   · 阅读器性能轮：.gitattributes（补换行策略：* text=auto eol=lf——此前无任何换行约束，
   //     整棵树被工具按 CRLF 重写过一次，99 文件假 diff）
+  //   · 144 Hz 视口渲染轮：scripts/scroll-bench.mjs 是可复现的前台滚轮/帧间隔基准，
+  //     reader/ 与 test/ 下的预测缓存、并行槽和新增回归都属同一交付面。
   // ⚠️ **该白名单需随各轮契约的 inScope 同步，否则会误报越界**——t5 就因此被卡成 252/253
   //   （本条的原始版本只抄了实现轮 scope）。新增轮次/新交付面时先来改这里，别用
   //   「先 commit 让路径从 git status 消失」绕过：那只会让这条守卫变瞎，而不是修正它。
   // DSH 0.3 本地构建：插件管理器通过 package exports 读取图标和双语元数据。
   // Windows 专注模式回归使用现有 ci.yml 的 Windows 任务运行 Chrome。
-  const allowed = /^(\.github\/workflows\/ci\.yml$|icon\.svg$|locale\/(?:zh\.json|en\.json)?$|\.probe\/|src\/|lib\/|reader\/|test\/|docs\/|runtime\/|presets\/|\.gitignore$|\.gitattributes$|cordis\.patch\.yml$|TODO\.md$|package-lock\.json$|pnpm-lock\.yaml$|README\.md$|README_EN\.md$|AGENTS\.md$|package\.json$|scripts\/(?:release|reader-interaction)\.mjs$)/
+  const allowed = /^(\.github\/workflows\/ci\.yml$|icon\.svg$|locale\/(?:zh\.json|en\.json)?$|\.probe\/|src\/|lib\/|reader\/|test\/|docs\/|runtime\/|presets\/|\.gitignore$|\.gitattributes$|cordis\.patch\.yml$|TODO\.md$|package-lock\.json$|pnpm-lock\.yaml$|README\.md$|README_EN\.md$|AGENTS\.md$|package\.json$|scripts\/(?:release|reader-interaction|scroll-bench)\.mjs$)/
   for (const p of touched) assert.ok(allowed.test(p), `本轮不应改动：${p}`)
   // 强守卫：把「上游自带的 6 个 library 用例」相对**上游 tip**（ef00a5d = 本分支的 rebase 基点）的差异
   // 与登记清单逐一核对——rebase 轮里「零改动」已不成立（方案 §2.6 类 8 是本轮契约的一部分），
