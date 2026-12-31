@@ -11,6 +11,7 @@ import { mkdtempSync, writeFileSync, readFileSync, statSync, rmSync, existsSync,
 import { tmpdir } from 'node:os'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { dirname, join } from 'node:path'
+import { PDFDocument } from 'pdf-lib'
 
 const ROOT = dirname(fileURLToPath(import.meta.url))
 const dist = (m) => join(ROOT, '..', 'dist', m)
@@ -21,7 +22,7 @@ const tscribe = await import(pathToFileURL(dist('transcribe.js')).href)
 const library = await import(pathToFileURL(dist('library.js')).href)
 const search = await import(pathToFileURL(dist('search.js')).href)
 
-const { projectContentList, parseContentListString, stripHtmlTags, extractZipEntries, pickZipMarkdown, pickZipContentList, asciiSanitize, parseLocalMineru, parseCloudMineru, MineruError } = mineru
+const { projectContentList, parseContentListString, stripHtmlTags, extractZipEntries, pickZipMarkdown, pickZipContentList, asciiSanitize, parseLocalMineru, parseCloudMineru, splitCloudPdfPages, CLOUD_MINERU_MAX_PAGES, MineruError } = mineru
 const { resolveMineruConfig, readMineruConfig, writeMineruConfig, clearMineruConfig, mineruConfigPath, normalizeLocalBaseUrl, maskApiKey, mergeMineruBody, testMineruLocal, testMineruCloud, MINERU_DEFAULTS } = mcfg
 const { transcribePaper, readTranscriptMeta, atomicTempPath, ShortTextError } = tscribe
 const { resolvePaper } = library
@@ -752,6 +753,86 @@ test('parseCloudMineru：file-urls/batch → PUT(不带 Content-Type) → 轮询
   } finally {
     server.close()
   }
+})
+
+async function testPdf(pageCount) {
+  const doc = await PDFDocument.create()
+  for (let i = 0; i < pageCount; i++) doc.addPage([300, 400])
+  return new Uint8Array(await doc.save({ useObjectStreams: false }))
+}
+
+test('云端长 PDF：按 200 页上限拆分物理页，并合并全局页码、Markdown 与批次元数据', async () => {
+  const source = await testPdf(5)
+  const chunkBlocks = [
+    [{ type: 'text', text: 'Alpha first page', page_idx: 0 }, { type: 'text', text: 'Beta second page', page_idx: 1 }],
+    [{ type: 'text', text: 'Gamma third page', page_idx: 0 }, { type: 'text', text: 'Gamma footnote' }, { type: 'text', text: 'Delta fourth page', page_idx: 1 }],
+    [{ type: 'text', text: 'Epsilon fifth page', page_idx: 0 }],
+  ]
+  const zips = chunkBlocks.map((blocks, i) => makeZip([
+    { name: `part${i + 1}/full.md`, data: `# Part ${i + 1}`, method: 0 },
+    { name: `part${i + 1}/content_list.json`, data: JSON.stringify(blocks), method: 0 },
+  ]))
+  const names = []
+  const uploaded = []
+  let batches = 0
+  const { server, port } = await startServer(async (req, res) => {
+    try {
+      const body = await readBody(req)
+      if (req.url === '/file-urls/batch') {
+        const n = batches++
+        names.push(JSON.parse(body.toString('utf8')).files[0].name)
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ code: 0, data: { batch_id: `long-${n}`, file_urls: [`http://127.0.0.1:${port}/upload/${n}`] } }))
+        return
+      }
+      const up = req.url.match(/^\/upload\/(\d+)$/)
+      if (up && req.method === 'PUT') {
+        const doc = await PDFDocument.load(body)
+        uploaded.push({ index: Number(up[1]), pages: doc.getPageCount() })
+        res.writeHead(200).end()
+        return
+      }
+      const poll = req.url.match(/^\/extract-results\/batch\/long-(\d+)$/)
+      if (poll) {
+        const n = Number(poll[1])
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ code: 0, data: { extract_result: [{ state: 'done', full_zip_url: `http://127.0.0.1:${port}/result/${n}.zip` }] } }))
+        return
+      }
+      const zip = req.url.match(/^\/result\/(\d+)\.zip$/)
+      if (zip) {
+        res.writeHead(200, { 'content-type': 'application/zip' }).end(zips[Number(zip[1])])
+        return
+      }
+      res.writeHead(404).end()
+    } catch (err) { res.writeHead(500).end(String(err)) }
+  })
+  try {
+    const reports = []
+    const result = await parseCloudMineru({
+      baseUrl: `http://127.0.0.1:${port}`, apiKey: 'sk-long', modelVersion: 'pipeline', pollIntervalMs: 5, zipTimeoutMs: 5000,
+      pdfBytes: source, fileName: 'long paper.pdf', report: msg => reports.push(msg), maxPagesPerFile: 2,
+    })
+    assert.equal(batches, 3, '5 页按每段 2 页应拆成 3 次云端任务')
+    assert.deepEqual(names, ['long paper__part1.pdf', 'long paper__part2.pdf', 'long paper__part3.pdf'])
+    assert.deepEqual(uploaded.sort((a, b) => a.index - b.index).map(x => x.pages), [2, 2, 1], '每一段必须是真实重组的物理页 PDF')
+    assert.deepEqual(result.blocks.map(b => b.page_idx), [0, 1, 2, 2, 3, 4], '各段局部页号按物理偏移合并，缺页号的块留在本段前页')
+    assert.deepEqual(result.projection.pages.map(p => p.page), [1, 2, 3, 4, 5])
+    assert.equal(result.projection.pageCount, 5)
+    assert.match(result.projection.text, /Alpha[\s\S]*Gamma footnote[\s\S]*Epsilon fifth page/)
+    assert.equal(result.markdown, '# Part 1\n\n# Part 2\n\n# Part 3')
+    assert.equal(result.meta.batchId, 'long-0,long-1,long-2')
+    assert.equal(result.meta.modelVersion, 'pipeline')
+    assert.ok(reports.some(m => m.includes('长文档分 3 段')) && reports.some(m => m.includes('第 3/3 段（原第 5–5 页）')))
+  } finally { server.close() }
+})
+
+test('splitCloudPdfPages：默认硬上限 200 页，201 页拆成 200 + 1 且页数真实', async () => {
+  assert.equal(CLOUD_MINERU_MAX_PAGES, 200)
+  const chunks = await splitCloudPdfPages(await testPdf(201))
+  assert.equal(chunks.length, 2)
+  assert.equal((await PDFDocument.load(chunks[0])).getPageCount(), 200)
+  assert.equal((await PDFDocument.load(chunks[1])).getPageCount(), 1)
 })
 
 test('parseCloudMineru：batch 429 → 额度/限流错误', async () => {
