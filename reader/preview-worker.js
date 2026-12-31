@@ -1,5 +1,5 @@
-// Low-resolution, non-interactive fallback for fast scrolling. No second
-// network fetch: the active view supplies a bounded copy of its PDF bytes.
+// Each pane owns a worker. Render the navigation strip once, then accept a
+// bounded list of predicted pages. Only transferred bitmaps leave the worker.
 import * as pdf from './vendor/pdf.min.mjs'
 const vendor = new URL('./vendor/', self.location.href).href
 pdf.GlobalWorkerOptions.workerSrc = vendor + 'pdf.worker.min.mjs'
@@ -10,40 +10,79 @@ const ownerDocument = {
     throw new Error('Requires DOM')
   },
 }
-let doc, order = [], paused = false, running = false, task
-const done = new Set()
+let doc, order = [], paused = false, running = false, task, prediction, active
+let ready = false
+
+async function render(i, spec) {
+  const page = await doc.getPage(i)
+  try {
+    if (paused || (spec && !wanted(i,spec))) return false
+    const base = page.getViewport({scale:1})
+    const scale = spec ? spec.scale : 480/Math.max(base.width,base.height)
+    const viewport = page.getViewport({scale})
+    const w = Math.max(1, Math.round(viewport.width*(spec?.density || 1)))
+    const h = Math.max(1, Math.round(viewport.height*(spec?.density || 1)))
+    if (spec && (w*h>spec.limit || Math.max(w,h)>4096)) return false
+    let factor = spec ? Math.min(spec.factor,4096/Math.max(w,h),Math.sqrt(spec.pixels/(w*h))) : 1
+    if (factor < 1.35) factor = 1
+    const c = new OffscreenCanvas(Math.floor(w*factor),Math.floor(h*factor))
+    task = page.render({
+      canvasContext:c.getContext('2d',{alpha:false}), viewport,
+      transform:[c.width/viewport.width,0,0,c.height/viewport.height,0,0],
+      ...(spec ? {} : {intent:'print',annotationMode:0}),
+    })
+    await task.promise
+    if (paused || (spec && !wanted(i,spec))) return false
+    let result = c
+    if (factor > 1) {
+      result = new OffscreenCanvas(w,h)
+      const ctx = result.getContext('2d',{alpha:false})
+      ctx.imageSmoothingQuality = factor === 2 ? 'low' : 'high'
+      ctx.drawImage(c,0,0,w,h)
+      c.width = c.height = 0
+    }
+    const bitmap = result.transferToImageBitmap()
+    self.postMessage({i,bitmap,width:base.width,height:base.height,key:spec?.key},[bitmap])
+    return true
+  } finally {
+    task = null
+    page.cleanup()
+  }
+}
+function wanted(i,spec) {
+  return prediction?.key === spec.key && prediction.pages.includes(i)
+}
 async function pump() {
   if (running || !doc || paused) return
   running = true
   try {
-    while (order.length && !paused) {
-      const i = order.shift()
-      if (done.has(i)) continue
-      const page = await doc.getPage(i)
-      if (paused) { order.unshift(i); break }
-      const base = page.getViewport({scale:1})
-      const viewport = page.getViewport({scale:480/Math.max(base.width,base.height)})
-      const canvas = new OffscreenCanvas(Math.ceil(viewport.width),Math.ceil(viewport.height))
-      task = page.render({canvasContext:canvas.getContext('2d'),viewport,intent:'print',annotationMode:0})
-      try { await task.promise }
-      catch (err) {
-        if (err?.name === 'RenderingCancelledException') { order.unshift(i);continue }
-        throw err
-      } finally { task = null }
-      const bitmap = canvas.transferToImageBitmap()
-      done.add(i)
-      self.postMessage({i,bitmap,width:base.width,height:base.height},[bitmap])
-      page.cleanup()
+    while (!paused) {
+      if (!order.length && !ready) {
+        ready = true
+        self.postMessage({complete:true})
+      }
+      const spec = order.length ? null : prediction
+      const i = order[0] ?? spec?.pages[0]
+      if (!i) break
+      active = {i,spec}
+      try {
+        await render(i,spec)
+      } catch (err) {
+        if (err?.name === 'RenderingCancelledException') continue
+        if (!spec) throw err
+        self.postMessage({skipped:i,key:spec.key})
+      } finally { active = null }
+      if (!spec) order.shift()
+      else if (prediction?.key === spec.key) prediction.pages = prediction.pages.filter(n=>n!==i)
     }
-    if (!order.length) self.postMessage({complete:true})
-  } catch (err) {
-    self.postMessage({error:err.name})
-  } finally { running = false }
+  } catch (err) { self.postMessage({error:err.name}) }
+  finally { running = false }
 }
 self.onmessage = async ({data}) => {
   if (data.order) order = data.order
   if (data.pause != null) paused = data.pause
-  if (paused) task?.cancel()
+  if (data.predict) prediction = data.predict
+  if (paused || (active?.spec && !wanted(active.i,active.spec))) task?.cancel()
   if (data.pdf) {
     try {
       doc = await pdf.getDocument({data:data.pdf, ownerDocument, useWasm:false, wasmUrl:vendor,
