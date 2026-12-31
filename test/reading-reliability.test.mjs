@@ -979,3 +979,37 @@ test('独立右栏内部链接按 1 → 2 → 3 返回两次再前进，左栏�
     }
   } finally { await browser.close() }
 })
+test('空闲精绘遵守像素预算，切换档位保持文本层和阅读位置', {
+  skip: process.env.DPR_BROWSER ? false : '需要 Chromium 和 playwright-core',
+}, async () => {
+  const { createRequire } = await import('node:module')
+  const { chromium } = createRequire(import.meta.url)('playwright-core')
+  const browser = await chromium.launch({channel: process.env.DPR_BROWSER})
+  try {
+    const ref = {topic:'Browser', name:'FineText'}
+    const base = paper(ref.topic, ref.name, 'fine')
+    const p = await browser.newPage({viewport:{width:900,height:650}, deviceScaleFactor:1.25})
+    p.setDefaultTimeout(10000)
+    await p.setContent('<p>Fine text 123</p>'.repeat(60))
+    await p.pdf({path:base+'.pdf',format:'A4'})
+    await p.goto('http://127.0.0.1:'+server.address().port+'/paper-reader/?'+new URLSearchParams(ref))
+    const canvas = '#pdf-pages .page[data-page="1"] canvas'
+    await p.waitForSelector(canvas+'[data-hd="high"]')
+    assert.ok(await p.evaluate(() => fineScale(700,990,32000000) === 2 &&
+      fineScale(700,990,720000) === 1 && fineScale(3500,2500,32000000) === 1))
+    await p.evaluate(() => {
+      window.savedLayer = document.querySelector('#pdf-pages .textLayer')
+      document.querySelector('#pdf-pane').scrollTop = 128
+    })
+    await p.locator('#theme-toggle').click()
+    for (const q of ['fast','balanced','max']) {
+      await p.selectOption('#pdf-quality',q)
+      await p.waitForSelector(canvas+'[data-hd="'+q+'"]')
+      assert.ok(await p.evaluate(() => window.savedLayer.isConnected &&
+        Math.abs(document.querySelector('#pdf-pane').scrollTop-128)<1))
+    }
+    await p.reload()
+    await p.waitForSelector(canvas+'[data-hd="max"]')
+    assert.equal(await p.inputValue('#pdf-quality'),'max')
+  } finally { await browser.close() }
+})
