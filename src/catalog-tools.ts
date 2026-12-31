@@ -1,6 +1,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { basename } from 'node:path'
+import { open } from 'node:fs/promises'
 import { pathToFileURL } from 'node:url'
 import { catalogIndex, catalogPosition, createEntry, createTopic, findDuplicates, paperDetails, updateMetadata, type CatalogHooks, type Position } from './catalog.ts'
 import { librarySnapshot, paperPdfPath, paperRefFor, refPdfFile, validZoteroPdf } from './library.ts'
@@ -30,12 +31,48 @@ const gated = new Set(['import_paper', 'manage_topics', 'update_paper_metadata',
 async function inspectPaper(root: string, p: Position, signal: AbortSignal) {
   const file = refPdfFile(paperRefFor(root, p.topic, p.name))
   if (!validZoteroPdf(file)) return { unavailable: '本地没有可读原文' }
+  return inspectPdf(file, signal)
+}
+
+async function openPdf(file: string, signal: AbortSignal) {
   const { getDocument } = await import('pdfjs-dist/legacy/build/pdf.mjs')
   signal.throwIfAborted()
-  const task = getDocument({ url: pathToFileURL(file).href, disableFontFace: true, verbosity: 0 })
-  const abort = () => { void task.destroy().catch(() => {}) }
-  signal.addEventListener('abort', abort, { once: true })
+  // 小文件避免经过 Node 文件流桥接。大手册仍交由 PDF.js 按需读取。
+  const handle = await open(file, 'r')
+  let data: Uint8Array | undefined
   try {
+    const { size } = await handle.stat()
+    if (size <= 1024 * 1024) {
+      data = new Uint8Array(size)
+      let offset = 0
+      while (offset < size) {
+        signal.throwIfAborted()
+        const { bytesRead } = await handle.read(data, offset, size - offset, offset)
+        if (!bytesRead) throw new Error('PDF 已截断')
+        offset += bytesRead
+      }
+    }
+  } finally {
+    await handle.close()
+  }
+  signal.throwIfAborted()
+  return getDocument({ ...(data ? { data } : { url: pathToFileURL(file).href }), disableFontFace: true, verbosity: 0 })
+}
+
+export async function inspectPdf(file: string, signal: AbortSignal, load = openPdf) {
+  signal.throwIfAborted()
+  let task: Awaited<ReturnType<typeof openPdf>> | undefined
+  let cleanup: Promise<void> | undefined
+  const destroy = () => {
+    if (task) cleanup ??= task.destroy().catch(() => {})
+    return cleanup
+  }
+  const read = async () => {
+    task = await load(file, signal)
+    if (signal.aborted) {
+      void destroy()
+      signal.throwIfAborted()
+    }
     const doc = await task.promise
     const metadata = await doc.getMetadata().catch(() => null)
     const info = metadata?.info as Record<string, unknown> | undefined
@@ -46,12 +83,21 @@ async function inspectPaper(root: string, p: Position, signal: AbortSignal) {
       .join('').trim().slice(0, 3500)
     return { embeddedTitle: hint('Title'), embeddedAuthor: hint('Author'), firstPage,
       ...(!firstPage ? { unavailable: '首页没有可提取的文本' } : {}) }
+  }
+  // PDF.js 的 destroy 也可能等待 worker 初始化。取消时不依赖读取或清理完成。
+  let abort!: () => void
+  const cancelled = new Promise<never>((_, reject) => {
+    abort = () => reject(signal.reason)
+    signal.addEventListener('abort', abort, { once: true })
+  })
+  try {
+    return await Promise.race([read().finally(destroy), cancelled])
   } catch {
     signal.throwIfAborted()
     return { unavailable: '无法读取 PDF 首页，未修改文献' }
   } finally {
     signal.removeEventListener('abort', abort)
-    await task.destroy().catch(() => {})
+    void destroy()
   }
 }
 

@@ -12,6 +12,7 @@ import { librarySnapshot } from '../dist/library.js'
 import { clearTopic, deletePaper, listTrash, movePaper, renamePaper, restoreTrashItem } from '../dist/library-manage.js'
 import { registerRoutes } from '../dist/host.js'
 import { registerTools } from '../dist/tools.js'
+import { inspectPdf } from '../dist/catalog-tools.js'
 
 const pdf = Buffer.from('%PDF-1.7 paper')
 const at = { topic: '方法/图', name: '文献 A' }
@@ -227,6 +228,39 @@ test('路由验证库与版本，附件下载内容一致，注册后新会话�
   assert.deepEqual([active.id, active.topic, active.name], [id, '新专题', '改名后'])
   assert.deepEqual(await tools.study_progress.execute({}, exec), await tools.study_progress.execute({ id }, {}))
   await assert.rejects(tools.study_progress.execute({}, { agent: { id: sessionId.replace('dpr-', 'dps-123456789012-') } }), /位置已改变/)
+})
+
+test('首页读取或清理挂起时取消仍立即退出，且只销毁一次', { timeout: 2000 }, async () => {
+  for (const phase of ['load', 'read', 'cleanup']) {
+    const controller = new AbortController()
+    const pending = Promise.withResolvers()
+    const started = Promise.withResolvers()
+    let destroyed = 0
+    const task = {
+      get promise() {
+        if (phase === 'read') started.resolve()
+        return phase === 'read' ? pending.promise : Promise.reject(new Error('invalid PDF'))
+      },
+      async destroy() {
+        destroyed++
+        if (phase === 'cleanup') started.resolve()
+        await pending.promise
+      },
+    }
+    const result = inspectPdf('fixture.pdf', controller.signal, async () => {
+      if (phase === 'load') {
+        started.resolve()
+        await pending.promise
+      }
+      return task
+    })
+    await started.promise
+    controller.abort()
+    await assert.rejects(result, { name: 'AbortError' })
+    pending.resolve()
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(destroyed, 1, phase)
+  }
 })
 
 test('只给 PDF 就能导入，按需取首页供 Agent 核对，不猜年份、不回填、不转录全文', async t => {
