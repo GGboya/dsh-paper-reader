@@ -19,6 +19,7 @@
 
 import { randomUUID } from 'node:crypto'
 import { inflateRawSync } from 'node:zlib'
+import { PDFDocument } from 'pdf-lib'
 import { structuredContent } from './mineru-structured.ts'
 import type { PageSpan } from './transcribe.ts'
 import type { MineruCloudModel, MineruLocalBackend, MineruParseMethod } from './mineru-config.ts'
@@ -1230,8 +1231,11 @@ export interface CloudMineruOptions {
   fileName: string
   signal?: AbortSignal
   report?: (msg: string) => void
+  /** 仅测试用；生产固定按云端单文件 200 页上限切段。 */
+  maxPagesPerFile?: number
 }
 
+export const CLOUD_MINERU_MAX_PAGES = 200
 const CLOUD_TERMINAL_CODES = new Set(['A0202', 'A0211', '-60012', '-60013'])
 const CLOUD_DAILY_LIMIT_CODE = '-60018'
 const CLOUD_NO_STATUS_TIMEOUT_MS = 10 * 60 * 1000
@@ -1264,11 +1268,110 @@ function rewriteZipHost(url: string): string {
   return url
 }
 
+/**
+ * 云端单文件限制 200 页。按物理页顺序切段，再继续共用原 PDF 的页码偏移。
+ * 导出供离线测试核对真实 PDF 页数、顺序与各段边界。
+ */
+export async function splitCloudPdfPages(pdfBytes: Uint8Array, maxPages = CLOUD_MINERU_MAX_PAGES): Promise<Uint8Array[]> {
+  const source = await PDFDocument.load(pdfBytes, { ignoreEncryption: true, updateMetadata: false })
+  const total = source.getPageCount()
+  const limit = Math.max(1, Math.min(CLOUD_MINERU_MAX_PAGES, Math.floor(maxPages)))
+  if (total <= limit) return [pdfBytes]
+  const chunks: Uint8Array[] = []
+  for (let start = 0; start < total; start += limit) {
+    const out = await PDFDocument.create()
+    const indices = Array.from({ length: Math.min(limit, total - start) }, (_, n) => start + n)
+    const copied = await out.copyPages(source, indices)
+    for (const page of copied) out.addPage(page)
+    chunks.push(await out.save({ useObjectStreams: false }))
+  }
+  return chunks
+}
+
+function mergeCloudChunks(results: MineruParseResult[], offsets: number[], pageCount: number): MineruParseResult {
+  const blocks: MineruBlock[] = []
+  for (let c = 0; c < results.length; c++) {
+    const start = offsets[c] ?? 0
+    let last = start
+    for (const block of results[c]!.blocks) {
+      const raw = block['page_idx']
+      const local = typeof raw === 'number' && Number.isInteger(raw) && raw >= 0 ? raw : null
+      // A missing page_idx belongs to the previous page inside this physical
+      // chunk. Assigning it here prevents it inheriting the previous chunk's
+      // final page when the global list is projected.
+      last = local === null ? last : start + local
+      blocks.push({ ...block, page_idx: last })
+    }
+  }
+  const warnings: string[] = []
+  const projection = projectContentList(blocks, warnings)
+  projection.pageCount = pageCount
+  const markdown = results.map(r => r.markdown.trimEnd()).filter(Boolean).join('\n\n')
+  const first = results[0]!.meta
+  const batchId = results.map(r => r.meta.batchId).filter(Boolean).join(',')
+  return {
+    markdown,
+    blocks,
+    projection,
+    meta: {
+      kind: 'mineru-cloud', api: 'v4', baseUrl: first.baseUrl,
+      ...(batchId ? { batchId } : {}),
+      ...(first.modelVersion ? { modelVersion: first.modelVersion } : {}),
+      elapsedMs: results.reduce((sum, r) => sum + r.meta.elapsedMs, 0),
+    },
+  }
+}
+
 export async function parseCloudMineru(opts: CloudMineruOptions): Promise<MineruParseResult> {
+  const started = Date.now()
+  const limit = Math.max(1, Math.min(CLOUD_MINERU_MAX_PAGES, Math.floor(opts.maxPagesPerFile ?? CLOUD_MINERU_MAX_PAGES)))
+  let chunks: Uint8Array[]
+  let pageCount: number
+  try {
+    const source = await PDFDocument.load(opts.pdfBytes, { ignoreEncryption: true, updateMetadata: false })
+    pageCount = source.getPageCount()
+  } catch {
+    // Mock/非标准字节仍交给服务端判定；只有能确认超过上限的 PDF 才切段。
+    return await parseCloudMineruOne(opts, started)
+  }
+  if (pageCount <= limit) return await parseCloudMineruOne(opts, started)
+  try { chunks = await splitCloudPdfPages(opts.pdfBytes, limit) }
+  catch { throw new MineruError('云端 MinerU 长文档拆分失败，未上传原文件') }
+  const results: MineruParseResult[] = []
+  const offsets: number[] = []
+  const stem = asciiSanitize(opts.fileName).replace(/\.pdf$/i, '')
+  for (let n = 0; n < chunks.length; n++) {
+    throwIfAborted(opts.signal)
+    const start = n * limit
+    const end = Math.min(pageCount, start + limit)
+    const label = `第 ${n + 1}/${chunks.length} 段（原第 ${start + 1}–${end} 页）`
+    opts.report?.(`云端 MinerU 长文档分 ${chunks.length} 段解析，正在处理${label}…`)
+    try {
+      const one = await parseCloudMineruOne({
+        ...opts, pdfBytes: chunks[n]!, fileName: `${stem}__part${n + 1}.pdf`,
+        report: msg => opts.report?.(`${label}：${msg}`),
+      }, started)
+      if (!one.blocks.length) throw new MineruError('未返回有效 content_list，无法建立页码索引')
+      if (one.blocks.some(block => {
+        const pageIdx = blockPageIdx(block)
+        return pageIdx !== null && pageIdx >= end - start
+      })) throw new MineruError('content_list 中的 page_idx 超出本段物理页范围')
+      results.push(one)
+      offsets.push(start)
+    } catch (err) {
+      if (err instanceof MineruError) throw new MineruError(`${label}失败：${err.message}`, err.status)
+      throw err
+    }
+  }
+  const merged = mergeCloudChunks(results, offsets, pageCount)
+  merged.meta.elapsedMs = Date.now() - started
+  return merged
+}
+
+async function parseCloudMineruOne(opts: CloudMineruOptions, started = Date.now()): Promise<MineruParseResult> {
   throwIfAborted(opts.signal)
   const base = baseNoSlash(opts.baseUrl)
   const apiKey = opts.apiKey
-  const started = Date.now()
   const report = opts.report ?? (() => {})
   if (!apiKey) throw new MineruError('云端 MinerU 需要 API Key（mineru.net 的 token）')
 
