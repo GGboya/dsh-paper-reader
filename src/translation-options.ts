@@ -6,7 +6,11 @@
  *  运行时缺对应 provider 时驱动如实回落 CPU 并写日志，不粉饰。 */
 export type LayoutDevice = 'cpu' | 'dml' | 'cuda' | 'auto'
 
+export type TranslationThinking = 'off' | 'on' | 'auto'
 export interface TranslationRunOptions {
+  /** Missing in older configuration files. Omission means off. */
+  thinking?: TranslationThinking
+  reuseAcrossModels?: boolean
   /** 单段输入估算 token 上限，超过后按换行/句子边界拆段。 */
   splitTokens: number
   /** 单次补全 max_tokens；0 表示不传，跟随端点默认。 */
@@ -49,6 +53,8 @@ export function sanitizeTranslationRunOptions(input: unknown): TranslationRunOpt
     out[key] = Math.max(min, Math.min(max, Math.trunc(value)))
   }
   const device = normalizeLayoutDevice(rec.layoutDevice)
+  if (typeof rec.reuseAcrossModels === 'boolean') out.reuseAcrossModels = rec.reuseAcrossModels
+  if (rec.thinking === 'on' || rec.thinking === 'auto' || rec.thinking === 'off') out.thinking = rec.thinking
   if (device) out.layoutDevice = device
   return out
 }
@@ -65,6 +71,14 @@ export function validateTranslationRunOptions(input: unknown): TranslationRunOpt
       throw new Error(`${label}必须是 ${min}–${max} 之间的整数`)
     }
     out[key] = value
+  }
+  if (rec.reuseAcrossModels !== undefined) {
+    if (typeof rec.reuseAcrossModels !== 'boolean') throw new Error('跨模型复用选项无效')
+    out.reuseAcrossModels = rec.reuseAcrossModels
+  }
+  if (rec.thinking !== undefined) {
+    if (rec.thinking !== 'on' && rec.thinking !== 'off' && rec.thinking !== 'auto') throw new Error('翻译思考模式无效')
+    out.thinking = rec.thinking
   }
   if (rec.layoutDevice !== undefined) {
     const device = normalizeLayoutDevice(rec.layoutDevice)

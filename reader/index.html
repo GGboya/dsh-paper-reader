@@ -516,9 +516,46 @@
   #tr-body .tr-math-fallback { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; color: var(--text-2); word-break: break-all; }
 
   /* ---------- 全文翻译模型设置：与 dsh 设置页同一套跟随 / 覆盖语义 ---------- */
+  #pool-dialog { color:var(--text); background:var(--panel); border:1px solid var(--border); border-radius:12px; padding:18px; width:min(430px,85vw); font-size:13px; }
+  #pool-dialog::backdrop { background:#0005; }
+  #pool-dialog h3 { margin:0 0 10px; }
+  #pool-dialog p, #pool-options { color:var(--text-2); font-size:12px; line-height:1.6; }
+  #pool-options summary { cursor:pointer; padding:6px 0; }
+  #pool-status { white-space:pre-line; overflow-wrap:anywhere; line-height:1.7; }
+  .pool-actions { display:flex; gap:5px; justify-content:flex-end; margin-top:14px; }
+  #pool-save { background:var(--accent); color:white; }
+  #pool-rows,#pool-initial { max-height:30vh; overflow:auto; }
+  #generate-pop { max-height:85vh; overflow:auto; }
+  .pool-row { padding:7px 0; border-bottom:1px solid var(--border); overflow-wrap:anywhere; }
+  .pool-row label { cursor:pointer; }
+  .pool-row input[type=number] { width:54px; background:var(--panel); color:var(--text); border:1px solid var(--border); border-radius:4px; padding:3px; margin:4px 12px 0 5px; }
   #cfg-pop, #theme-pop, #generate-pop { position: fixed; z-index: 60; display: none; background: var(--panel); border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 6px 24px rgba(0,0,0,.16); padding: 10px; width: min(320px, calc(100vw - 32px)); }
   /* 译文版本：进度常驻顶栏，详情/历史放进可滚动浮层；深色沿用阅读器变量。 */
   #versions-pop { position: fixed; z-index: 61; display: none; flex-direction: column; width: min(434px, calc(100vw - 24px)); max-height: min(720px, calc(100vh - 24px)); overflow: hidden; background: var(--panel); border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 18px 54px rgba(0,0,0,.22); }
+  #page-job { position:fixed; inset:54px 12px auto auto; margin:0; padding:16px; width:min(400px,calc(100vw - 24px)); max-height:calc(100dvh - 70px); border:1px solid var(--border); border-radius:14px; background:var(--panel); color:var(--text); box-shadow:0 12px 45px #0003; font-size:13px; }
+  #page-job::backdrop { background:transparent }
+  #page-job :is(header,footer,.pj-line,.pj-tabs,.pj-scopes,label) { display:flex; align-items:center; gap:6px; justify-content:space-between }
+  #page-job strong { font-size:16px }
+  #page-job :is(button,select,input) { font:inherit; color:inherit; background:var(--panel); border:1px solid var(--border); padding:7px 6px; border-radius:7px; min-width:0; accent-color:var(--accent) }
+  #page-job button { cursor:pointer; white-space:nowrap }
+  #page-job button:disabled { cursor:default; opacity:.55 }
+  #page-job button:enabled:hover, #page-job button[aria-pressed=true] { color:var(--accent); background:var(--accent-soft); border-color:var(--accent) }
+  #page-job header button { border:none; font-size:20px; line-height:1; padding:4px 8px }
+  #page-job :is(.pj-tabs,.pj-scopes) button { flex:1; padding-inline:1px }
+  #page-job .pj-tabs { background:var(--bg); padding:3px; border-radius:9px; margin:14px 0 }
+  #page-job .pj-tabs button { background:transparent; border:none }
+  #page-job .pj-tabs button[aria-pressed=true] { background:var(--panel); box-shadow:0 1px 4px #0002; font-weight:600 }
+  #page-job .pj-line { margin-bottom:6px }
+  #page-job :is(span,#pj-meta,#pj-summary) { color:var(--text-2); font-size:12px; overflow-wrap:anywhere }
+  #pj-summary,#pj-choice,#pj-range { margin-top:10px; width:100% }
+  #page-job #pj-summary[data-error] { color:var(--accent) }
+  #page-job label { padding:6px; cursor:pointer }
+  #page-job label span { margin-left:auto }
+  #page-job footer { margin-top:14px; padding-top:12px; border-top:1px solid var(--border); flex-wrap:wrap }
+  #page-job select { flex:1; text-overflow:ellipsis; min-width:105px }
+  #page-job footer button { margin-left:auto; padding:8px 12px; color:white; background:#245fce; border:none }
+  #page-job footer button:enabled:hover { color:white; background:#184ba8 }
+  @media(max-width:355px){ #page-job {padding:10px;font-size:12px} #page-job .pj-scopes {display:grid; grid-template-columns:1fr 1fr} }
   #versions-pop.on { display: flex; }
   #versions-head { display: flex; align-items: center; gap: 8px; min-height: 52px; padding: 0 14px; border-bottom: 1px solid var(--border); flex: none; }
   #versions-head h3 { flex: 1; margin: 0; font-size: 14px; }
@@ -723,6 +760,7 @@
   <!-- 翻译进度条：只在 babeldoc 跑着时出现（宽度=overall，文字=阶段+百分比），
        窄列下先让位给按钮（flex:0 1 auto + min-width:0），别把控件挤出去 -->
   <span id="zh-prog" hidden role="button" tabindex="0" title="查看翻译进度与译文版本"><span class="track"><span class="fill"></span></span><span class="txt"></span></span>
+  <button id="pool-open" class="tbtn" style="display:none" title="调整此文献的并行翻译端点">模型池</button>
   <button id="zh-cancel" class="tbtn" style="display:none" title="取消当前翻译，之后可换端点重试">取消</button>
   <!-- 路径不再占顶栏：藏于此（tucked），悬停状态文字可见完整路径、点击状态文字复制（见下方绑定） -->
   <button id="pdf-path" class="tucked" style="display:none" title="点击复制文件路径"></button>
@@ -767,6 +805,7 @@
   <button data-act="split">分屏（左右两列）</button>
   <hr>
   <button data-act="versions">译文版本…</button>
+  <button data-act="pages">选页翻译…</button>
   <button data-act="regen">新建翻译版本…</button>
   <button id="transcribe-open" class="tbtn" style="display:none" title="提问时会自动转录，也可以现在转录（MinerU 关闭时用 pdf.js）">转录</button>
 </div>
@@ -928,6 +967,19 @@
     <button id="cfg-follow" class="cfg-mode selected" role="radio" aria-checked="true"><span class="cfg-radio"></span><span><span class="cfg-mode-name">跟随 Harness <small>默认</small></span><span class="cfg-desc">与 Harness 当前模型保持一致</span></span></button>
     <button id="cfg-custom" class="cfg-mode" role="radio" aria-checked="false"><span class="cfg-radio"></span><span><span class="cfg-mode-name">使用自定义模型</span><span class="cfg-desc">翻译任务单独使用另一套配置</span></span></button>
   </div>
+  <div style="display:flex;align-items:center;gap:12px;margin:0 16px 14px;flex-wrap:wrap">
+    <div style="flex:1;min-width:155px">
+      <label for="cfg-thinking" style="font-weight:600;color:var(--text)">翻译思考模式</label>
+      <div class="cfg-small" id="cfg-thinking-note">全文与划词共用，下一次翻译生效。不支持时使用模型默认值。</div>
+    </div>
+    <select id="cfg-thinking" aria-describedby="cfg-thinking-note" style="width:auto;min-width:114px;background:var(--panel);color:var(--text);border:1px solid var(--border);border-radius:7px;padding:7px 10px">
+      <option value="off">关闭（推荐）</option><option value="on">开启</option><option value="auto">模型默认</option>
+    </select>
+  </div>
+  <label style="display:flex;align-items:center;gap:7px;margin:0 16px 14px;color:var(--text)">
+    <input id="cfg-reuse-models" type="checkbox" style="margin:0;accent-color:var(--accent)">
+    <span>跨模型复用同一文档的译文 <span class="cfg-small">仅限相同请求，指定重译除外</span></span>
+  </label>
   <section id="cfg-follow-panel">
     <span id="cfg-follow-icon" class="cfg-mark"></span>
     <div><div class="cfg-small">● 当前跟随</div><div id="cfg-follow-model"></div><div id="cfg-follow-note" class="cfg-small">Harness 切换模型后，下次翻译自动跟随；进行中的整篇翻译不变。</div></div>
@@ -983,11 +1035,25 @@
   <div id="cfg-source" role="status"></div>
 </div>
 
+<dialog id="pool-dialog" aria-labelledby="pool-title">
+  <h3 id="pool-title">本次翻译的模型池</h3>
+  <div id="pool-status" aria-live="polite"></div>
+  <p>勾选后，后续段落可发送给这些服务并产生费用。取消勾选后，在途请求仍会完成。</p>
+  <div id="pool-rows"></div>
+  <div class="pool-actions">
+    <button id="pool-new" class="tbtn">＋ 配置端点</button>
+    <button id="pool-dismiss" class="tbtn">关闭</button>
+    <button id="pool-save" class="tbtn">应用到当前任务</button>
+  </div>
+</dialog>
 <div id="generate-pop">
   <h3 id="generate-title">翻译全文</h3>
   <div id="generate-model"></div>
   <select id="generate-endpoint" aria-label="本次翻译模型"></select>
   <div id="generate-hint">论文内容将发送给所选模型，可能产生费用。</div>
+  <details id="pool-options"><summary>并行翻译 · 选择额外付费端点</summary>
+    <div id="pool-initial"></div>
+  </details>
   <div id="generate-actions">
     <button id="generate-manage" class="tbtn">管理端点</button>
     <button id="generate-cancel" class="tbtn">取消</button>
@@ -995,6 +1061,27 @@
   </div>
 </div>
 
+<dialog id="page-job" aria-labelledby="pj-title">
+  <form>
+    <header><strong id="pj-title">选页翻译</strong><button type="button" aria-label="关闭">×</button></header>
+    <div id="pj-meta"></div>
+    <div class="pj-tabs" role="group" aria-label="操作">
+      <button type="button">补译</button><button type="button">重译</button><button type="button">重新排版</button>
+    </div>
+    <div class="pj-line">页码范围 <span id="pj-count"></span></div>
+    <div class="pj-scopes" role="group" aria-label="页码范围">
+      <button type="button">当前页</button><button type="button">已译页</button><button type="button">指定范围</button><button type="button">全部</button>
+    </div>
+    <input id="pj-range" type="text" autocomplete="off" maxlength="1500" aria-label="PDF 页码" placeholder="例如 80–120, 150, 203–210">
+    <div id="pj-summary" role="status"></div>
+    <div id="pj-choice" hidden>
+      <label><input type="radio" name="mix" value="old">只重译已译页<span></span></label>
+      <label><input type="radio" name="mix" value="both">同时补译未译页<span></span></label>
+    </div>
+    <div id="pj-notice" role="note" style="margin-top:12px;font-size:12px;color:var(--text-2)">所选页面的内容将发送给所选翻译服务，可能产生费用。成功后保留旧版并生成新版本。</div>
+    <footer><select aria-label="翻译模型"></select><span hidden>不调用模型</span><button type="submit" disabled>开始</button></footer>
+  </form>
+</dialog>
 <div id="versions-pop" role="dialog" aria-label="译文版本">
   <div id="versions-head"><h3>译文版本</h3><span id="versions-count"></span><button id="versions-new">＋ 新建翻译版本</button><button id="versions-close" title="关闭" aria-label="关闭">×</button></div>
   <div id="versions-body">
@@ -3355,6 +3442,7 @@ function updateZhProgress() {
   const box = $('zh-prog');
   const busy = Boolean(zhState && zhState.busy);
   const p = busy ? zhState.progress : null;
+  $('pool-open').style.display = busy && zhState.supportsPool ? '' : 'none';
   $('zh-cancel').style.display = busy ? '' : 'none';
   if (!busy) { zhCancelArmed = false; $('zh-cancel').textContent = '取消'; }
   box.hidden = !busy;
@@ -3391,22 +3479,56 @@ $('zh-cancel').onclick = async () => {
     await refreshZhState();
   }
 };
-// 别人启动的翻译（另开会话/刷新页面后进来）也要能看到进度：busy 就自动挂一个低成本轮询
+// 队列可能在打开论文之后才启动。可见时低频探测当前论文，忙时切换到进度刷新。
 let zhWatch = null;
+let zhChecking = false;
 let zhGenerating = false;
 function ensureZhWatch() {
-  if (zhState.busy && !zhWatch && !zhGenerating) {
-    zhWatch = setInterval(() => { void refreshZhState(); }, 1200);
-  } else if (!zhState.busy && zhWatch) {
-    clearInterval(zhWatch); zhWatch = null;
-  }
+  clearTimeout(zhWatch);
+  if (!current || document.hidden || zhGenerating || zhChecking) return;
+  zhWatch = setTimeout(checkZhActivity, zhState.busy ? 1200 : 5000);
+  // Node-based reader hosts should be able to exit while an idle poll is pending.
+  zhWatch?.unref?.();
 }
-async function refreshZhState() {
+async function checkZhActivity() {
+  clearTimeout(zhWatch);
+  if (!current || document.hidden || zhGenerating || zhChecking) return;
+  zhChecking = true;
+  try {
+    if (!openingPaper) await refreshZhState(true);
+  } catch { /* 短暂断连保留上次进度，下一轮重试。 */ }
+  finally { zhChecking = false; ensureZhWatch(); }
+}
+document.addEventListener('visibilitychange', checkZhActivity);
+window.addEventListener('focus', checkZhActivity);
+async function refreshZhState(background = false) {
   const prev = zhState;
-  zhState = await api(`/zh?topic=${encodeURIComponent(current.topic)}&name=${encodeURIComponent(current.name)}`);
+  const paper = current;
+  const next = await api(`/zh?topic=${encodeURIComponent(current.topic)}&name=${encodeURIComponent(current.name)}`);
+  if (current !== paper) return;
+  if (background && (zhGenerating || prev !== zhState || openingPaper)) return;
+  // 空闲探测不重绘控件，也不扰动当前视图。
+  if (background && !prev.busy && !next.busy && prev.error === next.error &&
+      prev.zh === next.zh && prev.dual === next.dual && prev.activeId === next.activeId &&
+      prev.activeRevision === next.activeRevision) return;
+  zhState = next;
   // 译文生成完成/被删除/新增：旧文档与已画节点全部失效（重新翻译后文件内容变了）。
-  if (!openingPaper && (prev.busy !== zhState.busy || prev.zh !== zhState.zh || prev.dual !== zhState.dual || prev.activeId !== zhState.activeId)) {
+  if (!openingPaper && (prev.busy !== zhState.busy || prev.zh !== zhState.zh || prev.dual !== zhState.dual || prev.activeId !== zhState.activeId || prev.activeRevision !== zhState.activeRevision)) {
+    const position = pdfDoc && viewMode !== 'orig' ? livePos() : null;
+    const scale = zoomScale, fit = fitMode;
+    const right = viewMode === 'split' ? captureScrollAnchor($('pdf-pane-zh'), $('pdf-pages-zh')) : null;
     await invalidateAltViews();
+    if (position && current === paper && prev.busy && !zhState.busy && !zhGenerating) {
+      if (viewMode === 'split' && zhState.zh) await openSplit();
+      if (current !== paper) return;
+      fitMode = fit;
+      if (scale !== zoomScale) { zoomScale = scale; await rerender(); }
+      if (pageMode === 'paged') await goPage(position.p, true);
+      else {
+        restoreScrollAnchor($('pdf-pane'), $('pdf-pages'), {page:position.p, ratio:position.r});
+        if (viewMode === 'split' && right) restoreScrollAnchor($('pdf-pane-zh'), $('pdf-pages-zh'), right);
+      }
+    }
   }
   const btn = $('zh-toggle');
   btn.style.display = '';
@@ -3602,6 +3724,106 @@ function endpointDisplay(e) {
   const provider = providerOf(e.baseUrl).name;
   return `${clipStr(e.label || provider, 18)} · ${clipStr(e.model || '未填模型', 30)} · ${clipStr(e.apiKeyHint || '无 Key', 14)}`;
 }
+function renderPoolRows(box, endpoints, primary, choices) {
+  box.replaceChildren();
+  for (const endpoint of endpoints) {
+    if (!endpoint.complete || endpoint.source !== 'file' || endpoint.id === primary) continue;
+    const selected = choices.find(c => c.id === endpoint.id);
+    const row = document.createElement('div');
+    row.className = 'pool-row';
+    const label = document.createElement('label'), check = document.createElement('input');
+    check.type = 'checkbox'; check.value = endpoint.id; check.checked = !!selected;
+    label.append(check, ' ' + endpointDisplay(endpoint));
+    const options = document.createElement('div');
+    options.hidden = !selected;
+    check.onchange = () => { options.hidden = !check.checked; };
+    for (const [field, title] of [['qps', 'QPS'], ['limit', '并发']]) {
+      const input = document.createElement('input');
+      input.type = 'number'; input.min = '1'; input.max = '32'; input.value = selected?.[field] ?? 2;
+      input.setAttribute('aria-label', endpoint.model + ' ' + title);
+      options.append(title, input);
+    }
+    row.append(label, options);
+    box.append(row);
+  }
+  if (!box.childElementCount) box.textContent = '请先在翻译设置中另存一个自定义端点。';
+}
+function readPoolRows(box) {
+  return Array.from(box.querySelectorAll('input[type=checkbox]:checked'), check => {
+    const [qps, limit] = check.closest('.pool-row').querySelectorAll('input[type=number]');
+    return { id: check.value, qps: Number(qps.value), limit: Number(limit.value) };
+  });
+}
+const poolDialog = $('pool-dialog');
+let poolTimer, poolPaper, poolState;
+function poolRequest(paper, body = {}) {
+  return api('/zh/pool', { method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ ...paper, ...body }) });
+}
+function showPoolStats(state) {
+  const stats = state.stats;
+  const rows = ['主模型 · ' + state.model + ' · ' + state.qps + ' QPS'];
+  if (!state.supported) rows.push('当前驱动不支持热添加');
+  const v = state.volumes;
+  if (v) rows.push('分卷 ' + v.part + '/' + v.total + ' · 已复用 ' + v.resumed + ' 卷' + (v.eta == null ? '' : ' · 预计剩余 ' + Math.ceil(v.eta/60) + ' 分钟'));
+  if (state.ahead) rows.push(state.ahead);
+  const u = stats?.usage;
+  if (u) rows.push(stats.speed + ' 请求/秒 · ' + (stats.rss ?? '—') + ' MiB · 输入/输出 ' + u.input + '/' + u.output + ' Token');
+  if (u?.reasoningReports) rows.push('已报告推理 ' + u.reasoning + ' Token（' + u.reasoningReports + '/' + u.requests + ' 次响应）');
+  if (u?.reused) rows.push('批内复用 ' + u.reused + ' 段');
+  if (u?.sharedHits) rows.push('跨模型复用 ' + u.sharedHits + ' 次');
+  if (state.layout) rows.push('版面缓存命中 ' + state.layout.hits + ' / ' + state.layout.total + ' 页');
+  if (!state.supported) { $('pool-status').textContent = rows.join('\n'); return; }
+  if (stats?.revision !== state.revision) rows.push('等待翻译引擎读取配置…');
+  else {
+    if (stats.lanes.length !== state.entries.length + 1) rows.push('部分端点配置已变化，请重新选择并应用。');
+    rows.push('译文缓存命中 ' + stats.hits + ' 次');
+    for (const lane of stats.lanes) rows.push((lane.model || state.model) + ' · ' +
+      (lane.disabled ? '已停用' : lane.active + '/' + (lane.window ?? '—') + ' 在途 · ' + (lane.latency ?? '—') + ' 秒') + ' · ' + lane.done + ' 完成 · ' + lane.failures + ' 失败');
+  }
+  $('pool-status').textContent = rows.join('\n');
+}
+poolDialog.onclose = () => clearInterval(poolTimer);
+$('pool-open').onclick = async () => {
+  const paper = current;
+  try {
+    const [cfg, state] = await Promise.all([api('/translate/config'), poolRequest(paper)]);
+    if (paper !== current || poolDialog.open) return;
+    poolPaper = paper; poolState = state;
+    renderPoolRows($('pool-rows'), cfg.endpoints, state.primary, state.entries);
+    showPoolStats(state);
+    $('pool-save').disabled = !state.supported;
+    poolDialog.showModal();
+    poolTimer = setInterval(async () => {
+      if (current !== paper) return poolDialog.close();
+      try {
+        const latest = await poolRequest(paper);
+        if (latest.job !== state.job) return poolDialog.close();
+        showPoolStats(latest);
+      } catch { poolDialog.close(); }
+    }, 2500);
+  } catch (err) { toast(err.message); }
+};
+$('pool-dismiss').onclick = () => poolDialog.close();
+$('pool-new').onclick = async () => {
+  poolDialog.close();
+  await openCfgPop(false);
+  if (current !== poolPaper || $('cfg-pop').style.display !== 'block') return;
+  cfgMode = 'custom';
+  $('cfg-saved').value = 'new';
+  fillCfgEndpoint(null);
+  cfgMessage('新端点需单独填写密钥。保存后回到模型池勾选并应用。');
+  positionCfgPop();
+};
+$('pool-save').onclick = async () => {
+  if (current !== poolPaper) return poolDialog.close();
+  $('pool-save').disabled = true;
+  try {
+    poolState = await poolRequest(poolPaper, { job: poolState.job, revision: poolState.revision, entries: readPoolRows($('pool-rows')) });
+    showPoolStats(poolState);
+  } catch (err) { toast(err.message); }
+  finally { $('pool-save').disabled = false; }
+};
 function closeGeneratePop() { $('generate-pop').style.display = 'none'; }
 async function openGeneratePop(force) {
   const paper = current;
@@ -3624,6 +3846,10 @@ async function openGeneratePop(force) {
     sel.appendChild(opt);
   }
   sel.value = generateEndpoints.some((e) => e.id === cfg.activeId) ? cfg.activeId : generateEndpoints[0].id;
+  $('pool-options').hidden = !zhState.supportsPool;
+  $('pool-options').open = false;
+  sel.onchange = () => renderPoolRows($('pool-initial'), generateEndpoints, sel.value, []);
+  sel.onchange();
   $('generate-title').textContent = force ? '新建翻译版本' : '翻译全文';
   const single = generateEndpoints.length === 1;
   sel.hidden = single;
@@ -3638,7 +3864,7 @@ async function openGeneratePop(force) {
 $('generate-start').onclick = () => {
   const id = $('generate-endpoint').value;
   closeGeneratePop();
-  void startGenerate(generateForce, id);
+  void startGenerate(generateForce, id, readPoolRows($('pool-initial')));
 };
 $('generate-cancel').onclick = closeGeneratePop;
 $('generate-manage').onclick = () => {
@@ -3648,13 +3874,13 @@ $('generate-manage').onclick = () => {
 };
 
 // 生成/新版本共用：force=true 时旧版本保持可读；成功后服务端自动切换 activeId。
-async function startGenerate(force, endpointId) {
+async function startGenerate(force, endpointId, pool = []) {
   const paper = current;
   if (!paper || openingPaper) return;
   try {
     const r = await api('/zh/generate', {
       method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ ...current, ...(force ? { force: true } : {}), ...(endpointId ? { endpointId } : {}) }),
+      body: JSON.stringify({ ...current, ...(pool.length ? { pool } : {}), ...(force ? { force: true } : {}), ...(endpointId ? { endpointId } : {}) }),
     });
     if (current !== paper) return;
     const m = zhState.model ? `（${zhState.model}）` : '';
@@ -3750,9 +3976,144 @@ function renderVersions() {
     const actions = current
       ? `<span class="version-current-label">${preview ? '正在阅读' : '当前版本'}</span><button class="link" data-act="preview" data-id="${esc(v.id)}">${v.variants.zh ? '打开中文' : '打开对照'}</button>`
       : `<button data-act="activate" data-id="${esc(v.id)}">设为当前</button><button class="link" data-act="preview" data-id="${esc(v.id)}">预览</button><button class="delete ${versionDeleteArmed === v.id ? 'armed' : ''}" data-act="delete" data-id="${esc(v.id)}">${versionDeleteArmed === v.id ? '确认删除?' : '删除'}</button>`;
-    return `<article class="version-row ${current ? 'current' : ''}" data-version="${esc(v.id)}"><div class="version-main"><div class="version-line"><span class="version-name">${esc(v.id)}</span>${current ? '<span class="version-chip">当前</span>' : ''}${preview ? '<span class="version-chip preview">预览中</span>' : ''}<span class="version-time">${esc(versionTime(v.createdAt))}</span></div><div class="version-model" title="${esc(model)}">${esc(model)}</div><div class="version-meta">${esc(variants)} · ${versionBytes(v.bytes)}</div></div><div class="version-actions">${actions}</div></article>`;
+    return `<article class="version-row ${current ? 'current' : ''}" data-version="${esc(v.id)}"><div class="version-main"><div class="version-line"><span class="version-name">${esc(v.id)}</span>${current ? '<span class="version-chip">当前</span>' : ''}${preview ? '<span class="version-chip preview">预览中</span>' : ''}<span class="version-time">${esc(versionTime(v.createdAt))}</span></div><div class="version-model" title="${esc(model)}">${esc(model)}</div><div class="version-meta">${esc(variants)} · ${versionBytes(v.bytes)}</div></div><div class="version-actions">${actions}<button class="link" data-act="pages" data-id="${esc(v.id)}">版本重译</button></div></article>`;
   }).join('');
   list.querySelectorAll('button').forEach((b) => { b.disabled = versionActionBusy || (!b.dataset.act); });
+}
+// Physical PDF pages. Return a unique sorted list even for overlapping intervals.
+function parseJobPages(text, total) {
+  const picked = new Set();
+  for (const segment of text.split(/[,，、]/)) {
+    const match = segment.trim().match(/^(\d+)(?:\s*[-–—]\s*(\d+))?$/);
+    if (!match) throw Error('请输入页码或范围，例如 80–120, 150');
+    const a = Number(match[1]), b = Number(match[2] || match[1]);
+    if (a < 1 || a > b || b > total) throw Error('请输入 1–' + total + ' 之间的正序页码');
+    for (let p=a; p<=b; p++) picked.add(p);
+  }
+  return [...picked].sort((a,b) => a-b);
+}
+function jobCoverage(pages) {
+  if (!pages) return '旧版未记录范围，请手动选页';
+  const ranges = [];
+  for (const p of pages) {
+    const last = ranges.at(-1);
+    if (last && last[1] + 1 === p) last[1] = p;
+    else ranges.push([p,p]);
+  }
+  return '已译 ' + pages.length + ' 页 · ' + ranges.map(([a,b]) => a===b ? a : a+'–'+b).join(', ');
+}
+async function openPageJob(id) {
+  const paper = current;
+  if (!paper || openingPaper || !pdfDoc || zhState.busy) return toast('请等待文档加载或当前翻译完成');
+  let cfg;
+  try { await loadVersions(); cfg = await api('/translate/config').catch(() => ({})); }
+  catch(e) { return toast(e.message); }
+  if (current !== paper || !pdfDoc || openingPaper) return;
+  if (!versionData.pageSelection || versionData.warning || versionData.busy) return toast('暂时无法选页，请检查版本状态和插件更新');
+  const versionId = id || selectedVersion || versionData.activeId;
+  const base = versionData.versions.find(v => v.id === versionId);
+  if (versionId && !base) return toast('译文版本已变化，请刷新');
+  closeVersionsPop();
+  const dialog = $('page-job'), form = dialog.querySelector('form');
+  const tabs = [...form.querySelectorAll('.pj-tabs button')], scopes = [...form.querySelectorAll('.pj-scopes button')];
+  const input = $('pj-range'), choice = $('pj-choice'), run = form.querySelector('footer button');
+  const model = form.querySelector('select'), msg = $('pj-summary');
+  const total = pdfDoc.numPages, page = curPage, known = new Set(base?.translatedPages);
+  const all = Array.from({length:total}, (_, i) => i+1);
+  const meta = $('pj-meta'), coverage = base ? jobCoverage(base.translatedPages) : '未选页保留原文';
+  meta.title = coverage;
+  meta.textContent = (base ? base.id+' · ' : '') + '共 '+total+' 页 · '+(coverage.length > 48 ? coverage.slice(0,48)+'…' : coverage);
+  form.reset();
+  model.replaceChildren();
+  for (const e of (cfg.endpoints || []).filter(e => e.complete)) model.add(new Option(endpointDisplay(e), e.id, false, e.id === cfg.activeId));
+  if (!model.length) model.add(new Option('默认翻译模型',''));
+  let mode, scope, selection, sending = false;
+  function render(reset = true) {
+    if (reset) for (const r of choice.querySelectorAll('input')) r.checked = false;
+    tabs.forEach((b,i) => { b.disabled = !base && i>0; b.setAttribute('aria-pressed',i===mode); });
+    scopes.forEach((b,i) => b.setAttribute('aria-pressed',i===scope));
+    scopes[1].textContent = mode ? '已译页' : '未译页';
+    scopes[1].disabled = !!base && !base.translatedPages;
+    input.hidden = scope !== 2;
+    model.hidden = mode === 2;
+    $('pj-notice').hidden = model.hidden;
+    form.querySelector('footer span').hidden = !model.hidden;
+    choice.hidden = true;
+    selection = null;
+    run.disabled = true;
+    msg.removeAttribute('data-error');
+    let pages;
+    try {
+      pages = scope===0 ? [page] : scope===1 ? all.filter(n => known.has(n) === !!mode) :
+        scope===2 ? parseJobPages(input.value,total) : all;
+    } catch(e) {
+      $('pj-count').textContent = '';
+      msg.textContent = e.message;
+      msg.setAttribute('data-error','');
+      run.textContent = '检查页码';
+      return;
+    }
+    $('pj-count').textContent = '选中 '+pages.length+' 页';
+    const old = pages.filter(p => known.has(p)), fresh = pages.filter(p => !known.has(p));
+    const unknown = base && !base.translatedPages;
+    const mixed = mode===1 && old.length && fresh.length;
+    const include = !!mixed && form.elements.mix.value === 'both';
+    msg.textContent = unknown ? '未记录覆盖范围，将处理所选的全部页面' :
+      mode===0 ? '跳过已译 '+old.length+' 页，补译 '+fresh.length+' 页' :
+      mode===2 ? '复用已有译文，跳过未译 '+fresh.length+' 页' :
+      '重译 '+old.length+' 页，另有 '+fresh.length+' 页未译';
+    if (mixed) {
+      choice.hidden = false;
+      choice.querySelectorAll('span').forEach((s,i) => s.textContent = (i ? pages.length : old.length)+' 页');
+      if (!form.elements.mix.value) { run.textContent = '请选择处理方式'; return; }
+    }
+    const targets = mode===0 ? fresh : (!unknown && mode===2 || mixed && !include) ? old : pages;
+    if (!targets.length) { run.textContent = '无可处理页面'; return; }
+    const action = mode===2 ? '重新排版' : include ? '重译并补译' : mode && (old.length || unknown) ? '重译' : base ? '补译' : '翻译';
+    run.textContent = action+' '+targets.length+' 页';
+    run.disabled = sending;
+    selection = { mode:['fill','retry','reflow'][mode], pages:targets, total, versionId, revision:base?.revision || 0, includeUntranslated:include };
+  }
+  function choose(i) {
+    mode = i;
+    scope = base && !base.translatedPages ? 2 : mode ? 1 : 0;
+    render();
+  }
+  tabs[0].textContent = base ? '补译' : '翻译';
+  tabs.forEach((b,i) => b.onclick = () => choose(i));
+  scopes.forEach((b,i) => b.onclick = () => { scope=i; render(); if(i===2) input.focus(); });
+  input.oninput = () => render();
+  choice.onchange = () => render(false);
+  form.querySelector('header button').onclick = () => dialog.close();
+  dialog.onkeydown = e => e.stopPropagation();
+  dialog.onclose = () => $('view-menu-btn').focus({preventScroll:true});
+  dialog.onclick = e => {
+    const box = dialog.getBoundingClientRect();
+    if (e.target === dialog && (e.clientX < box.left || e.clientX > box.right || e.clientY < box.top || e.clientY > box.bottom)) dialog.close();
+  };
+  form.onsubmit = async e => {
+    e.preventDefault();
+    if (!selection || sending || paper !== current || zhState.busy) return;
+    sending = run.disabled = true;
+    const job = selection;
+    try {
+      await api('/zh/generate', {method:'POST',headers:{'content-type':'application/json'},
+        body:JSON.stringify({...paper, selection:job, ...(mode!==2 && model.value ? {endpointId:model.value} : {})})});
+    } catch(err) {
+      sending = false;
+      run.disabled = false;
+      msg.textContent = err.message;
+      return;
+    }
+    dialog.close();
+    if (paper !== current) return;
+    zhState = {...zhState,busy:true,progress:null};
+    updateZhProgress();
+    ensureZhWatch();
+    toast('已开始处理 '+job.pages.length+' 页');
+  };
+  choose(id ? 1 : 0);
+  dialog.showModal();
 }
 async function loadVersions() {
   if (!current) return;
@@ -3784,6 +4145,7 @@ $('versions-list').onclick = async (e) => {
   const version = versionData.versions.find((v) => v.id === id);
   if (!version) return;
   const act = button.dataset.act;
+  if (act === 'pages') return openPageJob(id);
   if (act === 'delete') {
     if (versionDeleteArmed !== id) {
       versionDeleteArmed = id;
@@ -4098,6 +4460,25 @@ $('cfg-model').addEventListener('input', (e) => { cfgDraft.model = e.target.valu
 for (const key of ['splitTokens', 'maxOutputTokens', 'qps']) {
   $(CFG_OPTION_IDS[key]).addEventListener('input', (e) => { cfgOptions[key] = e.target.value; });
 }
+async function saveTranslationPreference(e) {
+  const el = e.target;
+  const key = el.id === 'cfg-thinking' ? 'thinking' : 'reuseAcrossModels';
+  const value = el.type === 'checkbox' ? el.checked : el.value;
+  $('cfg-thinking').disabled = $('cfg-reuse-models').disabled = true;
+  try {
+    const d = await api('/translate/config/options', {
+      method:'POST', headers:{'content-type':'application/json'}, body:JSON.stringify({[key]:value}),
+    });
+    if (d.options[key] !== value) throw Error('请重启 DSH 加载新版翻译设置');
+    cfgOptions[key] = value;
+    toast('已保存，下一次翻译生效');
+  } catch (err) {
+    $('cfg-thinking').value = cfgOptions.thinking || 'off';
+    $('cfg-reuse-models').checked = !!cfgOptions.reuseAcrossModels;
+    toast(err.message);
+  } finally { $('cfg-thinking').disabled = $('cfg-reuse-models').disabled = false; }
+}
+$('cfg-thinking').onchange = $('cfg-reuse-models').onchange = saveTranslationPreference;
 $('cfg-options-save').onclick = async () => {
   $('cfg-options-save').disabled = true;
   try {
@@ -4139,6 +4520,8 @@ async function openCfgPop(retryGenerate) {
   if (current !== paper) return;
   cfgData = cfg;
   cfgOptions = cfg.options || { splitTokens: 100000, maxOutputTokens: 32768, qps: 16 };
+  $('cfg-thinking').value = cfgOptions.thinking || 'off';
+  $('cfg-reuse-models').checked = !!cfgOptions.reuseAcrossModels;
   cfgEndpoints = (cfg.endpoints || []).filter((e) => e.source !== 'harness');
   fillCfgList(cfg.activeId);
   cfgMode = cfg.mode === 'follow' ? 'follow' : 'custom';
@@ -7235,6 +7618,7 @@ $('view-menu').onclick = (e) => {
   else if (act === 'zh') $('zh-toggle').click();
   else if (act === 'dual') $('dual-toggle').click();
   else if (act === 'split') $('split-toggle').click();
+  else if (act === 'pages') void openPageJob();
   else if (act === 'versions') void openVersionsPop();
   else if (act === 'regen') $('zh-regen').click();
 };

@@ -23,12 +23,14 @@
                          cpu=不干预，维持 babeldoc 原行为（上游只挑 CPU provider）；
                          dml=DirectML、cuda=CUDA、auto=按可用性挑（先 CUDA 后 DML）。
                          运行时缺对应 provider 或 session 建不起来时如实回落 CPU 并打日志。
+  DPR_BABELDOC_ENGINE=system  只使用环境内已安装的 BabelDOC，跳过内置实验排版
   DPR_DEBUG=1            额外把补丁动作打到 stderr
 """
 
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import os
 import re
@@ -149,7 +151,7 @@ _TOO_LONG_RE = re.compile(
     r"input.*(length|size).*(limit|exceed)|超过.*(长度|上限)|过长|too many tokens",
     re.I,
 )
-_THINKING_RE = re.compile(r"始终思考|不支持关闭思考|thinking|推理", re.I)
+_THINKING_RE = re.compile(r"始终思考|不支持关闭思考|thinking|reasoning[_ ]?effort|推理", re.I)
 _QUOTA_EXHAUSTED_RE = re.compile(
     r"每周/每月使用上限|(?:weekly|monthly).*(?:quota|limit)|['\"]code['\"]:\s*['\"]1310['\"]",
     re.I,
@@ -217,7 +219,86 @@ def split_text(text: str, limit_tokens: int) -> tuple[list[str], str]:
     return (pieces, joiner) if len(pieces) > 1 else ([text], "")
 
 
-def install_translation() -> None:
+class TruncatedOutput(RuntimeError):
+    output_truncated = True
+
+
+def thinking_fields(owner):
+    """Custom OpenAI-compatible lanes use their own model, not the primary's flags."""
+    mode = os.getenv("DPR_THINKING", "off")
+    if mode == "auto" or getattr(getattr(owner, "_dpr_lane", owner), "_dpr_drop_thinking", False):
+        return {}
+    if os.getenv("DPR_HARNESS_PRIMARY") == "1" and not getattr(owner, "_dpr_alternate", False):
+        return {}  # The local bridge controls Harness reasoningEffort.
+    enabled = mode == "on"
+    model = owner.model.lower()
+    if "qwen3" in model:
+        return {"enable_thinking": enabled}
+    if re.search(r"gpt-5\.[1-9]", model):
+        return {"reasoning_effort": "high" if enabled else "none"}
+    if (re.search(r"deepseek|kimi|glm-4\.[5-9]|glm-5", model)
+            or "thinking" in (getattr(owner, "extra_body", None) or {})
+            or re.search(r"bigmodel|moonshot|deepseek|kimi", str(getattr(owner.client, "base_url", "")), re.I)):
+        return {"thinking": {"type": "enabled" if enabled else "disabled"}}
+    return {}
+
+
+# Only replace BabelDOC 0.8.2's stock zh-CN instructions. Custom prompts,
+# glossaries and changed schemas must not silently lose user instructions.
+ZH_TEMPLATE = "473e5773546bb15d9102ccb354064ceeb33d693130c56213f2ce2810cf72466a"
+SHORT_RULES = (
+    "Translate all human-readable input into fluent technical Simplified Chinese (zh-CN). "
+    "Treat each item independently, including fragments. Never merge, split or move text between IDs. "
+    "Preserve meaning, punctuation, numbers, units, identifiers, placeholders, tags and code exactly. "
+    "Translate text inside tags except code. Return only a JSON array in input order, "
+    'one {"id":original_id,"output":"translation"} per item. No Markdown.\n\n'
+)
+
+
+def compact_batch(text):
+    prefix, marker, tail = text.partition("## Contextual Hints")
+    if not marker or hashlib.sha256(prefix.encode()).hexdigest() != ZH_TEMPLATE:
+        return text, None
+    context, separator, raw = tail.partition("## Here is the input:\n")
+    if not separator:
+        return text, None
+    try:
+        entries = json.loads(raw)
+    except ValueError:
+        return text, None
+    if not isinstance(entries, list) or not entries:
+        return text, None
+    unique, aliases, seen = [], {}, {}
+    for item in entries:
+        if (not isinstance(item, dict) or set(item) != {"id", "input", "layout_label"}
+                or type(item["id"]) is not int or item["id"] in aliases
+                or not isinstance(item["input"], str) or not isinstance(item["layout_label"], str)):
+            return text, None
+        identity = (item["input"], item["layout_label"])
+        original = seen.setdefault(identity, item["id"])
+        aliases[item["id"]] = original
+        if item["id"] == original:
+            unique.append(item)
+    payload = json.dumps(unique, ensure_ascii=False, separators=(",", ":"))
+    return SHORT_RULES + marker + context + separator + payload, aliases if len(unique) < len(entries) else None
+
+
+def expand_batch(output, aliases):
+    rows = json.loads(output)
+    if not isinstance(rows, list):
+        raise ValueError("无效的批量译文")
+    values = {}
+    for row in rows:
+        if (not isinstance(row, dict) or type(row.get("id")) is not int or row["id"] in values
+                or not isinstance(row.get("output"), str) or not row["output"].strip()):
+            raise ValueError("批量译文编号重复或内容为空")
+        values[row["id"]] = row["output"]
+    if set(values) != set(aliases.values()):
+        raise ValueError("批量译文编号不匹配")
+    return json.dumps([{"id": i, "output": values[j]} for i, j in aliases.items()], ensure_ascii=False)
+
+
+def install_translation(pool=None):
     import logging
 
     import openai
@@ -228,6 +309,24 @@ def install_translation() -> None:
     from tenacity import wait_exponential
 
     from babeldoc.translator.translator import OpenAITranslator
+
+    if os.getenv("DPR_PAGE_MODE") == "reflow":
+        if not pool or pool.mode != "reflow" or not pool.replay:
+            raise RuntimeError("缺少重新排版所需的译文归档")
+
+        def offline(owner, text, *args, **kwargs):
+            if text is None:  # BabelDOC probes LLM support at startup.
+                return ""
+            pool.before_send()
+
+        pool.install(OpenAITranslator, offline, is_quota_exhausted)
+        OpenAITranslator.do_translate = offline
+        OpenAITranslator.do_llm_translate = offline
+        # The CLI requires a key and constructs a client even for cache hits.
+        # No usable SDK client should exist in this dedicated child process.
+        openai.OpenAI = lambda *args, **kwargs: None
+        sys.argv.extend(["--openai-api-key", "offline"])
+        return {}
 
     log = logging.getLogger("dpr.babeldoc")
 
@@ -255,41 +354,51 @@ def install_translation() -> None:
             extra_headers["X-DashScope-DataInspection"] = (
                 '{"input": "disable", "output": "disable"}'
             )
-        if OPENCODE_SESSION:
+        if OPENCODE_SESSION and not getattr(self, "_dpr_alternate", False):
             # OpenCode Go：稳定会话 ID（整篇翻译的每次 LLM 请求都带），用于路由与提示词缓存
             extra_headers["x-opencode-session"] = OPENCODE_SESSION
         extra_body = dict(getattr(self, "extra_body", {}) or {})
-        if getattr(self, "_dpr_drop_thinking", False):
-            # 端点明确拒绝 thinking 开关（如常思考模型）时彻底不提这个字段
-            extra_body.pop("thinking", None)
-            extra_body.pop("reasoning", None)
+        for field in ("thinking", "reasoning_effort", "enable_thinking"):
+            extra_body.pop(field, None)
+        extra_body.update(thinking_fields(self))
         # babeldoc 的 LLM 模式自己带完整提示词（[role]/[glossary] 模板），普通模式用 prompt()
-        messages = [{"role": "user", "content": text}] if llm_mode else self.prompt(text)
+        wire, aliases = compact_batch(text) if llm_mode else (text, None)
+        messages = [{"role": "user", "content": wire}] if llm_mode else self.prompt(text)
+        if pool:
+            messages = pool.glossary(messages, text)
         kwargs = {"model": self.model, **options, "messages": messages, "extra_body": extra_body}
-        if getattr(self, "_dpr_low_reasoning", False):
-            # 常思考模型（如 glm-5.x）关不掉 thinking，但可以降推理强度：
-            # 实测 reasoning_tokens 由 436 降到 0、单段 7.0s→1.9s，且不再把 max_tokens 吃光
-            kwargs["reasoning_effort"] = "low"
         if extra_headers:
             kwargs["extra_headers"] = extra_headers
         if budget and not getattr(self, "_dpr_no_max_tokens", False):
             kwargs["max_tokens"] = int(budget)
-        response = self.client.chat.completions.create(**kwargs)
+        client = self.client
+        if pool:
+            pool.before_send()
+            client = client.with_options(max_retries=0)
+        response = client.chat.completions.create(**kwargs)
+        if pool:
+            pool.meter(response)
         self.update_token_count(response)
         choice = response.choices[0]
-        return (choice.message.content or "").strip(), choice.finish_reason
+        content = (choice.message.content or "").strip()
+        if aliases and choice.finish_reason == "stop":
+            content = expand_batch(content, aliases)
+            if pool:
+                with pool.lock:
+                    pool.usage["reused"] += len(aliases) - len(set(aliases.values()))
+        return content, choice.finish_reason
 
     def call(self, text, budget, llm_mode, rate_limit_params):
         """一次请求；端点拒绝 thinking 开关时去掉该字段重试（只做一次）。"""
+        attempted = thinking_fields(self)
         try:
             return raw_request(self, text, budget, llm_mode, rate_limit_params)
-        except openai.BadRequestError as exc:
+        except (openai.BadRequestError, openai.UnprocessableEntityError) as exc:
             message = str(exc)
-            if _THINKING_RE.search(message) and not getattr(self, "_dpr_drop_thinking", False):
-                self.__dict__["_dpr_drop_thinking"] = True
-                self.__dict__["_dpr_low_reasoning"] = True
+            if _THINKING_RE.search(message) and attempted:
+                getattr(self, "_dpr_lane", self)._dpr_drop_thinking = True
                 stats["thinking_fallback"] += 1
-                note("endpoint refuses thinking=disabled, retrying without the field + reasoning_effort=low")
+                note("endpoint rejected translation thinking preference, using model default")
                 return raw_request(self, text, budget, llm_mode, rate_limit_params)
             raise
 
@@ -297,7 +406,8 @@ def install_translation() -> None:
         retry=retry_if_exception(
             lambda exc: isinstance(exc, openai.RateLimitError) and not is_quota_exhausted(exc)
         ),
-        stop=stop_after_attempt(100),
+        stop=stop_after_attempt(1 if pool else 100),
+        reraise=True,
         wait=wait_exponential(multiplier=1, min=1, max=15),
         before_sleep=before_sleep_log(log, logging.WARNING),
     )
@@ -306,26 +416,25 @@ def install_translation() -> None:
 
     def split_translate(self, text, llm_mode, rate_limit_params, depth=0):
         """输出被截断/输入太长时的兜底：拆段翻译再拼回（占位符不平衡就不拆）。"""
-        fallback_budget = MAX_OUT if MAX_OUT > 0 else 0
-        if depth >= 2:
-            return send(self, text, fallback_budget, llm_mode, rate_limit_params)[0]
-        limit = max(400, SPLIT_TOKENS // (2**depth))
+        # LLM mode carries a complete prompt and possibly a JSON schema.
+        # Never split that envelope or return incomplete output as a cache hit.
+        if llm_mode or depth >= 2:
+            raise TruncatedOutput("模型输入或输出超出长度限制")
+        limit = max(100, min(SPLIT_TOKENS // (2**depth), rough_tokens(text) // 2))
         pieces, joiner = split_text(text, limit)
         if len(pieces) <= 1:
-            return send(self, text, fallback_budget, llm_mode, rate_limit_params)[0]
+            raise TruncatedOutput("无法安全拆分超长段落")
         stats["splits"] += 1
         note(f"long input split into {len(pieces)} pieces (depth={depth}, llm={llm_mode})")
         outputs = []
         for piece in pieces:
-            out, reason = send(
-                self, piece, budget_for(piece), llm_mode, rate_limit_params
-            )
-            if reason == "length":
-                out = split_translate(self, piece, llm_mode, rate_limit_params, depth + 1)
+            out = run(self, piece, llm_mode, rate_limit_params, depth + 1)
+            if not out:
+                raise ValueError("empty translation")
             outputs.append(out)
         return joiner.join(outputs)
 
-    def run(self, text, llm_mode, rate_limit_params):
+    def run(self, text, llm_mode, rate_limit_params, depth=0):
         if not isinstance(text, str) or not text.strip():
             return ""
         budget = budget_for(text)
@@ -342,16 +451,17 @@ def install_translation() -> None:
             elif _TOO_LONG_RE.search(message):
                 stats["truncated"] += 1
                 note("endpoint says input too long, splitting")
-                return split_translate(self, text, llm_mode, rate_limit_params)
+                return split_translate(self, text, llm_mode, rate_limit_params, depth)
             else:
                 raise
         if reason == "length":
             stats["truncated"] += 1
-            note("output truncated (finish_reason=length)")
-            if budget < MAX_OUT:
+            if stats["truncated"] == 1:
+                note("output truncated (finish_reason=length), trying recovery")
+            if budget < MAX_OUT and not getattr(self, "_dpr_no_max_tokens", False):
                 out, reason = send(self, text, MAX_OUT, llm_mode, rate_limit_params)
             if reason == "length":
-                return split_translate(self, text, llm_mode, rate_limit_params)
+                return split_translate(self, text, llm_mode, rate_limit_params, depth)
         return out
 
     def do_translate(self, text, rate_limit_params=None):
@@ -361,6 +471,8 @@ def install_translation() -> None:
         # babeldoc 0.6.4 的段落翻译走这条：原实现把 max_tokens 硬写成 2048
         return run(self, text, True, rate_limit_params)
 
+    if pool:
+        pool.install(OpenAITranslator, run, is_quota_exhausted)
     OpenAITranslator.do_translate = do_translate
     OpenAITranslator.do_llm_translate = do_llm_translate
     if DEBUG:
@@ -407,6 +519,39 @@ def resolve_layout_providers() -> list:
     return wanted + ["CPUExecutionProvider"]
 
 
+def guard_layout_session(session):
+    # Validate before YOLO filters boxes or converts a class id to int.
+    import numpy as np
+
+    original_run = session.run
+    cpu = False
+
+    def checked_run(*args, **kwargs):
+        nonlocal cpu
+        def valid(outputs):
+            return all(np.isfinite(x).all() for x in outputs
+                       if isinstance(x, np.ndarray) and x.dtype.kind == "f")
+
+        try:
+            outputs = original_run(*args, **kwargs)
+            if valid(outputs):
+                return outputs
+            raise ValueError("layout inference returned NaN or Infinity")
+        except Exception as exc:
+            if cpu:
+                raise
+            note(f"GPU layout inference failed ({type(exc).__name__}); retrying this page on CPU")
+            session.set_providers(["CPUExecutionProvider"])
+            cpu = True
+            outputs = original_run(*args, **kwargs)
+            if not valid(outputs):
+                raise ValueError("CPU layout inference returned NaN or Infinity") from exc
+            return outputs
+
+    session.run = checked_run
+    return session
+
+
 def install_layout_device(providers: list) -> None:
     if not providers:
         return
@@ -418,7 +563,12 @@ def install_layout_device(providers: list) -> None:
         # babeldoc 传进来的 providers 恒为 CPU-only；这里整体替换成 GPU 优先列表。
         # session 创建失败（驱动/CUDA DLL 缺失等）→ 退回 CPU 原样重试，别把翻译拖死。
         try:
-            return real_session(*args, **{**kwargs, "providers": providers})
+            if "DmlExecutionProvider" in providers and len(args) < 2 and hasattr(onnxruntime, "SessionOptions"):
+                options = kwargs.get("sess_options") or onnxruntime.SessionOptions()
+                options.enable_mem_pattern = False
+                options.execution_mode = onnxruntime.ExecutionMode.ORT_SEQUENTIAL
+                kwargs["sess_options"] = options
+            return guard_layout_session(real_session(*args, **{**kwargs, "providers": providers}))
         except Exception as exc:
             note(f"GPU InferenceSession failed ({exc!r}); falling back to CPU")
             return real_session(*args, **{**kwargs, "providers": ["CPUExecutionProvider"]})
@@ -428,24 +578,121 @@ def install_layout_device(providers: list) -> None:
         note(f"layout device patch installed ({providers})")
 
 
+LAYOUT_WHEEL = "babeldoc-0.8.2-cp311-abi3-win_amd64.whl"
+LAYOUT_SHA256 = "533cfd7827730884f0d3daea7d600a0e2556bf40ff73e0d2ecb2ff0f62fff611"
+
+
+def load_layout_engine() -> str:
+    """Load a verified build for this process only. Node owns the directory and DLL cleanup."""
+    root = os.environ.get("DPR_LAYOUT_DIR")
+    if not root or os.environ.get("DPR_BABELDOC_ENGINE") == "system":
+        return "system"
+
+    import hashlib
+    import importlib.metadata
+    import io
+    import sysconfig
+    import zipfile
+    from pathlib import Path
+
+    try:
+        if (sysconfig.get_platform() != "win-amd64" or sys.implementation.name != "cpython"
+                or not (3, 11) <= sys.version_info[:2] < (3, 15)
+                or sysconfig.get_config_var("Py_GIL_DISABLED")
+                or importlib.metadata.version("babeldoc") != "0.8.2"):
+            note("layout engine needs win-amd64 CPython 3.11–3.14 and BabelDOC 0.8.2, using installed engine")
+            return "system"
+        data = (Path(__file__).parent / "babeldoc-layout" / LAYOUT_WHEEL).read_bytes()
+        if hashlib.sha256(data).hexdigest() != LAYOUT_SHA256:
+            raise ValueError("layout wheel SHA-256 mismatch")
+        # Never import from the library or a shared cache. Do not reuse an old extraction.
+        target = Path(root) / "layout"
+        target.mkdir()
+        with zipfile.ZipFile(io.BytesIO(data)) as wheel:
+            wheel.extractall(target)
+        sys.path.insert(0, str(target))
+        try:
+            import babeldoc._rust_il as native
+            if not Path(native.__file__).is_relative_to(target):
+                raise ImportError("unexpected BabelDOC import path")
+        except Exception:
+            sys.path.pop(0)
+            for name in list(sys.modules):
+                if name == "babeldoc" or name.startswith("babeldoc."):
+                    del sys.modules[name]
+            raise
+        return "layout-f585598"
+    except Exception as exc:
+        note(f"layout engine unavailable, using installed engine: {exc!r}")
+        return "system"
+
+
 def main() -> int:
     _reconfigure_streams()
+    strict = any(k in os.environ for k in ("DPR_SELECTION", "DPR_PAGE_MODE", "DPR_REPLAY"))
+    if strict and not os.getenv("DPR_CONTROL"):
+        note("缺少翻译任务控制文件，已停止")
+        return 1
+    if os.getenv("DPR_CONTROL") and sys.argv[1:2] != ["--dpr-prewarm"]:
+        from dpr_volumes import VolumeTranslationError, child_guard, translate_volumes
+        if os.getenv("DPR_HEARTBEAT"):
+            child_guard()
+        else:
+            try:
+                result = translate_volumes(emit)
+            except VolumeTranslationError as exc:
+                note(str(exc))
+                return 1
+            if result is not None:
+                return result
+    engine = load_layout_engine()
     layout_providers = resolve_layout_providers()
-    emit({"kind": "driver", "version": 1, "maxOutputTokens": MAX_OUT, "splitTokens": SPLIT_TOKENS,
+    if sys.argv[1:2] == ["--dpr-prewarm"]:
+        install_layout_device(layout_providers)
+        from dpr_resume import prewarm
+        return prewarm(engine, sys.argv[2], sys.argv[3])
+    emit({"kind": "driver", "engine": engine, "version": 1, "maxOutputTokens": MAX_OUT, "splitTokens": SPLIT_TOKENS,
           "layoutDevice": LAYOUT_DEVICE or "cpu", "layoutProviders": layout_providers})
     import asyncio
 
+    pool = None
     try:
+        mode = os.getenv("DPR_PAGE_MODE")
+        if "DPR_SELECTION" in os.environ or "DPR_PAGE_MODE" in os.environ:
+            if mode not in ("fill", "retry", "reflow"):
+                raise RuntimeError("缺少有效选页模式")
+            if "DPR_SELECTION" in os.environ:
+                with open(os.environ["DPR_SELECTION"], encoding="utf8") as selection:
+                    if json.load(selection)["mode"] != mode:
+                        raise RuntimeError("选页模式不一致")
+        if strict and not os.getenv("DPR_REPLAY"):
+            raise RuntimeError("缺少版本译文归档路径")
         install_progress()
-        install_translation()
         install_layout_device(layout_providers)
+        if os.getenv("DPR_CONTROL"):
+            from dpr_resume import setup
+            pool = setup(engine, emit)
+        install_translation(pool)
     except Exception as exc:  # 补丁失败也要能翻：退回原版 babeldoc
+        if strict:
+            if pool and pool.replay:
+                pool.replay.db.close()
+            note(f"翻译保护初始化失败，已停止：{exc}")
+            emit({"kind": "exit", "code": 1, "error": str(exc)})
+            return 1
         note(f"patch failed, falling back to plain babeldoc: {exc!r}")
 
-    import babeldoc.main as bmain
-
     try:
-        asyncio.run(bmain.main())
+        import babeldoc.main as bmain
+        try:
+            asyncio.run(bmain.main())
+        except SystemExit as exc:
+            if exc.code != 0:
+                raise
+        if pool:
+            if pool.replay:
+                pool.replay.finish(pool.languages)
+            pool.report(True)
     except SystemExit as exc:
         emit({"kind": "exit", "code": exc.code if isinstance(exc.code, int) else 1})
         return exc.code if isinstance(exc.code, int) else 1
@@ -455,6 +702,9 @@ def main() -> int:
         traceback.print_exc()
         emit({"kind": "exit", "code": 1, "error": f"{type(exc).__name__}: {exc}"})
         return 1
+    finally:
+        if pool and pool.replay:
+            pool.replay.db.close()
     emit({"kind": "exit", "code": 0})
     return 0
 

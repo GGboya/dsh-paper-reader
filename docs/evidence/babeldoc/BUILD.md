@@ -2,7 +2,7 @@
 
 [查看效果和已知限制](README.md) · [上游构建指南](https://github.com/funstory-ai/BabelDOC/blob/9db85baad07e55dfd896f7b55507f9099925c9dd/docs/DEVELOPMENT.md)
 
-本目录提供源码差异。阅读器不会执行这些文件或自动替换当前的翻译引擎。用户无需安装这些补丁就能使用缩放、截图提问、划词翻译或目录跳转。
+本分支的 Windows x64 驱动已内置完整三阶段构建，详见[引擎说明](../../../runtime/babeldoc-layout/README.md)。以下步骤供自行构建或其他平台使用。手动安装并测试不同版本时，请先设置 `DPR_BABELDOC_ENGINE=system`，避免内置引擎优先加载。
 
 ## 版本和来源
 

@@ -69,7 +69,12 @@ import {
 } from './translate-selection.ts'
 import { MineruError, sanitizeDetail } from './mineru.ts'
 import { readTranscript, transcribePaper, ScannedPdfError, ShortTextError, type SourceArg } from './transcribe.ts'
-import { cancelTranslation, pdfVariantPath, restartTranslation, startTranslation, zhStatus } from './translate.ts'
+import { poolEntries } from './translation-pool.ts'
+import { readPlan, savePlan } from './translation-plan.ts'
+import { dshHome } from './library.ts'
+import { translationActivity } from './translation-activity.ts'
+import { TranslationQueue, type BatchPaper, type Ticket } from './translation-queue.ts'
+import { canPrewarm, prewarmLayout, translationOccupied, translationPool, cancelTranslation, pdfVariantPath, restartTranslation, startTranslation, zhStatus } from './translate.ts'
 import {
   ensurePaperPdf,
   importFromZotero,
@@ -83,6 +88,7 @@ import {
 } from './zotero.ts'
 import { alignmentPage } from './translation-alignment.ts'
 import { activateTranslationVersion, deleteTranslationVersion, listTranslationVersions } from './translation-versions.ts'
+import { validateSelection, type PageSelection } from './page-selection.ts'
 import {
   clearTranslateConfig,
   deleteTranslateEndpoint,
@@ -308,6 +314,50 @@ export function registerRoutes(ctx: Context, config: PluginConfig,
   ensureLibraryDir(resolveLibraryDir(config.dataDir))
   /** 搬迁进度（设置面板轮询用）：同一时刻只会有一次搬迁。 */
   let relocateState: RelocateProgress | null = null
+  const queue: TranslationQueue = new TranslationQueue(translationOccupied, canPrewarm, 1500,
+    join(dshHome(), '.dsh-paper-reader', 'translation-queue.json'), batchJob, () => libraryId(libDir()))
+  function batchFingerprint(path: string, source: string, url?: string, provider?: string | null) {
+    const st = lstatSync(path, { throwIfNoEntry: false })
+    return libraryId(JSON.stringify([path, st?.ino, st?.size, st?.mtimeMs, source, url, provider]))
+  }
+  function batchJob(ticket: Ticket) {
+    const { library, topic, name, model, id, fingerprint } = ticket
+    return { ticket, library, topic, name, model,
+      warm: async (signal: AbortSignal, report: (text: string) => void): Promise<boolean> => {
+        const dir = libDir()
+        if (libraryId(dir) !== library) return false
+        const ref = locateForWrite({ topic, name })
+        if (zhStatus(ref).busy || !lstatSync(ref.pdfPath, { throwIfNoEntry: false })?.isFile()) return false
+        return prewarmLayout(dir, ref.pdfPath, (await readTranslateEndpointStore()).options, signal, report)
+      },
+      run: async (): Promise<'done' | 'failed' | 'skipped'> => {
+        const dir = libDir()
+        if (libraryId(dir) !== library) return 'skipped'
+        const live = await resolveTranslation(config.translate, undefined, id)
+        const followed = live.source === 'harness' ? harnessModel() : null
+        if (live.source === 'none' || (followed?.model ?? live.endpoint.model) !== model) return 'skipped'
+        const options = (await readTranslateEndpointStore()).options
+        const ref = locateForWrite({ topic, name })
+        if (ref.topic !== topic || ref.name !== name || dir !== libDir() || queue.closed ||
+            batchFingerprint(ref.pdfPath, live.source, live.endpoint.baseUrl, followed?.providerName) !== fingerprint) return 'skipped'
+        const st = zhStatus(ref)
+        if (st.busy || st.zh || st.dual) return 'skipped'
+        ref.pdfSource = await ensurePaperPdf(ref)
+        if (dir !== libDir() || queue.closed) return 'skipped'
+        const bridge = followed ? await openHarnessTranslationBridge(llm!, followed, options.thinking) : null
+        try {
+          let finish!: () => void
+          const finished = new Promise<void>(resolve => { finish = resolve })
+          const result = await startTranslation(ref, dir, bridge?.endpoint ?? live.endpoint, { onFinish: finish }, options,
+            { provider: followed?.providerName ?? null, endpointId: id })
+          if (!result.started) return result.reason === 'busy' || result.reason === 'already-exists' ? 'skipped' : 'failed'
+          await finished
+          const final = zhStatus(ref)
+          return !final.error && (final.zh || final.dual) ? 'done' : 'failed'
+        } finally { await bridge?.close() }
+      },
+    }
+  }
   const harnessModel = () => {
     try { return currentHarnessModel(agentDefaultModel, llm) } catch { return null }
   }
@@ -898,7 +948,7 @@ export function registerRoutes(ctx: Context, config: PluginConfig,
         ? { dir: loc.dir, source: loc.source, available: true }
         : { dir: loc.dir, source: loc.source, available: false, error: avail.error }
       const snapshot = avail.ok ? librarySnapshot(loc.dir) : { topics: [], papers: [], tree: [] }
-      json(res, 200, { dataDir: loc.dir, libraryId: libraryId(loc.dir), sessionScope: sessionScope(), ...snapshot, papers: catalogIndex(snapshot.papers), storage })
+      json(res, 200, { translationQueue: true, dataDir: loc.dir, libraryId: libraryId(loc.dir), sessionScope: sessionScope(), ...snapshot, papers: catalogIndex(snapshot.papers), storage })
       return
     }
 
@@ -1861,15 +1911,16 @@ export function registerRoutes(ctx: Context, config: PluginConfig,
         : ''
       try {
         let r
+        const thinking = (await readTranslateEndpointStore()).options.thinking ?? 'off'
         if (source === 'harness') {
           const selected = harnessModel()
           if (!selected) throw new SelectionTranslateError('no-endpoint', 503, 'Harness 当前模型不可用，请先在 Harness 模型设置中选择模型')
           // 划词翻译只跟随本次请求开始时的选择；临时端口与 token 在请求结束立即销毁。
-          const bridge = await openHarnessTranslationBridge(llm!, selected)
-          try { r = await translateSelection(bridge.endpoint, asm.source) }
+          const bridge = await openHarnessTranslationBridge(llm!, selected, thinking)
+          try { r = await translateSelection(bridge.endpoint, asm.source, { thinking, harnessProvider: selected.provider }) }
           finally { await bridge.close() }
         } else {
-          r = await translateSelection(endpoint, asm.source, ocSession ? { openCodeSessionId: ocSession } : {})
+          r = await translateSelection(endpoint, asm.source, ocSession ? { thinking, openCodeSessionId: ocSession } : { thinking })
         }
         json(res, 200, {
           translation: r.translation,
@@ -1963,10 +2014,12 @@ export function registerRoutes(ctx: Context, config: PluginConfig,
         json(res, 404, { error: err instanceof Error ? err.message : String(err), code: 'version-not-found' })
         return
       }
-      const versionTag = variant ? requestedVersion || listTranslationVersions(ref).activeId || 'none' : 'orig'
+      const versions = variant ? listTranslationVersions(ref) : null
+      const versionTag = variant ? requestedVersion || versions?.activeId || 'none' : 'orig'
+      const revision = versions?.versions.find(v => v.id === versionTag)?.revision
       const st = await stat(pdfPath) // 变体不存在时 404/500 由外层兜底
       // ETag = 版本指针 + 文件 mtime+size：切换版本时即使大小/时间相同也不会误用旧缓存。
-      const etag = `"${versionTag}-${Math.trunc(st.mtimeMs).toString(16)}-${st.size.toString(16)}"`
+      const etag = `"${versionTag}${revision ? `-r${revision}` : ''}-${Math.trunc(st.mtimeMs).toString(16)}-${st.size.toString(16)}"`
       const cacheHeaders: Record<string, string> = {
         etag,
         'last-modified': st.mtime.toUTCString(),
@@ -2125,6 +2178,7 @@ export function registerRoutes(ctx: Context, config: PluginConfig,
       const followed = source === 'harness' ? harnessModel() : null
       json(res, 200, {
         ...zhStatus(locate(url)),
+        supportsPool: true,
         model: followed?.model ?? endpoint.model ?? null,
         provider: followed?.providerName ?? null,
         apiKeyHint: source === 'harness' ? '由 Harness 管理' : endpoint.apiKey ? maskApiKey(endpoint.apiKey) : null,
@@ -2143,7 +2197,7 @@ export function registerRoutes(ctx: Context, config: PluginConfig,
 
     if (sub === '/api/zh/versions' && req.method === 'GET') {
       const ref = locate(url)
-      json(res, 200, { ...listTranslationVersions(ref), busy: zhStatus(ref).busy })
+      json(res, 200, { ...listTranslationVersions(ref), busy: zhStatus(ref).busy, pageSelection: true })
       return
     }
 
@@ -2171,9 +2225,85 @@ export function registerRoutes(ctx: Context, config: PluginConfig,
       return
     }
 
+    // Queue lifetime follows the host. Do not launch paid requests on browser refresh or app restart.
+    if (sub === '/api/zh/queue' && req.method === 'POST') {
+      const input = await readBody(req) as { action?: string; libraryId?: string; papers?: BatchPaper[]; endpointId?: string; model?: string }
+      const dir = libDir()
+      const library = libraryId(dir)
+      if (input.libraryId !== library) {
+        json(res, 409, { error: '文献库已切换，请刷新后重试' })
+        return
+      }
+      if (input.action === 'summary') {
+        json(res, 200, translationActivity.summary(dir, queue.list(library)))
+        return
+      }
+      const papers = input.papers ?? []
+      if (!Array.isArray(papers) || papers.length > 1000 ||
+          papers.some(p => typeof p?.topic !== 'string' || typeof p.name !== 'string' || !p.name)) {
+        json(res, 400, { error: '请一次选择不超过 1000 篇文献' })
+        return
+      }
+      let added = 0
+      let available: BatchPaper[] | undefined
+      if (input.action === 'list' || input.action === 'add') {
+        const catalog = catalogIndex(librarySnapshot(dir).papers)
+        const key = (p: BatchPaper) => JSON.stringify([p.topic, p.name])
+        const choices = new Map(catalog.filter(p => {
+          if (p.entryOnly || p.catalogError) return false
+          const st = zhStatus(p)
+          return !st.busy && !st.zh && !st.dual
+        }).map(p => [key(p), p]))
+        available = [...choices.values()].map(({ topic, name }) => ({ topic, name }))
+        if (input.action === 'add') {
+          const id = input.endpointId
+          if (!id || typeof id !== 'string') { json(res, 400, { error: '请选择翻译模型' }); return }
+          const { endpoint, source } = await resolveTranslation(config.translate, undefined, id)
+          const followed = source === 'harness' ? harnessModel() : null
+          const model = followed?.model ?? endpoint.model
+          if (source === 'none' || !model || model !== input.model) {
+            json(res, 409, { error: '模型不可用或已变更，请重新打开批量翻译' })
+            return
+          }
+          const jobs = papers.flatMap(p => {
+            const paper = choices.get(key(p))
+            if (!paper) return []
+            const { topic, name, pdfPath } = paper
+            const fingerprint = batchFingerprint(pdfPath, source, endpoint.baseUrl, followed?.providerName)
+            return [batchJob({ library, topic, name, model, id, fingerprint })]
+          })
+          added = queue.add(jobs)
+        }
+      } else if (input.action === 'pause' || input.action === 'resume') queue.pause(input.action === 'pause', library)
+      else if (input.action === 'reorder') {
+        if (!queue.reorder(library, papers)) { json(res, 409, { error: '队列已变化，请刷新后再排序' }); return }
+      }
+      else if (input.action === 'clear') queue.remove(library)
+      else if (input.action === 'remove' && papers[0]) queue.remove(library, papers[0])
+      else if (input.action !== 'status') { json(res, 400, { error: '未知的队列操作' }); return }
+      const state = queue.list(library)
+      const running = state.rows.find(r => r.state === 'running')
+      let phase: string | undefined
+      if (running) {
+        try { phase = zhStatus(locateForWrite(running)).phase } catch { /* moved */ }
+      }
+      const active = translationActivity.summary(dir, state).running.map(row => {
+        try {
+          const pool = translationPool(locateForWrite(row))
+          if (!pool) return row
+          const stats = pool.stats as { lanes?: { model?: string; disabled?: boolean; active?: number }[] } | null
+          const lanes = stats?.lanes?.map(l => ({ model: l.model || pool.model, disabled: !!l.disabled, active: l.active }))
+          return { ...row, model: pool.model, lanes }
+        } catch { return row }
+      })
+      json(res, 200, { ...state, phase, active, available, added })
+      return
+    }
+
+
     // 启动后台翻译（幂等；force=true 为新建候选版本，成功后自动切换，绝不先删当前版本）。
     if (sub === '/api/zh/generate' && req.method === 'POST') {
-      const body = (await readBody(req)) as { topic?: string; name?: string; path?: string; force?: boolean; endpointId?: string }
+      const body = (await readBody(req, 1024 * 1024)) as { topic?: string; name?: string; path?: string; force?: boolean; endpointId?: string; pool?: unknown; selection?: unknown }
       let ref: PaperRef
       try {
         // 同样写盘（<文献>-zh.pdf 落在 PDF 旁边）→ 与 transcribe 同一套 path 边界约束
@@ -2181,6 +2311,22 @@ export function registerRoutes(ctx: Context, config: PluginConfig,
       } catch (err) {
         if (manageFail(res, err)) return
         throw err
+      }
+      let selection: PageSelection | undefined
+      if (body.selection !== undefined) {
+        try { selection = validateSelection(body.selection, listTranslationVersions(ref)) }
+        catch (err) {
+          json(res, 400, { started: false, error: (err as Error).message, reason: (err as Error).message })
+          return
+        }
+      }
+      // Offline reflow must not create a provider bridge, load credentials into the worker or accept extra lanes.
+      if (selection?.mode === 'reflow') {
+        ref.pdfSource = await ensurePaperPdf(ref)
+        const offline = { model: 'offline', baseUrl: 'http://127.0.0.1:1/v1', apiKey: 'offline' }
+        const result = await restartTranslation(ref, libDir(), offline, {}, (await readTranslateEndpointStore()).options, { selection })
+        json(res, result.started ? 200 : 409, result)
+        return
       }
       const { endpoint, source } = await resolveTranslation(config.translate, undefined, body.endpointId)
       if (body.endpointId && source === 'none') {
@@ -2193,9 +2339,14 @@ export function registerRoutes(ctx: Context, config: PluginConfig,
         json(res, 503, { error: 'Harness 当前模型不可用，请先在 Harness 模型设置中选择模型', code: 'no-endpoint' })
         return
       }
-      const bridge = followed ? await openHarnessTranslationBridge(llm!, followed) : null
+      const storeForPool = await readTranslateEndpointStore()
+      const primary = body.endpointId ?? (source === 'file' ? storeForPool.activeId ?? source : source)
+      let entries
+      try { entries = poolEntries(body.pool ?? [], primary, storeForPool.endpoints) }
+      catch { json(res, 400, { error: '请检查附加模型及并发配置' }); return }
+      const bridge = followed ? await openHarnessTranslationBridge(llm!, followed, storeForPool.options.thinking) : null
       const hooks = bridge ? { onFinish: bridge.close } : {}
-      const runOptions = (await readTranslateEndpointStore()).options
+      const runOptions = storeForPool.options
       try {
         // 引用模式：babeldoc 的输入是 Zotero 里的真实 PDF（产物仍写文献库）。
         // 惰性模式在这里完成首次复制 —— 用户点「翻译」也算首次真正使用。
@@ -2203,10 +2354,10 @@ export function registerRoutes(ctx: Context, config: PluginConfig,
         // 整篇 PDF 在任务开始时固定 provider/model；运行期间换 Harness 模型不会把任务切成两套模型。
         const versionMeta = {
           provider: followed?.providerName ?? (source === 'harness' ? 'Harness' : null),
-          endpointId: body.endpointId ?? source,
+          endpointId: primary, pool: entries, ...(selection ? { selection } : {}),
         }
         const endpointForRun = bridge?.endpoint ?? endpoint
-        const r = body.force
+        const r = body.force || selection?.versionId
           ? await restartTranslation(ref, libDir(), endpointForRun, hooks, runOptions, versionMeta)
           : await startTranslation(ref, libDir(), endpointForRun, hooks, runOptions, versionMeta)
         if (!r.started) await bridge?.close()
@@ -2214,6 +2365,25 @@ export function registerRoutes(ctx: Context, config: PluginConfig,
       } catch (err) {
         await bridge?.close()
         throw err
+      }
+      return
+    }
+
+    if (sub === '/api/zh/pool' && req.method === 'POST') {
+      const body = (await readBody(req)) as { topic?: string; name?: string; path?: string; job?: string; revision?: string; entries?: unknown }
+      try {
+        const ref = locateForWrite(body)
+        const pool = translationPool(ref)
+        if (!pool) { json(res, 409, { error: '此文献没有正在翻译的任务' }); return }
+        if (body.entries !== undefined) {
+          if (body.job !== pool.id || typeof body.revision !== 'string') { json(res, 409, { error: '任务已变更，请重新打开模型池' }); return }
+          const store = await readTranslateEndpointStore()
+          await pool.update(poolEntries(body.entries, pool.primary, store.endpoints), body.revision)
+        }
+        json(res, 200, pool.view())
+      } catch (err) {
+        if (manageFail(res, err)) return
+        json(res, 400, { error: '端点不可用、参数无效或任务已变化，请重新打开模型池' })
       }
       return
     }
@@ -2235,6 +2405,13 @@ export function registerRoutes(ctx: Context, config: PluginConfig,
 
     // ── 翻译端点配置（阅读器浮层的读写口）─────────────────────────────
     // GET 只回显掩码 key：明文永不离开服务端
+    if (sub === '/api/translate/plan' && (req.method === 'GET' || req.method === 'POST')) {
+      try {
+        json(res, 200, req.method === 'POST' ? await savePlan(await readBody(req, 1024 * 1024)) : await readPlan())
+      } catch { json(res, 400, { error: '请检查每卷页数、内存预算和限速设置' }) }
+      return
+    }
+
     if (sub === '/api/translate/config' && req.method === 'GET') {
       const { endpoint, source } = await resolveTranslation(config.translate)
       const store = await readTranslateEndpointStore()
@@ -2311,7 +2488,7 @@ export function registerRoutes(ctx: Context, config: PluginConfig,
     if (sub === '/api/translate/models' && req.method === 'POST') {
       const body = (await readBody(req)) as { id?: string; baseUrl?: string; apiKey?: string }
       const store = await readTranslateEndpointStore()
-      const editing = body.id && body.id !== 'new' ? store.endpoints.find((e) => e.id === body.id) : undefined
+      const editing = body.id ? store.endpoints.find((e) => e.id === body.id) : undefined
       const result = await listTranslateModels({
         baseUrl: body.baseUrl?.trim() || editing?.baseUrl || '',
         apiKey: body.apiKey?.trim() || editing?.apiKey || '',
@@ -2332,11 +2509,13 @@ export function registerRoutes(ctx: Context, config: PluginConfig,
       const model = body.model?.trim() ?? ''
       // key 留空 = 沿用正在编辑的那个端点，而不是误用当前活跃端点的 key。
       const store = await readTranslateEndpointStore()
-      const editing = body.id && body.id !== 'new'
+      const editing = body.id
         ? store.endpoints.find((e) => e.id === body.id)
         : store.endpoints.find((e) => e.id === store.activeId)
       const prev = await readTranslateConfig()
-      const apiKey = body.apiKey?.trim() || editing?.apiKey || (!body.id ? prev?.apiKey : '') || ''
+      const existing = editing ?? (!body.id ? prev : null)
+      const unchanged = existing?.baseUrl?.trim().replace(/\/+$/, '') === baseUrl.replace(/\/+$/, '')
+      const apiKey = body.apiKey?.trim() || (unchanged ? existing?.apiKey : '') || ''
       if (!/^https?:\/\//i.test(baseUrl)) {
         json(res, 400, { error: '端点 URL 需要以 http:// 或 https:// 开头' })
         return
@@ -2881,6 +3060,6 @@ export function registerRoutes(ctx: Context, config: PluginConfig,
       },
     })
     console.log('[dsh-paper-reader] routes registered under /paper-reader')
-    return dispose
+    return () => { queue.close(); return dispose() }
   })
 }

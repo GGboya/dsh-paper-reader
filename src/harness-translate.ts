@@ -7,6 +7,7 @@
 import { randomUUID } from 'node:crypto'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { TranslateEndpoint } from './translate.ts'
+import type { TranslationThinking } from './translation-options.ts'
 
 export interface HarnessModelSelection {
   provider: string
@@ -26,6 +27,7 @@ interface HarnessStreamChunk {
   usage?: {
     inputTokens?: number
     outputTokens?: number
+    reasoningTokens?: number
     totalTokens?: number
     cacheReadTokens?: number
     cacheWriteTokens?: number
@@ -39,6 +41,7 @@ interface HarnessStreamChunk {
 export interface HarnessLlmLike {
   listProviders(): Array<{ id: string; name: string }>
   stream(options: {
+    reasoningEffort?: string
     provider: string
     model: string
     messages: Array<{ role: 'user'; content: Array<{ type: 'text'; text: string }> }>
@@ -142,11 +145,37 @@ function requestMessages(body: Record<string, unknown>): {
   return { ...(system.length ? { system: system.join('\n\n') } : {}), messages }
 }
 
+function rejectsEffort(error: unknown): boolean {
+  const e = error as { code?: string; status?: number; message?: string }
+  return e?.code === 'UNSUPPORTED_REASONING_EFFORT' ||
+    ((e?.status === 400 || e?.status === 422) && /reasoning[_ ]?effort|thinking/i.test(e.message ?? ''))
+}
+
 /** 为一次翻译操作开启临时本地端点；close() 必须且只需调用一次。 */
 export async function openHarnessTranslationBridge(
   llm: HarnessLlmLike,
   selected: { provider: string; providerName: string; model: string },
+  thinking: TranslationThinking = 'off',
 ): Promise<HarnessTranslationBridge> {
+  let effort = thinking === 'auto' ? undefined : thinking === 'on' ? 'high' : 'off'
+  async function* stream(options: Parameters<HarnessLlmLike['stream']>[0]) {
+    const requested = effort
+    let received = false
+    try {
+      for await (const chunk of llm.stream({ ...options, ...(requested ? { reasoningEffort: requested } : {}) })) {
+        if (chunk.type === 'finish' && requested && !received && rejectsEffort(chunk.reason?.failure)) throw chunk.reason?.failure
+        if (chunk.type === 'usage' || chunk.type.endsWith('-delta') || chunk.type === 'block-end') received = true
+        yield chunk
+        if (chunk.type === 'finish') return
+      }
+      return
+    } catch (error) {
+      if (!requested || received || !rejectsEffort(error)) throw error
+    }
+    if (options.signal?.aborted) throw options.signal.reason
+    effort = undefined
+    yield* llm.stream(options)
+  }
   const token = randomUUID()
   const controllers = new Set<AbortController>()
   let closing = false
@@ -174,7 +203,7 @@ export async function openHarnessTranslationBridge(
         let finish = 'stop'
         let usage: HarnessStreamChunk['usage']
         let failure: { message?: string; code?: string; status?: number } | undefined
-        for await (const chunk of llm.stream({
+        for await (const chunk of stream({
           provider: selected.provider,
           model: selected.model,
           messages,
@@ -215,6 +244,7 @@ export async function openHarnessTranslationBridge(
           usage: {
             prompt_tokens: promptTokens,
             completion_tokens: completionTokens,
+            ...(typeof usage?.reasoningTokens === 'number' ? { completion_tokens_details: { reasoning_tokens: usage.reasoningTokens } } : {}),
             total_tokens: usage?.totalTokens ?? promptTokens + completionTokens,
             ...(usage?.cacheReadTokens ? { prompt_cache_hit_tokens: usage.cacheReadTokens } : {}),
           },

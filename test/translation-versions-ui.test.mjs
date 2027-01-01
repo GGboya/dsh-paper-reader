@@ -73,8 +73,9 @@ test('U4 预览与设为当前分离；切论文清空预览；删除两击确�
 test('U5 服务端提供列表/激活/删除与指定版本 PDF；ETag 包含版本指针', () => {
   for (const route of ["sub === '/api/zh/versions'", "sub === '/api/zh/versions/activate'", "sub === '/api/zh/versions/delete'"]) assert.ok(HOST.includes(route))
   assert.match(HOST, /pdfVariantPath\(ref, variant, requestedVersion\)/)
-  assert.match(HOST, /const versionTag = variant \? requestedVersion \|\| listTranslationVersions\(ref\)\.activeId/)
-  assert.match(HOST, /const etag = `"\$\{versionTag\}-/)
+  assert.match(HOST, /const versions = variant \? listTranslationVersions\(ref\)/)
+  assert.match(HOST, /const versionTag = variant \? requestedVersion \|\| versions\?\.activeId/)
+  assert.match(HOST, /const etag = `"\$\{versionTag\}\$\{revision \? `-r\$\{revision\}/)
 })
 
 test('U6 文案不再声称“先删旧译文”：重译期间当前版本保持可读', () => {

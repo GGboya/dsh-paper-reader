@@ -1,7 +1,7 @@
 // 只在发布前读取 BabelDOC 工作目录。跟踪文件还有完整提示、响应和错误信息，绝不原样归档或返回。
 import { lstat, readFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
-import { listTranslationVersions, translationStoreDir, type VersionPaperRef } from './translation-versions.ts'
+import { listTranslationVersions, translationStoreDir, translationVersionFolder, type TranslationVersion, type VersionPaperRef } from './translation-versions.ts'
 
 export type ParagraphPair = [source: string, target: string]
 export type TranslationAlignment = { v: 1; pages: ParagraphPair[][] }
@@ -66,12 +66,21 @@ export async function collectAlignment(work: string | null, stem: string): Promi
   } catch { return null }
 }
 
+export async function mergeAlignment(ref: VersionPaperRef, base: TranslationVersion, selection: { total: number, pages: number[] }, fresh: TranslationAlignment | null): Promise<TranslationAlignment | null> {
+  if (base.legacy) return fresh
+  const old = await readLocalJson(translationStoreDir(ref), translationVersionFolder(base), 'alignment.json', MAX_ALIGNMENT).catch(() => null)
+  if (old?.v !== 1 || !Array.isArray(old.pages) || old.pages.length !== selection.total) return fresh
+  for (const n of selection.pages) old.pages[n-1] = fresh?.pages[n-1] ?? []
+  return { v: 1, pages: old.pages }
+}
+
 export async function alignmentPage(ref: VersionPaperRef, version: string, page: number, total: number): Promise<ParagraphPair[]> {
   if (!Number.isSafeInteger(page) || page < 1 || !Number.isSafeInteger(total) || page > total) return []
   const state = listTranslationVersions(ref)
-  if (state.warning || !state.versions.some(v => v.id === version && !v.legacy)) return []
+  const entry = state.versions.find(v => v.id === version && !v.legacy)
+  if (state.warning || !entry) return []
   try {
-    const data = await readLocalJson(translationStoreDir(ref), version, 'alignment.json', MAX_ALIGNMENT)
+    const data = await readLocalJson(translationStoreDir(ref), translationVersionFolder(entry), 'alignment.json', MAX_ALIGNMENT)
     if (data?.v !== 1 || !Array.isArray(data.pages) || data.pages.length !== total) return []
     const pairs = data.pages[page - 1]
     if (!Array.isArray(pairs)) return []

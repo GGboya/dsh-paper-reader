@@ -5,7 +5,7 @@
 //   ① `alignSelectionToBlock`：行内公式还原（文本层退化文本 ↔ MinerU text 块文本对齐，§3.4）
 //   ② `assembleSource`：把客户端的 chunk 序列组装成「公式已是单 $ 定界紧凑 LaTeX」的源文本
 //   ③ `buildRequestBody`：写死的 system 提示词 + §3.6 的请求体
-//   ④ `translateSelection`：调用端点（含唯一的 temperature 重试）+ 响应清洗 + 内存 LRU
+//   ④ `translateSelection`：调用端点、可选参数兼容、响应清洗、内存 LRU
 //   ⑤ `verifyFormulas`：把「译文原样保留公式」从口头要求变成可判定断言（§3.6-4）
 //
 // ⚠️ 为什么行内还原在服务端（§3.4 / C8）：客户端拿不到块文本；`compactLatex` 是 TS 侧函数，
@@ -635,13 +635,13 @@ export function clampMaxTokens(chars: number): number {
   return Math.min(4096, Math.max(256, Math.ceil(1.5 * chars)))
 }
 
-/** 推理型模型关思考（与 src/translate.ts:264 同一判据、同一理由：自定义端点不加）。 */
+/** 已知使用 DeepSeek 风格思考参数的服务商。 */
 export function wantsThinkingOff(baseUrl: string): boolean {
   return /bigmodel|kimi|moonshot|deepseek/i.test(baseUrl)
 }
 
-/** 请求体：**只有** model/messages/max_tokens/temperature（命中域名时才多 thinking）。 */
-export function buildRequestBody(model: string, source: string, baseUrl = ''): Record<string, unknown> {
+/** 仅向已知的模型或服务商传递相应的思考开关。 */
+export function buildRequestBody(model: string, source: string, baseUrl = '', thinking: 'on' | 'off' | 'auto' = 'off'): Record<string, unknown> {
   const body: Record<string, unknown> = {
     model,
     messages: [
@@ -651,7 +651,12 @@ export function buildRequestBody(model: string, source: string, baseUrl = ''): R
     max_tokens: clampMaxTokens(source.length),
     temperature: 0,
   }
-  if (wantsThinkingOff(baseUrl)) body['thinking'] = { type: 'disabled' }
+  if (thinking === 'auto') return body
+  const enabled = thinking === 'on'
+  if (/qwen3/i.test(model)) body.enable_thinking = enabled
+  else if (/gpt-5\.[1-9]/i.test(model)) body.reasoning_effort = enabled ? 'high' : 'none'
+  else if (wantsThinkingOff(baseUrl) || /deepseek|kimi|glm-4\.[5-9]|glm-5/i.test(model))
+    body.thinking = { type: enabled ? 'enabled' : 'disabled' }
   return body
 }
 
@@ -739,6 +744,8 @@ export const selectionCache = new TranslateSelectionCache()
 export type FetchLike = (url: string, init: Record<string, unknown>) => Promise<Response>
 
 export interface TranslateSelectionDeps {
+  thinking?: 'off' | 'on' | 'auto'
+  harnessProvider?: string
   fetchImpl?: FetchLike
   timeoutMs?: number
   cache?: TranslateSelectionCache
@@ -768,8 +775,7 @@ function networkDetail(err: unknown): string {
 
 /**
  * 调端点翻译一段源文本。
- * - body/URL/头与 §3.6 写死一致；**不**发 response_format/reasoning/tools/top_p/stream
- * - 唯一的重试：HTTP 400 且响应体匹配 `/temperature/i` → 去掉 `temperature` 重发一次
+ * - HTTP 400/422 明确拒绝可选参数时，去掉该参数重试，每个参数最多一次。
  * - 上游错误详情一律过 `sanitizeDetail(text, apiKey)`；本函数不打印任何 key
  */
 export async function translateSelection(
@@ -784,7 +790,7 @@ export async function translateSelection(
     throw new SelectionTranslateError('no-endpoint', 503, '未配置翻译端点：在阅读器里点 ⚙ 填写（OpenAI 兼容端点即可）')
   }
   const cache = deps.cache ?? selectionCache
-  const key = selectionCacheKey(model, source)
+  const key = selectionCacheKey(JSON.stringify([deps.harnessProvider ? 'host:' + deps.harnessProvider : baseUrl, model, deps.thinking ?? 'off']), source)
   const hit = cache.get(key)
   if (hit !== undefined) {
     const v = verifyFormulas(source, hit)
@@ -820,18 +826,17 @@ export async function translateSelection(
     }
   }
 
-  let res = await send(buildRequestBody(model, source, baseUrl))
+  const body = buildRequestBody(model, source, baseUrl, deps.harnessProvider ? 'auto' : deps.thinking)
+  let res = await send(body)
   let resText: string | null = null
-  if (res.status === 400) {
+  // Retry only an explicitly rejected optional field, once per field.
+  while (res.status === 400 || res.status === 422) {
     const probe = await res.text().catch(() => '')
-    // 唯一的白名单重试：严格端点不认 temperature
-    if (/temperature/i.test(probe)) {
-      const body = buildRequestBody(model, source, baseUrl)
-      delete body['temperature']
-      res = await send(body)
-    } else {
-      resText = probe
-    }
+    const rejected = ['temperature','enable_thinking','thinking','reasoning_effort'].find(k =>
+      k in body && new RegExp('\\b' + k + '\\b', 'i').test(probe))
+    if (!rejected) { resText = probe; break }
+    delete body[rejected]
+    res = await send(body)
   }
   if (!res.ok) {
     const text = (resText ?? await res.text().catch(() => '')).slice(0, 200)
@@ -848,6 +853,8 @@ export async function translateSelection(
   } catch {
     throw new SelectionTranslateError('upstream', 502, `端点响应不是合法 JSON：${sanitizeDetail(rawText.slice(0, 200), apiKey)}`, res.status)
   }
+  if ((data as {choices?: {finish_reason?: string}[]})?.choices?.[0]?.finish_reason === 'length')
+    throw new SelectionTranslateError('upstream', 502, '译文被截断，请缩短选区或关闭翻译思考')
   const content = (data as { choices?: Array<{ message?: { content?: unknown } }> })?.choices?.[0]?.message?.content
   if (typeof content !== 'string' || content.trim() === '') {
     throw new SelectionTranslateError('upstream', 502, '端点没有返回补全内容（choices[0].message.content 为空）', res.status)

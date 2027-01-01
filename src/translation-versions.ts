@@ -6,8 +6,8 @@
 // 旧版 <论文>-zh.pdf / -dual.pdf 作为 v1（legacy）兼容读取；新产物发布到 .translations/vN/。
 // activeId 只是指针：预览/切换/回滚不复制 PDF，重译也绝不先删当前版本。
 import { existsSync, lstatSync, readFileSync, readdirSync, statSync } from 'node:fs'
-import { mkdir, rename, rm, writeFile } from 'node:fs/promises'
-import { basename, dirname, extname, join } from 'node:path'
+import { copyFile, mkdir, rename, rm, writeFile } from 'node:fs/promises'
+import { basename, dirname, extname, join, resolve } from 'node:path'
 import type { TranslationAlignment } from './translation-alignment.ts'
 import { randomBytes } from 'node:crypto'
 
@@ -22,6 +22,8 @@ export interface TranslationVersion {
   variants: { zh: boolean; dual: boolean }
   bytes: number
   legacy?: boolean
+  translatedPages?: number[]
+  revision?: number
 }
 export interface TranslationVersionState {
   activeId: string | null
@@ -29,6 +31,10 @@ export interface TranslationVersionState {
   warning?: string
 }
 export interface PublishVersionInput {
+  target?: { versionId: string | null; revision: number }
+  translatedPages?: number[]
+  replaySource?: string
+  isCancelled?: () => boolean
   alignment?: TranslationAlignment | null
   model?: string | null
   provider?: string | null
@@ -54,25 +60,41 @@ function indexPath(ref: VersionPaperRef): string { return join(translationStoreD
 function canonicalVariant(ref: VersionPaperRef, variant: TranslationVariant): string {
   return ref.pdfPath.slice(0, -extname(ref.pdfPath).length) + (variant === 'zh' ? '-zh.pdf' : '-dual.pdf')
 }
-function validVersionId(id: unknown): id is string { return typeof id === 'string' && VERSION_ID.test(id) }
+function validVersionId(id: unknown): id is string { return typeof id === 'string' && VERSION_ID.test(id) && Number.isSafeInteger(Number(id.slice(1))) }
+function normalizedPages(pages: number[]): number[] {
+  if (!Array.isArray(pages) || !pages.every(p => Number.isSafeInteger(p) && p > 0)) throw new Error('已译页码无效')
+  return [...new Set(pages)].sort((a, b) => a - b)
+}
+/** 非 legacy 版本的目录名，供 PDF、alignment.json 和 replay.sqlite 共用。 */
+export function translationVersionFolder(version: Pick<TranslationVersion, 'id' | 'revision'>): string {
+  const { id, revision = 0 } = version
+  if (!validVersionId(id) || !Number.isSafeInteger(revision) || revision < 0) throw new Error('译文版本或修订号无效')
+  return revision ? `${id}-r${revision}` : id
+}
 function safeFile(path: string): boolean {
-  try { return statSync(path).isFile() } catch { return false }
+  try { return lstatSync(path).isFile() } catch { return false }
 }
 function fileBytes(path: string): number {
   try { return statSync(path).size } catch { return 0 }
 }
 function versionFile(ref: VersionPaperRef, version: TranslationVersion, variant: TranslationVariant): string {
-  return version.legacy ? canonicalVariant(ref, variant) : join(translationStoreDir(ref), version.id, `${variant}.pdf`)
+  return version.legacy ? canonicalVariant(ref, variant) : join(translationStoreDir(ref), translationVersionFolder(version), `${variant}.pdf`)
 }
 function hydrate(ref: VersionPaperRef, raw: Partial<TranslationVersion> & { id: string }): TranslationVersion | null {
   if (!validVersionId(raw.id)) return null
   const legacy = raw.legacy === true
   const base = { ...raw, legacy } as TranslationVersion
+  const revision = raw.revision === undefined ? 0 : raw.revision
+  const folder = translationVersionFolder({ id: raw.id, revision })
+  if (legacy && (raw.id !== 'v1' || revision !== 0)) throw new Error('旧版译文记录异常')
+  if (!legacy && !lstatSync(join(translationStoreDir(ref), folder)).isDirectory()) throw new Error('译文版本目录异常')
   const zh = safeFile(versionFile(ref, base, 'zh'))
   const dual = safeFile(versionFile(ref, base, 'dual'))
   if (!zh && !dual) return null
   return {
     id: raw.id,
+    revision,
+    ...(raw.translatedPages === undefined ? {} : { translatedPages: normalizedPages(raw.translatedPages) }),
     createdAt: typeof raw.createdAt === 'string' ? raw.createdAt : '',
     model: typeof raw.model === 'string' && raw.model ? raw.model : null,
     provider: typeof raw.provider === 'string' && raw.provider ? raw.provider : null,
@@ -111,7 +133,8 @@ export function listTranslationVersions(ref: VersionPaperRef): TranslationVersio
   const path = indexPath(ref)
   if (!existsSync(path)) return fallbackState(ref)
   try {
-    const raw = JSON.parse(readFileSync(path, 'utf8')) as { activeId?: unknown; versions?: unknown }
+    if (!safeFile(path)) throw new Error('译文版本清单异常')
+    const raw = readIndex(ref)
     if (!raw || typeof raw !== 'object' || !Array.isArray(raw.versions)) return fallbackState(ref, '译文版本清单损坏，已回退到旧版译文；历史文件未改动')
     const versions: TranslationVersion[] = []
     for (const item of raw.versions) {
@@ -120,7 +143,7 @@ export function listTranslationVersions(ref: VersionPaperRef): TranslationVersio
       if (hydrated && !versions.some((v) => v.id === hydrated.id)) versions.push(hydrated)
     }
     const legacy = legacyVersion(ref)
-    if (legacy && !versions.some((v) => v.id === legacy.id)) versions.push(legacy)
+    if (!raw.legacyRetired && legacy && !versions.some((v) => v.id === legacy.id)) versions.push(legacy)
     versions.sort(byNewest)
     if (!versions.length) return { activeId: null, versions: [] }
     const activeId = typeof raw.activeId === 'string' && versions.some((v) => v.id === raw.activeId) ? raw.activeId : versions[0]!.id
@@ -158,38 +181,81 @@ function assertWritableStore(ref: VersionPaperRef): void {
     if (state.warning) throw new Error('译文版本清单损坏，已停止发布以免覆盖历史记录；请先备份并修复 .translations/index.json')
   }
 }
-async function writeState(ref: VersionPaperRef, state: TranslationVersionState): Promise<void> {
+function readIndex(ref: VersionPaperRef) {
+  return JSON.parse(readFileSync(indexPath(ref), 'utf8')) as {
+    activeId?: unknown; versions?: unknown; lastId?: number; legacyRetired?: boolean
+  }
+}
+
+// 同一阅读器进程内，发布、切换和删除都在取得写入权后重新读取清单。
+const writes = new Map<string, Promise<void>>()
+async function serializeWrite<T>(ref: VersionPaperRef, action: () => Promise<T>): Promise<T> {
+  const path = resolve(translationStoreDir(ref))
+  const key = process.platform === 'win32' ? path.toLowerCase() : path
+  const result = (writes.get(key) ?? Promise.resolve()).then(action)
+  const done = result.then(() => {}, () => {})
+  writes.set(key, done)
+  try { return await result } finally { if (writes.get(key) === done) writes.delete(key) }
+}
+function checkCancelled(isCancelled?: () => boolean) {
+  if (isCancelled?.()) throw new Error('翻译已取消')
+}
+async function writeState(ref: VersionPaperRef, state: TranslationVersionState, isCancelled?: () => boolean): Promise<void> {
   assertWritableStore(ref)
   const dir = translationStoreDir(ref)
   await mkdir(dir, { recursive: true })
-  const payload = JSON.stringify({ v: 1, activeId: state.activeId, versions: [...state.versions].sort(byNewest) }, null, 2)
+  const previous = existsSync(indexPath(ref)) ? readIndex(ref) : {}
+  // 删除最高版本后也不复用 ID，避免旧任务通过 revision=0 检查。
+  const lastId = highestVersionNumber(ref, state.versions, previous.lastId)
+  const legacyRetired = previous.legacyRetired === true || state.versions.some(v => v.id === 'v1' && !!v.revision)
+  const payload = JSON.stringify({ v: 1, lastId, legacyRetired, activeId: state.activeId, versions: [...state.versions].sort(byNewest) }, null, 2)
   const tmp = join(dir, `index.json.tmp-${process.pid}-${randomBytes(4).toString('hex')}`)
   try {
+    checkCancelled(isCancelled)
     await writeFile(tmp, payload, { encoding: 'utf8', mode: 0o600 })
+    checkCancelled(isCancelled)
     await rename(tmp, indexPath(ref))
   } finally {
     await rm(tmp, { force: true }).catch(() => {})
   }
 }
 
-function nextVersionId(ref: VersionPaperRef, versions: TranslationVersion[]): string {
-  let max = 0
+function highestVersionNumber(ref: VersionPaperRef, versions: TranslationVersion[], max = 0): number {
+  if (!Number.isSafeInteger(max) || max < 0) throw new Error('译文版本序号异常')
   for (const v of versions) if (validVersionId(v.id)) max = Math.max(max, Number(v.id.slice(1)))
   try {
     for (const e of readdirSync(translationStoreDir(ref), { withFileTypes: true })) {
       if (e.isDirectory() && validVersionId(e.name)) max = Math.max(max, Number(e.name.slice(1)))
     }
   } catch { /* 首次创建 */ }
-  return `v${max + 1}`
+  return max
 }
 
 /** 成功后一次发布：先完整搬入候选目录，再原子切换清单；任何失败都不改变当前版本。 */
 export async function publishTranslationVersion(ref: VersionPaperRef, input: PublishVersionInput): Promise<TranslationVersion> {
+  return serializeWrite(ref, () => publishLocked(ref, input))
+}
+
+async function publishLocked(ref: VersionPaperRef, input: PublishVersionInput): Promise<TranslationVersion> {
+  checkCancelled(input.isCancelled)
   if (!input.files.length) throw new Error('没有可发布的译文产物')
   assertWritableStore(ref)
   const state = listTranslationVersions(ref)
-  const id = nextVersionId(ref, state.versions)
-  const dir = join(translationStoreDir(ref), id)
+  const { target } = input
+  const previous = target && state.versions.find(v => v.id === target.versionId)
+  if (target) {
+    if (target.versionId === null) {
+      if (state.versions.length || target.revision !== 0) throw new Error('译文版本已变化，请刷新后重试')
+    } else {
+      if (!previous) throw new Error('目标译文版本不存在或已删除，请刷新后重试')
+      if (target.revision !== (previous.revision ?? 0)) throw new Error('目标译文版本已更新，请刷新后重试')
+    }
+  }
+  const translatedPages = input.translatedPages === undefined ? previous?.translatedPages : normalizedPages(input.translatedPages)
+  const id = 'v' + (highestVersionNumber(ref, state.versions,
+    existsSync(indexPath(ref)) ? readIndex(ref).lastId : 0) + 1)
+  const revision = 0
+  const dir = join(translationStoreDir(ref), translationVersionFolder({ id, revision }))
   await mkdir(translationStoreDir(ref), { recursive: true })
   await mkdir(dir) // 已存在就失败：中断残留/孤儿目录绝不覆盖
   try {
@@ -197,10 +263,15 @@ export async function publishTranslationVersion(ref: VersionPaperRef, input: Pub
     let bytes = 0
     for (const file of input.files) {
       if (file.variant !== 'zh' && file.variant !== 'dual') throw new Error('未知译文变体')
+      if (variants[file.variant] || !safeFile(file.source)) throw new Error('译文产物重复或文件无效')
       const target = join(dir, `${file.variant}.pdf`)
       await rename(file.source, target)
       variants[file.variant] = true
       bytes += fileBytes(target)
+    }
+    if (input.replaySource !== undefined) {
+      if (!safeFile(input.replaySource)) throw new Error('译文复用缓存文件无效')
+      await copyFile(input.replaySource, join(dir, 'replay.sqlite'))
     }
     if (input.alignment) {
       // 在 activeId 切换前随版本写入。索引是可选产物，写失败不影响已生成的 PDF。
@@ -210,15 +281,17 @@ export async function publishTranslationVersion(ref: VersionPaperRef, input: Pub
     }
     const version: TranslationVersion = {
       id,
+      revision,
+      ...(translatedPages === undefined ? {} : { translatedPages }),
       createdAt: new Date().toISOString(),
-      model: input.model || null,
-      provider: input.provider || null,
-      endpointId: input.endpointId || null,
+      model: input.model === undefined ? previous?.model ?? null : input.model || null,
+      provider: input.provider === undefined ? previous?.provider ?? null : input.provider || null,
+      endpointId: input.endpointId === undefined ? previous?.endpointId ?? null : input.endpointId || null,
       variants,
       bytes,
     }
-    const versions = [version, ...state.versions.filter((v) => v.id !== id)]
-    await writeState(ref, { activeId: id, versions })
+    // A selection reads its base, but never replaces the user's archived files.
+    await writeState(ref, { activeId: id, versions: [version, ...state.versions] }, input.isCancelled)
     return version
   } catch (e) {
     // 只删这次新建的候选目录；index.json 尚未指向它，当前版本与历史版本都不动。
@@ -228,6 +301,10 @@ export async function publishTranslationVersion(ref: VersionPaperRef, input: Pub
 }
 
 export async function activateTranslationVersion(ref: VersionPaperRef, id: string): Promise<TranslationVersionState> {
+  return serializeWrite(ref, () => activateLocked(ref, id))
+}
+
+async function activateLocked(ref: VersionPaperRef, id: string): Promise<TranslationVersionState> {
   const state = listTranslationVersions(ref)
   if (state.warning) throw new Error(state.warning)
   if (!state.versions.some((v) => v.id === id)) throw new Error(`译文版本不存在：${id}`)
@@ -236,21 +313,24 @@ export async function activateTranslationVersion(ref: VersionPaperRef, id: strin
 }
 
 export async function deleteTranslationVersion(ref: VersionPaperRef, id: string): Promise<TranslationVersionState> {
+  return serializeWrite(ref, () => deleteLocked(ref, id))
+}
+
+async function deleteLocked(ref: VersionPaperRef, id: string): Promise<TranslationVersionState> {
   const state = listTranslationVersions(ref)
   if (state.warning) throw new Error(state.warning)
   const version = state.versions.find((v) => v.id === id)
   if (!version) throw new Error(`译文版本不存在：${id}`)
   if (state.activeId === id) throw new Error('当前版本不能直接删除；请先切换到另一个版本')
   const next = { activeId: state.activeId, versions: state.versions.filter((v) => v.id !== id) }
+  const dir = join(translationStoreDir(ref), translationVersionFolder(version))
+  if (!version.legacy && !lstatSync(dir).isDirectory()) throw new Error('译文版本目录异常，已拒绝删除')
   // 先更新清单，再删文件：中途失败时当前/剩余版本仍可解析，不会把清单指向残缺版本。
   await writeState(ref, next)
   if (version.legacy) {
     await rm(canonicalVariant(ref, 'zh'), { force: true })
     await rm(canonicalVariant(ref, 'dual'), { force: true })
   } else {
-    const dir = join(translationStoreDir(ref), id)
-    const st = lstatSync(dir)
-    if (!st.isDirectory() || st.isSymbolicLink()) throw new Error('译文版本目录异常，已拒绝删除')
     await rm(dir, { recursive: true, force: true })
   }
   return next
