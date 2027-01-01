@@ -282,6 +282,10 @@ class Pool:
         self.terms = self.plan.get("terms", {})
         self.started = time.monotonic()
         self.usage = {
+            "reused": 0,
+            "sharedHits": 0,
+            "reasoning": 0,
+            "reasoningReports": 0,
             "input": 0,
             "output": 0,
             "unmetered": 0,
@@ -324,6 +328,11 @@ class Pool:
             self.usage["requests"] += 1
             self.usage["input"] += incoming
             self.usage["output"] += outgoing
+            details = getattr(usage, "completion_tokens_details", None)
+            reasoning = getattr(details, "reasoning_tokens", None)
+            if type(reasoning) is int and reasoning >= 0:
+                self.usage["reasoning"] += reasoning
+                self.usage["reasoningReports"] += 1
             if not rates or not (incoming or outgoing):
                 self.usage["unmetered"] += 1
             else:
@@ -543,8 +552,9 @@ class Pool:
                     with self.lock:
                         self.hits += 1
                     return saved
+                thinking = os.getenv("DPR_THINKING", "off")
                 request = key(
-                    "prompt-v1",
+                    "prompt-v1" if thinking == "off" else "prompt-v1-" + thinking,
                     self.terms,
                     self.store.engine if self.store else "",
                     owner.lang_in,
@@ -556,6 +566,8 @@ class Pool:
                     os.getenv("DPR_SPLIT_TOKENS"),
                 )
                 with self.stripes[int(request[:8], 16) % len(self.stripes)]:
+                    # A document-local pointer, not another copy of the text.
+                    shared = key("reuse-lane-v1", request)
                     with self.lock:
                         self.refresh()
                         lanes = list(self.lanes)
@@ -566,7 +578,7 @@ class Pool:
                                 if self.store
                                 else None
                             )
-                            if not saved and lane is self.primary and not self.terms:
+                            if not saved and lane is self.primary and not self.terms and thinking == "off":
                                 try:
                                     saved = owner.cache.get(text)
                                 except Exception:
@@ -577,6 +589,18 @@ class Pool:
                                     self.hits += 1
                                     self.report()
                                 return self.replay.record(replay_key, saved) if self.replay else saved
+                        if self.store and os.getenv("DPR_REUSE_MODELS") == "1":
+                            pointer = self.store.get(shared)
+                            source_lane = pointer.get("lane") if isinstance(pointer, dict) else None
+                            if isinstance(source_lane, str):
+                                saved = self.store.get(key(request, source_lane))
+                                if isinstance(saved, str) and saved.strip():
+                                    owner.translate_cache_call_count += 1
+                                    with self.lock:
+                                        self.hits += 1
+                                        self.usage["sharedHits"] += 1
+                                        self.report()
+                                    return self.replay.record(replay_key, saved) if self.replay else saved
                     excluded = set()
                     last = None
                     attempts = 0
@@ -613,10 +637,11 @@ class Pool:
                         finally:
                             self.local.lane = None
                             self.release(lane, error)
-                        if cache and not self.mode:
+                        if cache:
                             if self.store:
                                 self.store.put(key(request, lane.identity), out)
-                            if lane is self.primary and not self.terms:
+                                self.store.put(shared, {"lane": lane.identity})
+                            if lane is self.primary and not self.terms and thinking == "off":
                                 try:
                                     owner.cache.set(text, out)
                                 except Exception:
@@ -647,6 +672,7 @@ class Alternate:
 
     def __init__(self, owner, lane):
         self.client = lane.client
+        self._dpr_lane = lane
         self.model = lane.model
         self.prompt = owner.prompt
         self.update_token_count = owner.update_token_count

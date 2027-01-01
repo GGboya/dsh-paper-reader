@@ -30,3 +30,21 @@ else:
 create.side_effect = [short, short, complete, complete]
 assert OpenAITranslator.do_translate(owner, 'word ' * 300 + chr(10) + 'text ' * 300) == 'complete' + chr(10) + 'complete'
 print('truncation recovery OK')
+
+# Provider explicitly rejects a preference. Drop only that field and remember
+# the decision for this translator, including subsequent batch requests.
+import os
+import httpx
+import openai
+os.environ.update(DPR_THINKING="off", DPR_HARNESS_PRIMARY="0")
+owner.model = "deepseek-flash"
+response = httpx.Response(422, request=httpx.Request("POST", "http://localhost"))
+rejected = openai.UnprocessableEntityError("unsupported thinking", response=response, body=None)
+create.reset_mock()
+create.side_effect = [rejected, complete, complete]
+for text in ["first", "second"]:
+    assert OpenAITranslator.do_llm_translate(owner, text) == "complete"
+assert [c.kwargs["extra_body"] for c in create.call_args_list] == [
+    {"thinking": {"type": "disabled"}}, {}, {}
+]
+print("thinking compatibility OK")

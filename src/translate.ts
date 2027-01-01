@@ -541,8 +541,10 @@ async function launch(ref: TranslatePaperRef, dataDir: string, endpoint: Transla
     // 0.6.x 都有，没有的话 babeldoc 会立刻报 unrecognized arguments，比默默用错的临时目录好排查。
     const assumeModern = supported.size === 0;
     const hasFlag = (flag: string): boolean => assumeModern || supported.has(flag);
-    const noThink = /bigmodel|kimi|moonshot|deepseek/i.test(ep.baseUrl) && hasFlag('openai-thinking')
-        ? ['--openai-thinking', 'disabled']
+    const thinking = options.thinking ?? 'off';
+    const noThink = thinking !== 'auto' && metadata.endpointId !== 'harness' &&
+        /bigmodel|kimi|moonshot|deepseek|glm-4\.[5-9]|glm-5/i.test(ep.baseUrl + ' ' + ep.model) && hasFlag('openai-thinking')
+        ? ['--openai-thinking', thinking === 'on' ? 'enabled' : 'disabled']
         : [];
     // 工作目录必须自己指定：babeldoc 默认在 cwd 下建 my_temp 并反复重建 PDF，
     // cwd 只读（装上后从任意目录启动、或沙箱里）就会 code=2 Permission denied。
@@ -622,6 +624,9 @@ async function launch(ref: TranslatePaperRef, dataDir: string, endpoint: Transla
                     HF_ENDPOINT: 'https://hf-mirror.com',
                     PYTHONIOENCODING: 'utf-8',
                     DPR_PLAN_FILE: planFile,
+                    DPR_THINKING: thinking,
+                    DPR_REUSE_MODELS: options.reuseAcrossModels ? '1' : '0',
+                    DPR_HARNESS_PRIMARY: metadata.endpointId === 'harness' ? '1' : '0',
                     DPR_CONTROL: task.pool.path,
                     DPR_PRIMARY: createHash('sha256').update(JSON.stringify([metadata.endpointId, ep.model,
                         metadata.endpointId === 'harness' ? metadata.provider : ep.baseUrl])).digest('hex'),

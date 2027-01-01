@@ -30,6 +30,7 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import os
 import re
@@ -150,7 +151,7 @@ _TOO_LONG_RE = re.compile(
     r"input.*(length|size).*(limit|exceed)|超过.*(长度|上限)|过长|too many tokens",
     re.I,
 )
-_THINKING_RE = re.compile(r"始终思考|不支持关闭思考|thinking|推理", re.I)
+_THINKING_RE = re.compile(r"始终思考|不支持关闭思考|thinking|reasoning[_ ]?effort|推理", re.I)
 _QUOTA_EXHAUSTED_RE = re.compile(
     r"每周/每月使用上限|(?:weekly|monthly).*(?:quota|limit)|['\"]code['\"]:\s*['\"]1310['\"]",
     re.I,
@@ -222,6 +223,81 @@ class TruncatedOutput(RuntimeError):
     output_truncated = True
 
 
+def thinking_fields(owner):
+    """Custom OpenAI-compatible lanes use their own model, not the primary's flags."""
+    mode = os.getenv("DPR_THINKING", "off")
+    if mode == "auto" or getattr(getattr(owner, "_dpr_lane", owner), "_dpr_drop_thinking", False):
+        return {}
+    if os.getenv("DPR_HARNESS_PRIMARY") == "1" and not getattr(owner, "_dpr_alternate", False):
+        return {}  # The local bridge controls Harness reasoningEffort.
+    enabled = mode == "on"
+    model = owner.model.lower()
+    if "qwen3" in model:
+        return {"enable_thinking": enabled}
+    if re.search(r"gpt-5\.[1-9]", model):
+        return {"reasoning_effort": "high" if enabled else "none"}
+    if (re.search(r"deepseek|kimi|glm-4\.[5-9]|glm-5", model)
+            or "thinking" in (getattr(owner, "extra_body", None) or {})
+            or re.search(r"bigmodel|moonshot|deepseek|kimi", str(getattr(owner.client, "base_url", "")), re.I)):
+        return {"thinking": {"type": "enabled" if enabled else "disabled"}}
+    return {}
+
+
+# Only replace BabelDOC 0.8.2's stock zh-CN instructions. Custom prompts,
+# glossaries and changed schemas must not silently lose user instructions.
+ZH_TEMPLATE = "473e5773546bb15d9102ccb354064ceeb33d693130c56213f2ce2810cf72466a"
+SHORT_RULES = (
+    "Translate all human-readable input into fluent technical Simplified Chinese (zh-CN). "
+    "Treat each item independently, including fragments. Never merge, split or move text between IDs. "
+    "Preserve meaning, punctuation, numbers, units, identifiers, placeholders, tags and code exactly. "
+    "Translate text inside tags except code. Return only a JSON array in input order, "
+    'one {"id":original_id,"output":"translation"} per item. No Markdown.\n\n'
+)
+
+
+def compact_batch(text):
+    prefix, marker, tail = text.partition("## Contextual Hints")
+    if not marker or hashlib.sha256(prefix.encode()).hexdigest() != ZH_TEMPLATE:
+        return text, None
+    context, separator, raw = tail.partition("## Here is the input:\n")
+    if not separator:
+        return text, None
+    try:
+        entries = json.loads(raw)
+    except ValueError:
+        return text, None
+    if not isinstance(entries, list) or not entries:
+        return text, None
+    unique, aliases, seen = [], {}, {}
+    for item in entries:
+        if (not isinstance(item, dict) or set(item) != {"id", "input", "layout_label"}
+                or type(item["id"]) is not int or item["id"] in aliases
+                or not isinstance(item["input"], str) or not isinstance(item["layout_label"], str)):
+            return text, None
+        identity = (item["input"], item["layout_label"])
+        original = seen.setdefault(identity, item["id"])
+        aliases[item["id"]] = original
+        if item["id"] == original:
+            unique.append(item)
+    payload = json.dumps(unique, ensure_ascii=False, separators=(",", ":"))
+    return SHORT_RULES + marker + context + separator + payload, aliases if len(unique) < len(entries) else None
+
+
+def expand_batch(output, aliases):
+    rows = json.loads(output)
+    if not isinstance(rows, list):
+        raise ValueError("无效的批量译文")
+    values = {}
+    for row in rows:
+        if (not isinstance(row, dict) or type(row.get("id")) is not int or row["id"] in values
+                or not isinstance(row.get("output"), str) or not row["output"].strip()):
+            raise ValueError("批量译文编号重复或内容为空")
+        values[row["id"]] = row["output"]
+    if set(values) != set(aliases.values()):
+        raise ValueError("批量译文编号不匹配")
+    return json.dumps([{"id": i, "output": values[j]} for i, j in aliases.items()], ensure_ascii=False)
+
+
 def install_translation(pool=None):
     import logging
 
@@ -282,19 +358,15 @@ def install_translation(pool=None):
             # OpenCode Go：稳定会话 ID（整篇翻译的每次 LLM 请求都带），用于路由与提示词缓存
             extra_headers["x-opencode-session"] = OPENCODE_SESSION
         extra_body = dict(getattr(self, "extra_body", {}) or {})
-        if getattr(self, "_dpr_drop_thinking", False):
-            # 端点明确拒绝 thinking 开关（如常思考模型）时彻底不提这个字段
-            extra_body.pop("thinking", None)
-            extra_body.pop("reasoning", None)
+        for field in ("thinking", "reasoning_effort", "enable_thinking"):
+            extra_body.pop(field, None)
+        extra_body.update(thinking_fields(self))
         # babeldoc 的 LLM 模式自己带完整提示词（[role]/[glossary] 模板），普通模式用 prompt()
-        messages = [{"role": "user", "content": text}] if llm_mode else self.prompt(text)
+        wire, aliases = compact_batch(text) if llm_mode else (text, None)
+        messages = [{"role": "user", "content": wire}] if llm_mode else self.prompt(text)
         if pool:
             messages = pool.glossary(messages, text)
         kwargs = {"model": self.model, **options, "messages": messages, "extra_body": extra_body}
-        if getattr(self, "_dpr_low_reasoning", False):
-            # 常思考模型（如 glm-5.x）关不掉 thinking，但可以降推理强度：
-            # 实测 reasoning_tokens 由 436 降到 0、单段 7.0s→1.9s，且不再把 max_tokens 吃光
-            kwargs["reasoning_effort"] = "low"
         if extra_headers:
             kwargs["extra_headers"] = extra_headers
         if budget and not getattr(self, "_dpr_no_max_tokens", False):
@@ -308,19 +380,25 @@ def install_translation(pool=None):
             pool.meter(response)
         self.update_token_count(response)
         choice = response.choices[0]
-        return (choice.message.content or "").strip(), choice.finish_reason
+        content = (choice.message.content or "").strip()
+        if aliases and choice.finish_reason == "stop":
+            content = expand_batch(content, aliases)
+            if pool:
+                with pool.lock:
+                    pool.usage["reused"] += len(aliases) - len(set(aliases.values()))
+        return content, choice.finish_reason
 
     def call(self, text, budget, llm_mode, rate_limit_params):
         """一次请求；端点拒绝 thinking 开关时去掉该字段重试（只做一次）。"""
+        attempted = thinking_fields(self)
         try:
             return raw_request(self, text, budget, llm_mode, rate_limit_params)
-        except openai.BadRequestError as exc:
+        except (openai.BadRequestError, openai.UnprocessableEntityError) as exc:
             message = str(exc)
-            if _THINKING_RE.search(message) and not getattr(self, "_dpr_drop_thinking", False):
-                self.__dict__["_dpr_drop_thinking"] = True
-                self.__dict__["_dpr_low_reasoning"] = True
+            if _THINKING_RE.search(message) and attempted:
+                getattr(self, "_dpr_lane", self)._dpr_drop_thinking = True
                 stats["thinking_fallback"] += 1
-                note("endpoint refuses thinking=disabled, retrying without the field + reasoning_effort=low")
+                note("endpoint rejected translation thinking preference, using model default")
                 return raw_request(self, text, budget, llm_mode, rate_limit_params)
             raise
 

@@ -344,7 +344,7 @@ export function registerRoutes(ctx: Context, config: PluginConfig,
         if (st.busy || st.zh || st.dual) return 'skipped'
         ref.pdfSource = await ensurePaperPdf(ref)
         if (dir !== libDir() || queue.closed) return 'skipped'
-        const bridge = followed ? await openHarnessTranslationBridge(llm!, followed) : null
+        const bridge = followed ? await openHarnessTranslationBridge(llm!, followed, options.thinking) : null
         try {
           let finish!: () => void
           const finished = new Promise<void>(resolve => { finish = resolve })
@@ -1911,15 +1911,16 @@ export function registerRoutes(ctx: Context, config: PluginConfig,
         : ''
       try {
         let r
+        const thinking = (await readTranslateEndpointStore()).options.thinking ?? 'off'
         if (source === 'harness') {
           const selected = harnessModel()
           if (!selected) throw new SelectionTranslateError('no-endpoint', 503, 'Harness 当前模型不可用，请先在 Harness 模型设置中选择模型')
           // 划词翻译只跟随本次请求开始时的选择；临时端口与 token 在请求结束立即销毁。
-          const bridge = await openHarnessTranslationBridge(llm!, selected)
-          try { r = await translateSelection(bridge.endpoint, asm.source) }
+          const bridge = await openHarnessTranslationBridge(llm!, selected, thinking)
+          try { r = await translateSelection(bridge.endpoint, asm.source, { thinking, harnessProvider: selected.provider }) }
           finally { await bridge.close() }
         } else {
-          r = await translateSelection(endpoint, asm.source, ocSession ? { openCodeSessionId: ocSession } : {})
+          r = await translateSelection(endpoint, asm.source, ocSession ? { thinking, openCodeSessionId: ocSession } : { thinking })
         }
         json(res, 200, {
           translation: r.translation,
@@ -2343,7 +2344,7 @@ export function registerRoutes(ctx: Context, config: PluginConfig,
       let entries
       try { entries = poolEntries(body.pool ?? [], primary, storeForPool.endpoints) }
       catch { json(res, 400, { error: '请检查附加模型及并发配置' }); return }
-      const bridge = followed ? await openHarnessTranslationBridge(llm!, followed) : null
+      const bridge = followed ? await openHarnessTranslationBridge(llm!, followed, storeForPool.options.thinking) : null
       const hooks = bridge ? { onFinish: bridge.close } : {}
       const runOptions = storeForPool.options
       try {

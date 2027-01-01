@@ -54,6 +54,10 @@ dsh plugin --profile web add @ggboy123/dsh-paper-reader@latest
 
 ## Read in Chinese with the original layout
 
+Choose Off (default), On, or Model default in the reader's translation gear or translation settings. The preference applies to subsequent PDF, selected-page, batch and text selection translations without changing Harness chat. Unsupported models may still reason. Only reported reasoning usage appears in task statistics.
+
+Recognized Chinese translation batches use shorter instructions and reuse identical text with the same layout label within the batch. Optional cross-model reuse is off by default. It can mix translation styles by reusing identical requests indexed by this version in the same document. Explicit retranslation bypasses translation caches.
+
 Choose **视图 → 翻译全文为中文** (View → Translate the full paper into Chinese). Review the model and cost notice, then click **开始翻译** (Start translation). On first use, the plugin sets up BabelDOC and translates the PDF using the current Harness model by default. It keeps the original file, so you can switch back to check figure captions, formulas and terminology.
 
 This fork enables [experimental BabelDOC layout](docs/evidence/babeldoc/README.md) by default in compatible managed Windows x64 environments. It improves contents pages, headers, covers, glossaries and Chinese emphasis. Retranslate existing PDFs to create a new version. See [source and opt-out instructions](runtime/babeldoc-layout/README.md).

@@ -559,9 +559,11 @@ def _translate_volumes(emit, selection):
             identity = key(
                 # Reuse verified full-document volumes from before replay was
                 # introduced. Missing replay coverage only blocks offline reflow.
-                "volumes-v3",
+                "volumes-v3" if os.getenv("DPR_THINKING", "off") == "off"
+                else "volumes-v3-" + os.environ["DPR_THINKING"],
                 source_id,
-                os.environ["DPR_PRIMARY"],
+                (key("cross-model-reuse", os.environ["DPR_PRIMARY"])
+                 if os.getenv("DPR_REUSE_MODELS") == "1" else os.environ["DPR_PRIMARY"]),
                 size,
                 engine,
                 bool(os.environ.get("DPR_LAYOUT_DIR")),

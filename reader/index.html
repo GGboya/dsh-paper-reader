@@ -962,6 +962,19 @@
     <button id="cfg-follow" class="cfg-mode selected" role="radio" aria-checked="true"><span class="cfg-radio"></span><span><span class="cfg-mode-name">跟随 Harness <small>默认</small></span><span class="cfg-desc">与 Harness 当前模型保持一致</span></span></button>
     <button id="cfg-custom" class="cfg-mode" role="radio" aria-checked="false"><span class="cfg-radio"></span><span><span class="cfg-mode-name">使用自定义模型</span><span class="cfg-desc">翻译任务单独使用另一套配置</span></span></button>
   </div>
+  <div style="display:flex;align-items:center;gap:12px;margin:0 16px 14px;flex-wrap:wrap">
+    <div style="flex:1;min-width:155px">
+      <label for="cfg-thinking" style="font-weight:600;color:var(--text)">翻译思考模式</label>
+      <div class="cfg-small" id="cfg-thinking-note">全文与划词共用，下一次翻译生效。不支持时使用模型默认值。</div>
+    </div>
+    <select id="cfg-thinking" aria-describedby="cfg-thinking-note" style="width:auto;min-width:114px;background:var(--panel);color:var(--text);border:1px solid var(--border);border-radius:7px;padding:7px 10px">
+      <option value="off">关闭（推荐）</option><option value="on">开启</option><option value="auto">模型默认</option>
+    </select>
+  </div>
+  <label style="display:flex;align-items:center;gap:7px;margin:0 16px 14px;color:var(--text)">
+    <input id="cfg-reuse-models" type="checkbox" style="margin:0;accent-color:var(--accent)">
+    <span>跨模型复用同一文档的译文 <span class="cfg-small">仅限相同请求，指定重译除外</span></span>
+  </label>
   <section id="cfg-follow-panel">
     <span id="cfg-follow-icon" class="cfg-mark"></span>
     <div><div class="cfg-small">● 当前跟随</div><div id="cfg-follow-model"></div><div id="cfg-follow-note" class="cfg-small">Harness 切换模型后，下次翻译自动跟随；进行中的整篇翻译不变。</div></div>
@@ -3732,6 +3745,9 @@ function showPoolStats(state) {
   if (state.ahead) rows.push(state.ahead);
   const u = stats?.usage;
   if (u) rows.push(stats.speed + ' 请求/秒 · ' + (stats.rss ?? '—') + ' MiB · 输入/输出 ' + u.input + '/' + u.output + ' Token');
+  if (u?.reasoningReports) rows.push('已报告推理 ' + u.reasoning + ' Token（' + u.reasoningReports + '/' + u.requests + ' 次响应）');
+  if (u?.reused) rows.push('批内复用 ' + u.reused + ' 段');
+  if (u?.sharedHits) rows.push('跨模型复用 ' + u.sharedHits + ' 次');
   if (state.layout) rows.push('版面缓存命中 ' + state.layout.hits + ' / ' + state.layout.total + ' 页');
   if (!state.supported) { $('pool-status').textContent = rows.join('\n'); return; }
   if (stats?.revision !== state.revision) rows.push('等待翻译引擎读取配置…');
@@ -4419,6 +4435,25 @@ $('cfg-model').addEventListener('input', (e) => { cfgDraft.model = e.target.valu
 for (const key of ['splitTokens', 'maxOutputTokens', 'qps']) {
   $(CFG_OPTION_IDS[key]).addEventListener('input', (e) => { cfgOptions[key] = e.target.value; });
 }
+async function saveTranslationPreference(e) {
+  const el = e.target;
+  const key = el.id === 'cfg-thinking' ? 'thinking' : 'reuseAcrossModels';
+  const value = el.type === 'checkbox' ? el.checked : el.value;
+  $('cfg-thinking').disabled = $('cfg-reuse-models').disabled = true;
+  try {
+    const d = await api('/translate/config/options', {
+      method:'POST', headers:{'content-type':'application/json'}, body:JSON.stringify({[key]:value}),
+    });
+    if (d.options[key] !== value) throw Error('请重启 DSH 加载新版翻译设置');
+    cfgOptions[key] = value;
+    toast('已保存，下一次翻译生效');
+  } catch (err) {
+    $('cfg-thinking').value = cfgOptions.thinking || 'off';
+    $('cfg-reuse-models').checked = !!cfgOptions.reuseAcrossModels;
+    toast(err.message);
+  } finally { $('cfg-thinking').disabled = $('cfg-reuse-models').disabled = false; }
+}
+$('cfg-thinking').onchange = $('cfg-reuse-models').onchange = saveTranslationPreference;
 $('cfg-options-save').onclick = async () => {
   $('cfg-options-save').disabled = true;
   try {
@@ -4460,6 +4495,8 @@ async function openCfgPop(retryGenerate) {
   if (current !== paper) return;
   cfgData = cfg;
   cfgOptions = cfg.options || { splitTokens: 100000, maxOutputTokens: 32768, qps: 16 };
+  $('cfg-thinking').value = cfgOptions.thinking || 'off';
+  $('cfg-reuse-models').checked = !!cfgOptions.reuseAcrossModels;
   cfgEndpoints = (cfg.endpoints || []).filter((e) => e.source !== 'harness');
   fillCfgList(cfg.activeId);
   cfgMode = cfg.mode === 'follow' ? 'follow' : 'custom';
