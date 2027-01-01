@@ -315,7 +315,7 @@ export function registerRoutes(ctx: Context, config: PluginConfig,
   /** 搬迁进度（设置面板轮询用）：同一时刻只会有一次搬迁。 */
   let relocateState: RelocateProgress | null = null
   const queue: TranslationQueue = new TranslationQueue(translationOccupied, canPrewarm, 1500,
-    join(dshHome(), '.dsh-paper-reader', 'translation-queue.json'), batchJob)
+    join(dshHome(), '.dsh-paper-reader', 'translation-queue.json'), batchJob, () => libraryId(libDir()))
   function batchFingerprint(path: string, source: string, url?: string, provider?: string | null) {
     const st = lstatSync(path, { throwIfNoEntry: false })
     return libraryId(JSON.stringify([path, st?.ino, st?.size, st?.mtimeMs, source, url, provider]))
@@ -2274,7 +2274,7 @@ export function registerRoutes(ctx: Context, config: PluginConfig,
           })
           added = queue.add(jobs)
         }
-      } else if (input.action === 'pause' || input.action === 'resume') queue.pause(input.action === 'pause')
+      } else if (input.action === 'pause' || input.action === 'resume') queue.pause(input.action === 'pause', library)
       else if (input.action === 'reorder') {
         if (!queue.reorder(library, papers)) { json(res, 409, { error: '队列已变化，请刷新后再排序' }); return }
       }

@@ -34,7 +34,7 @@ Current version **[v1.24.0](https://www.npmjs.com/package/@ggboy123/dsh-paper-re
    ```
 
 2. Open the plugin details, turn on **Enable** and restart the app.
-3. Click **Paper Reading** at the bottom of the sidebar. Create a topic and upload a PDF. Click the switch again to restore your workspace.
+3. Click **Paper Reading** at the bottom of the sidebar. Use **Library → Add** to create a topic, upload a PDF or import from Zotero. Click the switch again to restore your workspace.
 
 <details>
 <summary><strong>CLI installation, upgrades and troubleshooting</strong></summary>
@@ -58,7 +58,7 @@ Choose Off (default), On, or Model default in the reader's translation gear or t
 
 Recognized Chinese translation batches use shorter instructions and reuse identical text with the same layout label within the batch. Optional cross-model reuse is off by default. It can mix translation styles by reusing identical requests indexed by this version in the same document. Explicit retranslation bypasses translation caches.
 
-Choose **视图 → 翻译全文为中文** (View → Translate the full paper into Chinese). Review the model and cost notice, then click **开始翻译** (Start translation). On first use, the plugin sets up BabelDOC and translates the PDF using the current Harness model by default. It keeps the original file, so you can switch back to check figure captions, formulas and terminology.
+Choose **原文 ▾ → 翻译全文为中文** (Original → Translate the full paper into Chinese). Review the model and cost notice, then click **开始翻译** (Start translation). On first use, the plugin sets up BabelDOC and translates the PDF using the current Harness model by default. It keeps the original file, so you can switch back to check figure captions, formulas and terminology.
 
 This fork enables [experimental BabelDOC layout](docs/evidence/babeldoc/README.md) by default in compatible managed Windows x64 environments. It improves contents pages, headers, covers, glossaries and Chinese emphasis. Retranslate existing PDFs to create a new version. See [source and opt-out instructions](runtime/babeldoc-layout/README.md).
 
@@ -67,9 +67,9 @@ This fork enables [experimental BabelDOC layout](docs/evidence/babeldoc/README.m
 | Look up a sentence | Select text in the original, the left split pane or the left half of a bilingual page, then click **翻译**. |
 | Read the full paper | Choose **Chinese** to read a translated PDF that keeps columns and figures in place where possible. |
 | Compare paragraphs | Once the translation is ready, use **Split view** for two synchronized panes. **Bilingual view** places both languages on one wide PDF page. |
-| Translate selected pages | Open **视图 → 选页翻译** and enter physical PDF pages, e.g. `80-120, 150`. Fill skips translated pages. Other pages keep their existing translations or the original, preserving page numbers. |
-| Repair a translation | **译文版本 → 版本重译** updates the same version and defaults to its recorded pages. Confirm whether to include untranslated pages each time. Retranslation calls the model again. Reflow uses only the local translation archive and stops if records are missing. Older versions without coverage require manual selection. Both output PDFs are required. |
-| Try a different model | Start a new translation from **视图**. Keep reading the current copy until the new one succeeds. Translation version history keeps all successful versions. Preview, switch back or delete inactive copies. |
+| Translate selected pages | Open **原文 ▾ → 选页翻译** and enter physical PDF pages, e.g. `80-120, 150`. Fill skips translated pages. Other pages keep their existing translations or the original, preserving page numbers. |
+| Repair a translation | **译文版本 → 版本重译** creates a new version and preserves the original and defaults to its recorded pages. Confirm whether to include untranslated pages each time. Retranslation calls the model again. Reflow uses only the local translation archive and stops if records are missing. Older versions without coverage require manual selection. Both output PDFs are required. |
+| Try a different model | Click the current language in the toolbar and choose **新建翻译版本** (New translation version). Keep reading the current copy until the new one succeeds. Translation version history keeps all successful versions. Preview, switch back or delete inactive copies. |
 
 **Highlight selections** in the original, Chinese and bilingual views. Use yellow, green, blue or pink. Click a quote in the notes list to return to the view and passage you marked. Dock the list beside the PDF or export notes, highlights and comments together as Markdown.
 
@@ -77,9 +77,11 @@ This fork enables [experimental BabelDOC layout](docs/evidence/babeldoc/README.m
 
 ## Organize papers by topic
 
+- **Hide paper workspaces.** In the workspace sidebar, click **Hide** next to **Paper Reading** to hide all dedicated paper workspaces. Click **Show N** to restore them. Each paper keeps its own chat history.
 - **File papers as you go.** Start with a reading queue and create nested topics such as Natural Language Processing → Long Context. You can **drag a paper onto another topic** to move its translations, notes and highlights with it. New uploads keep their chats when moved. Older path-based sessions stay linked to the original location. Use the Move to menu for an entire topic.
 - **Pick up where you left off.** Filter by title, topic path or reading status. The reader remembers where you stopped in each paper. A compact percentage shows the current page divided by the total page count.
 - **Ask the agent.** Uploading one PDF opens it when no paper is open. Batch uploads leave the reader where it is. Ask “Use the paper to generate BibTeX. Leave missing details blank.” The agent can check the first page. The new tools request DSH approval before changing records or sharing text notes. Highlights stay private.
+- **More tools.** Open **…** in the reader toolbar to download the PDF, cite formulas or change translation settings.
 - **Import from Zotero.** Start Zotero and enable its local API. Collections become topics. The plugin has read-only access. It references PDFs in place by default and can also copy them on first use or at import.
 
 ## Where did that 44% increase come from?
@@ -102,7 +104,7 @@ Enable MinerU to search scanned pages and use **Click to cite a formula** to inc
 
 ## Files and privacy
 
-The default library is `~/.dsh-paper-reader/data`. Move it under **Settings → Paper Reader → Storage directory**. Saving takes effect immediately and preserves the original files. Use the **Trash button** under **Library → ⋯ More** to restore papers or permanently delete them.
+The default library is `~/.dsh-paper-reader/data`. Move it under **Settings → Paper Reader → Storage directory → Change folder**. Saving takes effect immediately and preserves the original files. Use the **Trash button** under **Library → ⋯ More** to restore papers or permanently delete them.
 
 Questions and translations send relevant content to your chosen model. Third-party parsing and embedding services are off by default. Check whether the paper can be shared with those services before enabling them.
 

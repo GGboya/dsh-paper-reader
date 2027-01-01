@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { runInNewContext } from 'node:vm'
 import { validateSelection, prepareSelection, verifySelection } from '../dist/page-selection.js'
-import { publishTranslationVersion, translationVariantPath, listTranslationVersions } from '../dist/translation-versions.js'
+import { activateTranslationVersion, publishTranslationVersion, translationVariantPath, listTranslationVersions } from '../dist/translation-versions.js'
 import { alignmentPage, mergeAlignment } from '../dist/translation-alignment.js'
 
 test('PDF 页码解析与混合范围：80–120，已译 21，补译 20', () => {
@@ -51,14 +51,50 @@ test('局部发布保留版本、对齐、归档和其他版本，拒绝过期�
   await assert.rejects(publishTranslationVersion(ref,{...publish,isCancelled:()=>true}))
   assert.equal(readFileSync(translationVariantPath(ref,'zh','v1'),'utf8'),'first')
   const v = await publishTranslationVersion(ref,publish)
-  assert.equal(v.id,'v1')
-  assert.equal(v.revision,1)
+  assert.equal(v.id,'v3')
+  assert.equal(v.revision,0)
   assert.deepEqual(v.translatedPages,[1,2])
-  await assert.rejects(publishTranslationVersion(ref,publish),/已更新/)
-  assert.equal(listTranslationVersions(ref).activeId,'v2')
-  assert.equal(listTranslationVersions(ref).versions.length,2)
+  await assert.rejects(publishTranslationVersion(ref,{...publish,target:{...selection,revision:1}}),/已更新/)
+  assert.equal(listTranslationVersions(ref).activeId,'v3')
+  assert.equal(listTranslationVersions(ref).versions.length,3)
+  assert.deepEqual(await alignmentPage(ref,'v3',1,2),row)
+  assert.deepEqual(await alignmentPage(ref,'v3',2,2),newRow)
+  await activateTranslationVersion(ref,'v1')
+  assert.equal(listTranslationVersions(ref).activeId,'v1')
   assert.deepEqual(await alignmentPage(ref,'v1',1,2),row)
-  assert.deepEqual(await alignmentPage(ref,'v1',2,2),newRow)
-  assert.equal(readFileSync(translationVariantPath(ref,'dual','v1'),'utf8'),'second')
-  assert.equal(readFileSync(translationVariantPath(ref,'dual','v2'),'utf8'),'first')
+  for (const variant of ['zh','dual']) {
+    assert.equal(readFileSync(translationVariantPath(ref,variant),'utf8'),'first')
+    assert.equal(readFileSync(translationVariantPath(ref,variant,'v3'),'utf8'),'second')
+  }
+  await prepareSelection(ref,input,file+'.again',copy+'.again')
+  assert.equal(readFileSync(copy+'.again','utf8'),'old')
+})
+
+test('选页浮层在全部和指定范围显示发送与费用说明，离线排版只显示不调用模型', async () => {
+  const html = readFileSync(new URL('../reader/index.html', import.meta.url), 'utf8')
+  assert.match(html, /id="pj-notice"[^>]*>所选页面的内容将发送给所选翻译服务，可能产生费用/)
+  const nodes = {}
+  const element = id => nodes[id] ??= {setAttribute(){},removeAttribute(){},focus(){},querySelectorAll:()=>[]}
+  const buttons = key => Array.from({length:4}, (_,i) => element(key+i))
+  const form = {reset(){},querySelector:element,querySelectorAll:buttons}
+  Object.assign(element('page-job'),{querySelector:()=>form,showModal(){}})
+  Object.assign(element('select'),{replaceChildren(){},length:1})
+  const open = runInNewContext(html.slice(html.indexOf('function parseJobPages'),html.indexOf('async function loadVersions()'))+';openPageJob',{
+    $:element, current:{}, openingPaper:false, pdfDoc:{numPages:5}, curPage:1, zhState:{},
+    loadVersions:async()=>{}, api:async()=>({}), closeVersionsPop(){}, selectedVersion:null,
+    versionData:{pageSelection:true,activeId:'v1',versions:[{id:'v1',translatedPages:[1]}]}
+  })
+  await open()
+  buttons('.pj-scopes button')[3].onclick()
+  assert.equal(element('pj-notice').hidden,false)
+  assert.equal(element('footer button').disabled,false)
+  element('pj-range').value='2-4'
+  buttons('.pj-scopes button')[2].onclick()
+  assert.equal(element('footer button').textContent,'补译 3 页')
+  assert.equal(element('pj-notice').hidden,false)
+  buttons('.pj-tabs button')[2].onclick()
+  assert.equal(element('pj-notice').hidden,true)
+  assert.equal(element('footer span').hidden,false)
+  buttons('.pj-tabs button')[1].onclick()
+  assert.equal(element('pj-notice').hidden,false)
 })

@@ -453,10 +453,17 @@ test('工具栏隐藏版本与转录，全文翻译预选默认模型，仅确�
     await page.waitForFunction(() => window.dpr?.readingPage()?.page === 1)
     assert.equal(await page.locator('#bar #ver, #bar #transcribe-open').count(), 0)
     assert.equal(await page.locator('#cfg-head #ver').count(), 1)
+    await page.click('#reader-more-btn')
     await page.click('#cfg-open')
     assert.equal(await page.locator('#cfg-plan, #plan-fields').count(), 0)
     await page.locator('#cfg-follow').waitFor({ state: 'visible' })
     await page.click('#cfg-cancel')
+    await page.click('#view-menu-btn')
+    await page.click('#view-menu [data-act="pages"]')
+    await page.locator('.pj-scopes button').last().click()
+    assert.ok(await page.isVisible('#pj-notice'))
+    assert.match(await page.innerText('#pj-notice'), /发送.*费用/)
+    await page.keyboard.press('Escape')
     await page.click('#view-menu-btn')
     assert.equal(await page.locator('#view-menu #transcribe-open').isVisible(), true)
     await page.click('[data-act="zh"]')
@@ -902,6 +909,44 @@ test('同一条引用跟随当前视图，中文版重开、返回、歧义、�
   } finally { await browser.close() }
 })
 
+test('阅读器工具栏适应窄栏，更多工具可用键盘关闭并打开翻译设置', {
+  skip: process.env.DPR_BROWSER ? false : '需要 Chromium 和 playwright-core',
+}, async () => {
+  const { createRequire } = await import('node:module')
+  const { chromium } = createRequire(import.meta.url)('playwright-core')
+  const browser = await chromium.launch({ channel: process.env.DPR_BROWSER })
+  try {
+    const ref = { topic: 'Browser', name: 'An unusually long title for a paper in a narrow reading pane' }
+    const base = paper(ref.topic, ref.name, 'toolbar')
+    const page = await browser.newPage()
+    page.setDefaultTimeout(8000)
+    await page.setContent('<p>Text in the original document. </p>'.repeat(60))
+    await page.pdf({ path: base + '.pdf', format: 'A4' })
+    await page.goto('http://127.0.0.1:' + server.address().port + '/paper-reader/?' + new URLSearchParams(ref))
+    await page.locator('#pager').waitFor()
+    const more = page.locator('#reader-more-btn')
+    for (const width of [1100, 511, 360, 320]) {
+      await page.setViewportSize({ width, height: 720 })
+      assert.ok(await page.locator('#bar').evaluate(el => el.scrollWidth <= el.clientWidth), String(width))
+      for (const id of ['view-menu-btn', 'page-next', 'zoom-fit', 'reader-more-btn']) {
+        const box = await page.locator('#' + id).boundingBox()
+        assert.ok(box && box.x >= 0 && box.x + box.width <= width, id + ' @ ' + width)
+      }
+    }
+    await more.press('ArrowDown')
+    for (const id of ['dl-btn', 'eq-toggle', 'cfg-open']) assert.ok(await page.locator('#' + id).isVisible())
+    await page.keyboard.press('Escape')
+    assert.equal(await more.getAttribute('aria-expanded'), 'false')
+    assert.ok(await more.evaluate(el => document.activeElement === el))
+    await more.click()
+    await page.locator('#cfg-open').click()
+    await page.locator('#cfg-pop').waitFor()
+    assert.ok(await page.locator('#reader-more').isHidden())
+  } finally {
+    await browser.close()
+  }
+})
+
 test('连续滚动 30 页后回收远页文本、批注和公式，返回时重建', {
   skip: process.env.DPR_BROWSER ? false : '需要 Chromium 和 playwright-core',
 }, async () => {
@@ -1198,6 +1243,19 @@ test('批量翻译限定文献库，跳过已有译文，暂停中去重和移�
     assert.equal('available' in summary,false)
     await send('summary',{libraryId:'wrong'},409)
     assert.equal((await send('add',choices)).added,0)
+    const switchTo = dir => api('storage/relocate', {dir, migrate:false, confirm:'relocate-library'})
+    await switchTo(join(root,'second-library'))
+    try {
+      const other = (await api('library')).libraryId
+      assert.notEqual(other, libraryId)
+      assert.equal((await send('status',{libraryId:other})).paused,false)
+      assert.deepEqual((await send('resume',{libraryId:other})).rows,[])
+    } finally {
+      await switchTo(dataDir)
+    }
+    const restored = await send('status')
+    assert.equal(restored.paused,true)
+    assert.deepEqual(restored.rows,queued.rows)
     assert.equal((await send('remove',{papers:[first]})).rows.length,0)
     assert.equal(JSON.stringify(queued).includes('unused'), false)
   } finally {

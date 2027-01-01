@@ -50,13 +50,14 @@ test('移除和暂停不会中止正在翻译的文档，清空只影响所在�
   await until(() => queue.list('l').rows[0].state === 'warming')
   queue.remove('l', { topic: 'manual', name: 'A' })
   assert.ok(aborted)
-  queue.pause(true)
+  queue.pause(true,'l')
   occupied = false
   await delay(20)
   assert.equal(calls, 0)
+  queue.pause(true,'other')
   queue.remove('l')
   assert.equal(queue.list('other').rows.length, 1)
-  queue.pause(false)
+  queue.pause(false,'other')
   await until(() => calls === 1)
   assert.equal(queue.list('l').rows.length, 0)
 })
@@ -85,7 +86,7 @@ test('persist interrupted and waiting jobs, require manual resume and persist re
   assert.deepEqual(second.list('l').rows.map(x=>x.name),['a','b'])
   await delay(25)
   assert.deepEqual(calls,[])
-  second.pause(false)
+  second.pause(false,'l')
   await until(() => second.list('l').rows.length === 0)
   assert.deepEqual(calls,['a','b'])
   assert.equal(readFileSync(path,'utf8'),'[]')
@@ -108,9 +109,10 @@ test('reorder rejects stale and duplicate names, isolates libraries and persists
     called.push(ticket.name)
     return ticket.name === 'B' ? 'failed' : 'done'
   }), library: ticket.library, ticket })
-  const make = () => new TranslationQueue(() => false, () => false, 5, path, restore)
+  let active = 'l'
+  const make = () => new TranslationQueue(() => false, () => false, 5, path, restore, () => active)
   const q = make()
-  q.pause(true)
+  q.pause(true,'l')
   const [a,b,c] = ['A','B','C'].map(name => restore({name,topic:'manual',id:'id',model:'m',
     library:name === 'C' ? 'other' : 'l',fingerprint:'private'}))
   q.add([a,c,b])
@@ -119,12 +121,44 @@ test('reorder rejects stale and duplicate names, isolates libraries and persists
   q.close()
   const next = make()
   assert.equal(next.list('l').paused,true)
-  next.pause(false)
+  active = 'other'
+  assert.equal(next.list('other').paused,true)
+  next.pause(false,'other')
+  await until(() => next.list('other').recent.length === 1)
+  active = 'l'
+  assert.equal(next.list('l').paused,true)
+  assert.deepEqual(next.list('l').rows.map(j => j.name),['B','A'])
+  next.pause(false,'l')
   await until(() => next.list('l').recent.length === 2)
   next.close()
-  assert.deepEqual(called,['B','C','A'])
+  assert.deepEqual(called,['C','B','A'])
   const last = make()
   assert.deepEqual(last.list('l').recent.map(x => x.state),['done','failed'])
   assert.equal(readFileSync(path+'.history','utf8').includes('private'),false)
   last.close()
+})
+
+test('switching libraries before dispatch isolates waiting jobs, warming and pause', async t => {
+  let active = 'l', busy = true
+  const calls = []
+  const q = new TranslationQueue(() => busy, () => true, 5, undefined, undefined, () => active)
+  t.after(() => q.close())
+  const make = name => job(name, async () => { calls.push(name); return 'done' },
+    async () => { calls.push('warm'+name); return true })
+  q.pause(true,'l')
+  q.add([make('A'),make('B')])
+  active = 'other'
+  assert.equal(q.list(active).paused,false)
+  q.pause(false,active)
+  q.add([{...make('C'),library:active}])
+  await until(() => calls.length > 0)
+  busy = false
+  await until(() => q.list(active).recent.length === 1)
+  active = 'l'
+  assert.deepEqual(calls,['warmC','C'])
+  assert.equal(q.list(active).paused,true)
+  assert.deepEqual(q.list(active).rows.map(j => j.name),['A','B'])
+  q.pause(false,active)
+  await until(() => calls.length === 4)
+  assert.deepEqual(calls,['warmC','C','A','B'])
 })

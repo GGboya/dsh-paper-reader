@@ -6,7 +6,7 @@
 // 旧版 <论文>-zh.pdf / -dual.pdf 作为 v1（legacy）兼容读取；新产物发布到 .translations/vN/。
 // activeId 只是指针：预览/切换/回滚不复制 PDF，重译也绝不先删当前版本。
 import { existsSync, lstatSync, readFileSync, readdirSync, statSync } from 'node:fs'
-import { copyFile, mkdir, rename, rm, rmdir, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, rename, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, extname, join, resolve } from 'node:path'
 import type { TranslationAlignment } from './translation-alignment.ts'
 import { randomBytes } from 'node:crypto'
@@ -252,10 +252,9 @@ async function publishLocked(ref: VersionPaperRef, input: PublishVersionInput): 
     }
   }
   const translatedPages = input.translatedPages === undefined ? previous?.translatedPages : normalizedPages(input.translatedPages)
-  const id = previous?.id ?? 'v' + (highestVersionNumber(ref, state.versions,
+  const id = 'v' + (highestVersionNumber(ref, state.versions,
     existsSync(indexPath(ref)) ? readIndex(ref).lastId : 0) + 1)
-  let revision = previous ? (previous.revision ?? 0) + 1 : 0
-  while (previous && existsSync(join(translationStoreDir(ref), translationVersionFolder({ id, revision })))) revision++
+  const revision = 0
   const dir = join(translationStoreDir(ref), translationVersionFolder({ id, revision }))
   await mkdir(translationStoreDir(ref), { recursive: true })
   await mkdir(dir) // 已存在就失败：中断残留/孤儿目录绝不覆盖
@@ -284,21 +283,15 @@ async function publishLocked(ref: VersionPaperRef, input: PublishVersionInput): 
       id,
       revision,
       ...(translatedPages === undefined ? {} : { translatedPages }),
-      createdAt: previous?.createdAt ?? new Date().toISOString(),
+      createdAt: new Date().toISOString(),
       model: input.model === undefined ? previous?.model ?? null : input.model || null,
       provider: input.provider === undefined ? previous?.provider ?? null : input.provider || null,
       endpointId: input.endpointId === undefined ? previous?.endpointId ?? null : input.endpointId || null,
       variants,
       bytes,
     }
-    const versions = [version, ...state.versions.filter((v) => v.id !== id)]
-    await writeState(ref, { activeId: previous ? state.activeId : id, versions }, input.isCancelled)
-    if (previous && !previous.legacy) {
-      const old = join(translationStoreDir(ref), translationVersionFolder(previous))
-      for (const file of ['zh.pdf', 'dual.pdf', 'alignment.json', 'replay.sqlite'])
-        await rm(join(old, file), { force: true }).catch(() => {})
-      await rmdir(old).catch(() => {}) // 保留目录中的其他用户文件
-    }
+    // A selection reads its base, but never replaces the user's archived files.
+    await writeState(ref, { activeId: id, versions: [version, ...state.versions] }, input.isCancelled)
     return version
   } catch (e) {
     // 只删这次新建的候选目录；index.json 尚未指向它，当前版本与历史版本都不动。

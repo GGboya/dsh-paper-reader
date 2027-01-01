@@ -16,12 +16,14 @@ export class TranslationQueue {
   private recent: Entry[] = []
   private timer: ReturnType<typeof setTimeout> | undefined
   private disposed = false
-  private paused = false
+  private paused = new Set<string>()
+  private journalError = false
   private warmer: { job: Job; controller: AbortController; progress: string } | undefined
   private ready = new WeakSet<Job>()
   private attempted = new WeakSet<Job>()
   constructor(private occupied: () => boolean, private canWarm = () => false, private delay = 1500,
-    private journal?: string, restore?: (ticket: Ticket) => Job) {
+    private journal?: string, restore?: (ticket: Ticket) => Job,
+    private activeLibrary: () => string = () => this.waiting[0]?.library ?? '') {
     if (!journal || !restore) return
     try {
       const history = JSON.parse(readFileSync(journal + '.history', 'utf8'))
@@ -39,10 +41,10 @@ export class TranslationQueue {
         if (!['topic','name','library','model','id','fingerprint'].every(k => typeof t?.[k] === 'string')) throw Error()
       }
       this.waiting = items.map(restore)
-      this.paused = !!this.waiting.length
+      for (const job of this.waiting) this.paused.add(job.library)
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== 'ENOENT') {
-        this.paused = true
+        this.journalError = true
         console.warn('无法恢复翻译队列，请检查队列文件')
       }
     }
@@ -56,7 +58,7 @@ export class TranslationQueue {
       writeFileSync(tmp, JSON.stringify(items), { flag: 'wx', mode: 0o600 })
       renameSync(tmp, this.journal)
     } catch {
-      this.paused = true
+      this.journalError = true
       console.warn('翻译队列保存失败，已暂停')
     }
   }
@@ -80,7 +82,7 @@ export class TranslationQueue {
     const sorted = order.map(p => jobs.get(key(p))!)
     let index = 0
     this.waiting = this.waiting.map(j => j.library === library ? sorted[index++]! : j)
-    if (this.warmer && this.warmer.job !== this.waiting[0]) this.warmer.controller.abort()
+    if (this.warmer && this.warmer.job.library === library && this.warmer.job !== sorted[0]) this.warmer.controller.abort()
     this.persist()
     return true
   }
@@ -108,7 +110,7 @@ export class TranslationQueue {
     })
     const rows = this.waiting.filter(j => j.library === library).map(j => view(j, 'waiting'))
     if (this.current?.library === library) rows.unshift(view(this.current, 'running'))
-    return { paused: this.paused, rows, recent: this.recent.filter(j => j.library === library) }
+    return { paused: this.journalError || this.paused.has(library), rows, recent: this.recent.filter(j => j.library === library) }
   }
 
   add(jobs: Job[]) {
@@ -126,7 +128,19 @@ export class TranslationQueue {
     return added
   }
 
-  pause(value: boolean) { this.paused = value; if (value) this.warmer?.controller.abort(); this.schedule() }
+  pause(value: boolean, library: string) {
+    if (value) {
+      this.paused.add(library)
+      if (this.warmer?.job.library === library) this.warmer.controller.abort()
+    } else {
+      this.paused.delete(library)
+      if (this.journalError) {
+        this.journalError = false
+        this.persist()
+      }
+    }
+    this.schedule()
+  }
   remove(library: string, paper?: BatchPaper) {
     this.waiting = this.waiting.filter(j => j.library !== library || (paper && !same(j, paper)))
     this.persist()
@@ -140,7 +154,7 @@ export class TranslationQueue {
     clearTimeout(this.timer)
   }
   private schedule(ms = 0) {
-    if (this.timer || this.disposed || this.paused || !this.waiting.length) return
+    if (this.timer || this.disposed || this.journalError || !this.waiting.some(j => !this.paused.has(j.library))) return
     this.timer = setTimeout(() => {
       this.timer = undefined
       void this.next()
@@ -148,14 +162,22 @@ export class TranslationQueue {
     this.timer.unref()
   }
   private async next() {
-    if (this.paused || this.disposed) return
-    if (this.current || this.occupied() || this.warmer) {
-      if (this.waiting[0]) this.warm(this.waiting[0])
+    if (this.journalError || this.disposed) return
+    // The active storage directory can change while this timer is pending.
+    const active = this.activeLibrary()
+    const index = this.waiting.findIndex(j => j.library === active)
+    if (index < 0 || this.paused.has(active)) {
       this.schedule(this.delay)
       return
     }
-    const job = this.waiting.shift()
-    if (!job) return
+    const job = this.waiting[index]!
+
+    if (this.current || this.occupied() || this.warmer) {
+      this.warm(job)
+      this.schedule(this.delay)
+      return
+    }
+    this.waiting.splice(index, 1)
     this.current = job
     this.schedule(this.delay)
     const { topic, name, library, model } = job

@@ -999,7 +999,7 @@ test('VC2[上游第 6 条] 重转跟随生效 mode：请求体发 source:auto（
   R.t.setMineruMode('off')
   R.t.renderEqPanel()
   assert.ok(!listText().includes('用 MinerU 重新转录'), `mode=off 时不得渲染重转按钮：${listText()}`)
-  assert.match(listText(), /未启用 MinerU/, listText())
+  assert.match(listText(), /未启用 MinerU.*转录与检索 → PDF 转录/, listText())
   assert.ok(!listText().includes('下面按钮'), `mode=off 的文案不该说「下面按钮」：${listText()}`)
   // ③ mode='cloud' / 'local' / 未知：按钮回来（auto 会命中云端/本地）
   for (const m of ['cloud', 'local', null]) {

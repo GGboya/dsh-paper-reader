@@ -127,7 +127,11 @@ test('RD1 真机取色 + 文字层/选区/热区/命中在开暗后不变（真�
   })
   await new Promise((r) => srv.listen(0, '127.0.0.1', r))
   const base = `http://127.0.0.1:${srv.address().port}`
-  const browser = await playwright.chromium.launch({ headless: true, executablePath: process.env.DPR_BROWSER })
+  t.after(() => srv.close())
+  const browserName = process.env.DPR_BROWSER
+  const target = /^(chrome|msedge|chromium)(-beta|-dev|-canary)?$/.test(browserName)
+    ? { channel: browserName } : { executablePath: browserName }
+  const browser = await playwright.chromium.launch({ headless: true, ...target })
   try {
     const page = await browser.newPage({ viewport: { width: 1100, height: 900 }, deviceScaleFactor: 1 })
     const errors = []
@@ -215,7 +219,6 @@ test('RD1 真机取色 + 文字层/选区/热区/命中在开暗后不变（真�
     assert.equal(errors.length, 0, `页面不得有 JS 错误：${errors.join(' | ')}`)
   } finally {
     await browser.close()
-    srv.close()
   }
 })
 

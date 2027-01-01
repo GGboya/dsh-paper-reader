@@ -8,6 +8,7 @@ import sys
 import tempfile
 import threading
 import unittest
+import unicodedata
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -127,7 +128,9 @@ class Selection(unittest.TestCase):
                 self.assertEqual(doc[0].get_links()[0]["page"], 3)
                 for i, page in enumerate(doc, 1):
                     if i in pages:
-                        self.assertIn(self.server.translation[:2], "".join(page.get_text().split()))
+                        expected = unicodedata.normalize("NFC", self.server.translation[:2])
+                        actual = unicodedata.normalize("NFC", "".join(page.get_text().split()))
+                        self.assertIn(expected, actual)
                     else:
                         self.assertEqual(page.get_pixmap().digest, old[i-1].get_pixmap().digest)
         return out
