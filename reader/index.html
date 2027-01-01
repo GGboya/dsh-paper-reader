@@ -23,18 +23,18 @@
   html, body { margin: 0; height: 100%; }
   body { font: 14px/1.6 -apple-system, "SF Pro", "PingFang SC", "Helvetica Neue", sans-serif; background: var(--bg); color: var(--text); display: flex; flex-direction: column; }
 
-  /* 页码和历史导航留在顶栏，不遮挡正文。宽屏一行，窄栏按组排版。 */
+  /* 文献标题和常用工具同排。视图、页码和缩放在窄栏占第二排。 */
   #bar {
-    display: grid; grid-template-columns: minmax(0,1fr) auto minmax(0,1fr);
-    grid-template-areas: "doc pages options" "tools tools tools" "jobs jobs jobs";
+    display: grid; grid-template-columns: minmax(0,1fr) auto;
+    grid-template-areas: "doc options" "tools tools" "jobs jobs";
     align-items: center; column-gap: 8px; padding: 6px 10px; font-size: 13px;
     position: relative; flex: none; background: var(--panel); border-bottom: 1px solid var(--border);
   }
   #bar button { font: inherit; white-space: nowrap; }
   .bar-doc, .bar-info, .bar-tools, .tool-set, .bar-jobs { display: flex; align-items: center; gap: 3px; }
-  .bar-doc { grid-area: doc; min-width: 0; }
+  .bar-doc { grid-area: doc; min-width: 0; gap: 7px; }
   .bar-info { grid-area: options; justify-self: end; }
-  .bar-tools { grid-area: tools; margin-top: 4px; flex-wrap: wrap; justify-content: space-between; row-gap: 4px; }
+  .bar-tools { grid-area: tools; margin-top: 6px; flex-wrap: wrap; justify-content: space-between; row-gap: 4px; }
   .tool-set { flex: none; }
   .language-set { flex-wrap: wrap; max-width: 100%; }
   .bar-jobs { grid-area: jobs; min-width: 0; }
@@ -45,9 +45,9 @@
     grid-template-areas: "doc pages zoom options" "jobs jobs jobs jobs";
   }
   #bar.focused .bar-tools { display: contents; }
-  #bar.focused .bar-tools > :not(.zoom-set) { display: none; }
+  #bar.focused .language-set, #bar.focused .reading-set { display: none; }
   #bar.focused .zoom-set { grid-area: zoom; justify-self: end; margin-top: 0; }
-  #bar.focused .bar-info > :is(#theme-toggle,#cfg-open) { display: none; }
+
   @media (max-width: 800px) {
     #bar.focused {
       grid-template-columns: minmax(0,1fr) auto;
@@ -58,28 +58,21 @@
     #bar.focused { grid-template-areas: "doc doc" "pages pages" "zoom options" "jobs jobs"; }
     #bar.focused .zoom-set { justify-self: start; }
   }
-  @media (min-width: 1060px) {
+  @media (min-width: 1100px) {
     #bar:not(.focused) {
-      grid-template-columns: minmax(0,1fr) auto auto auto;
-      grid-template-areas: "doc pages tools options" "jobs jobs jobs jobs";
-      column-gap: 12px;
+      grid-template-columns: minmax(0,1fr) auto auto;
+      grid-template-areas: "doc tools options" "jobs jobs jobs";
+      column-gap: 14px;
     }
-    .bar-tools { margin: 0; gap: 12px; }
-    .zoom-set { order: -1; }
+    .bar-tools { margin: 0; gap: 14px; }
     .reading-set { border-left: 1px solid var(--border); padding-left: 10px; }
   }
-  @media (max-width: 450px) {
-    #bar { grid-template-columns: minmax(0,1fr) auto auto; column-gap: 4px; }
-    #bar:not(.focused) {
-      grid-template-columns: auto minmax(0,1fr) auto;
-      grid-template-areas: "doc doc options" "pages pages zoom" "language reading reading" "jobs jobs jobs";
-    }
-    .bar-tools { display: contents; }
-    .language-set { grid-area: language; }
-    .zoom-set { grid-area: zoom; justify-self: end; }
-    .reading-set { grid-area: reading; justify-self: end; }
-    .tool-set, #bar:not(.focused) #pager { margin-top: 3px; }
-    #bar.focused #desk-nav span { display: none; }
+  @media (max-width: 640px) {
+    #desk-nav span, #note-open span { display: none; }
+    #bar .bar-info, #bar .reading-set { gap: 1px; }
+  }
+  @media (max-width: 490px) {
+    #shot-open span, #bar.focused #desk-nav span { display: none; }
     #bar.focused #focus-notes { font-size: 0; gap: 0; }
   }
   button:focus-visible, [role=button]:focus-visible, .bar-menu button:focus-visible {
@@ -100,7 +93,18 @@
   #bar #view-menu-btn { background: var(--accent-soft); color: var(--accent); font-weight: 550; padding-inline: 10px; }
   #bar #view-menu-btn:hover { box-shadow: inset 0 0 0 1px var(--accent); }
   #bar #theme-toggle { font-family: Georgia,serif; font-weight: 600; font-size: 16px; }
-  #bar #eq-toggle { padding-inline: 6px; }
+  #bar .reading-set button:has(span), #bar #desk-nav { padding: 0 6px; }
+  #bar #shot-open { color: var(--accent); font-weight: 550; }
+  #bar #status[data-error-shown] { color: #ce4545; }
+  #bar #status { cursor: pointer; }
+  #bar #status:hover { color: var(--accent); }
+  #bar .reading-set { gap: 2px; }
+  #bar #view-menu-btn::after { content:""; width:5px; height:5px; transform:translateY(-1px) rotate(45deg); border:solid currentColor; border-width:0 1.5px 1.5px 0; margin-left:3px; }
+  #bar #view-menu-btn[aria-expanded=true]::after { transform:translateY(1px) rotate(225deg); }
+  #reader-more { min-width: 174px; }
+  #reader-more button { display: flex; align-items: center; gap: 10px; }
+  #reader-more .ic { width: 16px; height: 16px; }
+
   .zoom-set { background: color-mix(in srgb, var(--bg) 78%, var(--panel)); border-radius: 8px; gap: 0; }
   .zoom-set #zoom-label { font-size: 12px; font-variant-numeric: tabular-nums; color: var(--text); font-weight: 550; line-height: 26px; }
   #bar .zoom-set .tbtn:enabled:hover { background: var(--panel); box-shadow: 0 1px 4px #12274920; }
@@ -109,10 +113,12 @@
     #bar .tool-set { gap: 0; }
     #bar .tbtn:has(svg:only-child) { min-width: 26px; }
     #bar #view-menu-btn { padding-inline: 6px; }
-    #bar #eq-toggle { font-size: 0; gap: 0; }
+    #bar .reading-set { gap: 0; }
+    #bar #pager { gap: 0; }
   }
   @media (max-width: 410px) {
-    #bar #pager { gap: 0; }
+    /* 给四位数页码和前进、返回留出完整一行，与缩放并排。 */
+    #bar:not(.focused) .bar-tools:has(#desk-back:not([hidden]), #desk-forward:not([hidden])) .language-set { flex-basis: 100%; }
     #bar #page-input { width: 2.7em; padding-inline: 2px; }
     #bar .bar-info { gap: 0; }
   }
@@ -157,7 +163,7 @@
      曾经 max-width:34% + flex:none 在窄列把 ＋/适宽 挤出可视区（用户实测） */
   #pdf-path { flex: 0 1 auto; min-width: 0; max-width: 34%; padding: 0; border: none; background: none; color: var(--text-2); font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
   #pdf-path:hover { color: var(--accent); }
-  /* 窄列（<560px）：版本号让位——它只是排障辅助信息 */
+
 
   /* ---------- PDF 区 ---------- */
   /* #split-wrap 是分屏（模式 B）的两列行容器：非分屏时只有原文列，行为与改造前一致。
@@ -670,14 +676,13 @@
   }
   #ask-quote { border-color: var(--accent); line-height: 1.7; }
   #ask-input, #note-body { background: var(--panel); color: var(--text); }
-  #page-input { background: var(--bg); border-color: transparent; border-radius: 12px; font-variant-numeric: tabular-nums; }
+  #page-input { background: var(--bg); border-color: transparent; border-radius: 6px; font-variant-numeric: tabular-nums; }
   #page-input:focus { border-color: var(--accent); outline:none; }
   #pager .tbtn { border-radius: 50%; }
   #page-total { padding: 0 5px 0 3px; font-variant-numeric: tabular-nums; }
   @media (prefers-reduced-motion: no-preference) {
     .tbtn, .bar-menu button { transition: background-color .12s, color .12s; }
   }
-  #bar #shot-open {border-radius:50%;color:#2582ee;background:#278aff19}
   #bar #shot-open[aria-pressed=true], #shot-send {background:#087bea;color:white}
   .capturing .page,.capturing .page * {cursor:crosshair!important;user-select:none!important;touch-action:none}
   #shot-box {position:fixed;z-index:9900;box-sizing:border-box;pointer-events:none;background:#168eff20;border:2px dashed #168eff}
@@ -702,17 +707,15 @@
   <button id="desk-nav" class="tbtn" aria-label="目录与书签" title="目录与书签" aria-haspopup="dialog" data-icon="outline"><span>目录</span></button>
   <span id="status" role="button" tabindex="0">论文伴读</span>
   </div>
-  <span id="pager" role="group" aria-label="翻页与返回" style="display:none">
-    <button id="desk-back" class="tbtn" hidden aria-label="返回阅读位置" data-icon="back"></button>
-    <button id="page-prev" class="tbtn" title="上一页" data-icon="prev"></button>
-    <input id="page-input" aria-label="当前页码" type="text" inputmode="numeric" title="页码，回车跳转">
-    <span id="page-total">/ ?</span>
-    <button id="page-next" class="tbtn" title="下一页" data-icon="next"></button>
-    <button id="desk-forward" class="tbtn" hidden aria-label="前进" data-icon="forward"></button>
-  </span>
   <div class="bar-info">
+  <div class="tool-set reading-set" role="group" aria-label="阅读工具">
+  <button id="find-open" class="tbtn" title="在文中查找（Ctrl+F）" style="display:none" data-icon="search"></button>
+  <button id="note-open" class="tbtn" title="笔记与高亮" style="display:none" data-icon="notebook"><span>笔记</span></button>
+  <button id="shot-open" class="tbtn" aria-label="截图提问" title="框选截图提问" aria-pressed="false"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><rect x="3" y="3" width="17" height="17" rx="4" stroke-dasharray="4 3"/><path fill="var(--panel)" d="M11 11l11 4-5 2-2 5z"/></svg><span>截图提问</span></button>
+  <button id="mode-toggle" class="tbtn" title="切换 滚动/翻页模式" style="display:none" data-icon="paged"></button>
   <button id="theme-toggle" class="tbtn" title="PDF 深色模式：跟随 dsh 主题（点击调整清晰度和深色模式）">A</button>
-  <button id="cfg-open" class="tbtn" title="翻译端点设置" data-icon="settings"></button>
+  <button id="reader-more-btn" class="tbtn" data-icon="more" aria-expanded="false" aria-controls="reader-more" aria-label="更多工具" title="更多工具"></button>
+  </div>
   <button id="focus-notes" class="tbtn" data-icon="note" aria-label="笔记与高亮" title="笔记与高亮">笔记</button>
   <button id="focus-toggle" class="tbtn" data-icon="focus" title="专注阅读，收起工具栏" aria-label="专注阅读" aria-pressed="false"></button>
   </div>
@@ -729,32 +732,34 @@
   <!-- 语言视图收纳（17 控件 → 分组）：原文/中文/对照/分屏 四态 + 重译 → 「视图」下拉。
        原按钮 DOM 保留（.tucked 隐藏）——菜单项转发它们的 click，状态机零改动。
        「同步滚动」仍按原逻辑仅在分屏下出现（见其原注释）。 -->
-  <button id="view-menu-btn" class="tbtn" aria-controls="view-menu" aria-expanded="false" title="语言视图：原文 / 中文 / 对照 / 分屏 / 重新翻译 / 转录">视图：原文 ▾</button>
+  <button id="view-menu-btn" class="tbtn" aria-controls="view-menu" aria-expanded="false" title="语言视图：原文 / 中文 / 对照 / 分屏 / 重新翻译 / 转录">原文</button>
   <button id="zh-toggle" class="tbtn tucked" title="切换中文译文（没有译文时可生成）" style="display:none" data-icon="translate"></button>
   <button id="dual-toggle" class="tbtn tucked" title="用 babeldoc 的中英对照 PDF（模式 A）" style="display:none" data-icon="columns">对照</button>
   <button id="split-toggle" class="tbtn tucked" title="原文与中文版并排同步滚动（模式 B）" style="display:none" data-icon="split">分屏</button>
   <button id="sync-toggle" class="tbtn" title="同步滚动 / Sync scroll：开（两列一起滚，点击关闭）" style="display:none" data-icon="sync"></button>
   <button id="zh-regen" class="tbtn tucked" title="新建翻译版本：保留当前译文，成功后自动切换" style="display:none" data-icon="regen"></button>
   </div>
+  <span id="pager" role="group" aria-label="翻页与返回" style="display:none">
+    <button id="desk-back" class="tbtn" hidden aria-label="返回阅读位置" data-icon="back"></button>
+    <button id="page-prev" class="tbtn" title="上一页" data-icon="prev"></button>
+    <input id="page-input" aria-label="当前页码" type="text" inputmode="numeric" title="页码，回车跳转">
+    <span id="page-total">/ ?</span>
+    <button id="page-next" class="tbtn" title="下一页" data-icon="next"></button>
+    <button id="desk-forward" class="tbtn" hidden aria-label="前进" data-icon="forward"></button>
+  </span>
   <div class="tool-set zoom-set" role="group" aria-label="缩放">
   <button id="zoom-out" class="tbtn" title="缩小" data-icon="minus"></button>
   <span id="zoom-label" role="button" tabindex="0" title="点击输入精确缩放百分比（10–300）">100%</span>
   <button id="zoom-in" class="tbtn" title="放大" data-icon="plus"></button>
   <button id="zoom-fit" class="tbtn">适宽</button>
   </div>
-  <div class="tool-set reading-set" role="group" aria-label="阅读工具">
-  <button id="shot-open" class="tbtn" aria-label="截图提问" title="框选截图提问" aria-pressed="false"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><rect x="3" y="3" width="17" height="17" rx="4" stroke-dasharray="4 3"/><path fill="var(--panel)" d="M11 11l11 4-5 2-2 5z"/></svg></button>
-  <button id="mode-toggle" class="tbtn" title="切换 滚动/翻页模式" style="display:none" data-icon="paged"></button>
-  <!-- 在文中查找（Ctrl+F）：入口紧挨笔记，实际输入条是浮层，不占顶栏宽度 -->
-  <button id="find-open" class="tbtn" title="在文中查找（Ctrl+F）" style="display:none" data-icon="search"></button>
-  <!-- 笔记：点开是「笔记窗口」（列全部笔记 / 新建 / 编辑） -->
-  <button id="note-open" class="tbtn" title="笔记与高亮" style="display:none" data-icon="note"></button>
-  <button id="dl-btn" class="tbtn" title="下载 PDF" style="display:none" data-icon="download"></button>
-  <button id="eq-toggle" class="tbtn" title="公式引用（MinerU LaTeX）" data-icon="sigma" aria-label="公式引用">公式</button>
-  </div>
   </div>
 </div>
-<!-- 顶栏收纳的弹出菜单（绝对定位于 #bar）：深色/公式/设置经用户反馈回归顶栏，只留「视图」一个下拉 -->
+<div id="reader-more" class="bar-menu" hidden role="group" aria-label="更多工具">
+  <button id="dl-btn" style="display:none" data-icon="download">下载 PDF</button>
+  <button id="eq-toggle" title="公式引用（MinerU LaTeX）" data-icon="sigma">公式引用</button>
+  <button id="cfg-open" data-icon="settings">翻译设置</button>
+</div>
 <div id="view-menu" class="bar-menu" hidden>
   <button data-act="orig">原文</button>
   <button data-act="zh">中文（纯译文）</button>
@@ -1103,6 +1108,7 @@ const $ = (id) => document.getElementById(id);
 /* 顶栏图标：统一的 24×24 描边图标集（stroke=currentColor，active/disabled 变色自动跟随按钮）。
    曾经混用 Unicode 字符（↻/⤓/▣/⚙/＋…）——各自渲染自不同字体，粗细、大小、基线互不一致。 */
 const ICONS = {
+  more: '<path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="3.5"/>',
   outline: '<path d="M8 5h13M8 12h13M8 19h13M3 5h.4M3 12h.4M3 19h.4"/>',
   back: '<path d="M9 4 3 10l6 6M3 10h12a6 6 0 0 1 6 6v4"/>',
   forward: '<path d="m15 4 6 6-6 6m6-6H9a6 6 0 0 0-6 6v4"/>',
@@ -1133,7 +1139,7 @@ const ICONS = {
 };
 const iconHtml = (name) => `<svg class="ic${name === 'spin' ? ' spin' : ''}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name]}</svg>`;
 // 静态按钮按 data-icon 注入一次；动态按钮（翻译/重翻/模式切换）在状态变化时用同一函数换图标
-document.querySelectorAll('#bar [data-icon], #find-window [data-icon], #note-window [data-icon]').forEach((b) => b.insertAdjacentHTML('afterbegin', iconHtml(b.dataset.icon)));
+document.querySelectorAll('#bar [data-icon], #reader-more [data-icon], #find-window [data-icon], #note-window [data-icon]').forEach((b) => b.insertAdjacentHTML('afterbegin', iconHtml(b.dataset.icon)));
 const api = (p, opts) => fetch(PR_API_BASE + p, opts).then(async (r) => {
   if (!r.ok) {
     // 服务端错误体有两种：{error}（参数/权限）与 {reason}（zh/generate 的未启动原因，带完整说明）
@@ -1308,7 +1314,7 @@ function toggleThemePop() {
   pop.style.left = Math.max(8, Math.min(br.right - pop.offsetWidth, window.innerWidth - pop.offsetWidth - 8)) + 'px';
   pop.style.top = Math.min(br.bottom + 8, window.innerHeight - pop.offsetHeight - 8) + 'px';
 }
-$('theme-toggle').onclick = (e) => { e.stopPropagation(); toggleThemePop(); };
+$('theme-toggle').onclick = (e) => { e.stopPropagation(); closeBarMenus(); toggleThemePop(); };
 $('theme-close').onclick = () => { $('theme-pop').style.display = 'none'; };
 document.addEventListener('click', (e) => {
   if (e.target.closest('#theme-pop') || e.target.closest('#theme-toggle')) return;
@@ -7014,8 +7020,8 @@ function renderEqPanel() {
       : eqIndex.reason === 'no-equations'
         ? '这篇论文没有解析出公式块（MinerU 产物存在，但 content_list 里没有 equation）。'
         : mineruMode === 'off'
-          ? '未启用 MinerU：请到 dsh 设置 → 论文伴读 → MinerU 解析后端 选择「本地」或「云端」并保存，然后回到这里点「重新转录」。'
-          : '未找到 MinerU 解析产物。在 dsh 设置 → 论文伴读 → MinerU 解析后端 启用后点下面按钮重新转录。';
+          ? '未启用 MinerU。请在 dsh 设置 → 论文伴读 → 转录与检索 → PDF 转录 中选择本地服务或云端，保存后回到这里重新转录。'
+          : '未找到 MinerU 解析产物。请点击下方按钮重新转录。';
     list.appendChild(n);
     // 门控：mode==='off' 时不渲染按钮（auto 会落到 pdf.js 并删掉已有的 MinerU 富产物）；
     // mode 未知（接口不可用）时照旧给按钮，保持与旧版一致的行为。
@@ -7144,6 +7150,8 @@ $('eq-toggle').onclick = () => {
    （updateViewButtons / refreshZhState）零改动；菜单渲染只**读**原按钮态，
    不在菜单里维护第二份状态。 */
 function closeBarMenus() {
+  $('reader-more').hidden = true;
+  $('reader-more-btn').setAttribute('aria-expanded', 'false');
   $('view-menu').hidden = true;
   $('view-menu-btn').setAttribute('aria-expanded', 'false');
 }
@@ -7156,7 +7164,8 @@ function viewMenuLabel() {
 function syncViewMenu() {
   const btn = $('view-menu-btn'); if (!btn) return;
   const label = viewMenuLabel();
-  btn.textContent = '视图：' + label + ' ▾';
+  btn.textContent = label;
+  btn.setAttribute('aria-label', '视图：' + label);
   btn.classList.toggle('active', label !== '原文');
   const items = {
     zh: [viewMode === 'zh', $('zh-toggle').disabled, viewMode === 'dual' && zhState.zh ? '切换到中文版' : $('zh-toggle').title],
@@ -7184,7 +7193,9 @@ function syncViewMenu() {
 
 function openBarMenu(menuId, btnId) {
   closeBarMenus();
-  syncViewMenu();
+  $('theme-pop').style.display = 'none';
+  closeCfgPop();
+  if (menuId === 'view-menu') syncViewMenu();
   const menu = $(menuId), btn = $(btnId);
   menu.hidden = false;
   btn.setAttribute('aria-expanded', 'true');
@@ -7195,10 +7206,26 @@ function openBarMenu(menuId, btnId) {
   menu.style.top = (r.bottom - br.top + 6) + 'px';
   menu.style.left = Math.max(4, Math.min(r.left - br.left, br.width - menu.offsetWidth - 4)) + 'px';
 }
-$('view-menu-btn').onclick = (e) => {
-  e.stopPropagation();
-  if ($('view-menu').hidden) openBarMenu('view-menu', 'view-menu-btn'); else closeBarMenus();
-};
+for (const id of ['view-menu', 'reader-more']) {
+  const btn = $(id + '-btn'), menu = $(id);
+  btn.onclick = (e) => {
+    e.stopPropagation();
+    if (menu.hidden) openBarMenu(id, btn.id); else closeBarMenus();
+  };
+  btn.onkeydown = (e) => {
+    if (e.key !== 'ArrowDown') return;
+    e.preventDefault();
+    openBarMenu(id, btn.id);
+    Array.from(menu.querySelectorAll('button:enabled')).find(b => b.offsetWidth)?.focus();
+  };
+}
+// 先关菜单再执行按钮自己的操作。翻译设置会阻止 click 冒泡。
+$('reader-more').addEventListener('click', e => {
+  if (e.target.closest('button')) {
+    closeBarMenus();
+    $('reader-more-btn').focus();
+  }
+}, true);
 $('view-menu').onclick = (e) => {
   const b = e.target.closest('button'); if (!b) return;
   closeBarMenus();
@@ -7216,17 +7243,14 @@ document.addEventListener('click', (e) => {
   closeBarMenus();
 });
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && !$('view-menu').hidden) {
+  if (e.key !== 'Escape') return;
+  for (const id of ['view-menu', 'reader-more']) {
+    if ($(id).hidden) continue;
     closeBarMenus();
-    $('view-menu-btn').focus();
+    $(id + '-btn').focus();
+    break;
   }
 });
-$('view-menu-btn').onkeydown = (e) => {
-  if (e.key !== 'ArrowDown') return;
-  e.preventDefault();
-  openBarMenu('view-menu', 'view-menu-btn');
-  $('view-menu').querySelector('button:enabled')?.focus();
-};
 for (const id of ['status', 'zoom-label']) {
   $(id).onkeydown = (e) => {
     if (e.target !== $(id) || (e.key !== 'Enter' && e.key !== ' ')) return;
@@ -7915,7 +7939,7 @@ function collectSelectionChars(range) {
 function trNote(resp) {
   const reason = eqIndex && eqIndex.reason;
   if (eqIndex && eqIndex.source === 'none' && reason === 'no-mineru-artifact') {
-    return '⚠ 该论文未用 MinerU 转录：原文里的公式在文本层不可读，译文可能不准（顶栏 ∑ 公式 → 「用 MinerU 重新转录」）';
+    return '⚠ 该论文未用 MinerU 转录：原文里的公式在文本层不可读，译文可能不准（更多工具 → 公式引用 → 用 MinerU 重新转录）';
   }
   if (reason === 'no-equations') return '⚠ MinerU 产物里没有公式块：公式可能不准';
   if (reason === 'bad-artifact') return '⚠ MinerU 产物损坏或不可读，已忽略：公式可能不准';
