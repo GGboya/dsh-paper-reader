@@ -815,6 +815,18 @@ test('中译句定位要求原句证据、版面与唯一候选三者一致。�
   assert.ok(translated([line('使用 MapReduce。')], source, 'We use MapReduce.'))
 })
 
+test('同一行重复译句被 PDF 拆成多个文本块，第二处数字超出原句宽度时仍拒绝定位', () => {
+  const source = exact([line(quote)], quote)
+  const part = (str, x, w) => ({ str, x, w, y: .3 })
+  const rows = [
+    part('耗时 ', .1, .06), part('1283', .16, .05), part(' 秒，增加了 ', .21, .13),
+    part('44%', .34, .04), part('。耗时 ', .38, .08),
+  ]
+  const find = tail => translated([...rows, part(tail, .46, .24)], source, quote)
+  assert.ok(find('另外统计。'))
+  assert.equal(find('1283 秒，增加了 44％。'), null)
+})
+
 test('译文索引只保留逐页段落对，跳过失败段、调试信息和跨页内容，保留空页', async () => {
   const { extractAlignment } = await import('../dist/translation-alignment.js')
   const clean = extractAlignment({
@@ -884,6 +896,8 @@ test('页码链接用同页唯一数值定位完整相关句子，不扩展表�
   const result = numericContext(page, values)
   assert.equal(result.sentence, true)
   assert.deepEqual(Array.from(result.hits, hitText), ['整个计算耗时 1,283 秒，时间增加了 44%。'])
+  const chunks = ['共计', ' ', '1283', ' ', '个任务，耗时下降', ' ', '44%', '。'].map(s => line(s))
+  assert.deepEqual(Array.from(numericContext(chunks, values).hits, hitText), ['共计 1283 个任务，耗时下降 44%。'])
   assert.equal(numericContext([line('1283'), line('另一栏是正常的结果。', .30, .6)], values).sentence, false)
   assert.equal(numericContext([line(quote), line(quote, .32)], values).hits.length, 0)
   assert.equal(numericContext([line('17.2%  44%  60%')], values).sentence, false)

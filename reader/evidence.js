@@ -288,13 +288,19 @@
         if (count) matches.push({ sentence, count })
       }
     }
+    let prev
     for (const row of rows) {
-      if (!row.str.trim()) continue
-      const prev = block.at(-1)
+      // PDF.js 可能把词间空格拆成单独节点。保留句内空格供色带覆盖，
+      // 分栏和换行仍只比较前后两个非空文本块。
+      if (!row.str.trim()) {
+        if (prev) block.push(row)
+        continue
+      }
       if (prev && (row.y - prev.y > .035 || prev.y - row.y > .012 ||
         (row.y - prev.y > .021 && /^\s*\d+(?:\.\d+)*\s+\S/.test(prev.str)) ||
         (Math.abs(row.y - prev.y) < .006 && row.x - prev.x - prev.w > .045))) flush()
       block.push(row)
+      prev = row
     }
     flush()
     return matches
@@ -507,7 +513,14 @@
     }
     checkBlock()
     const matches = candidates.length ? candidates : inferred
-    if (matches.length) return matches.length === 1 ? matches[0] : null
+    if (matches.length > 1) return null
+    if (matches.length === 1) {
+      // PDF 可能把同一行的汉字和数字拆开，按原句宽度筛选会截掉第二处匹配。
+      // 用整页复核唯一性，且不能把候选移到另一处同文位置。
+      const hit = matches[0]
+      const verified = exact(rows, hitText(hit))
+      return verified && contains(verified, hit) ? hit : null
+    }
     return original && !anchored && !numbers.length ? alignedPassage(rows, source) : null
   }
 
