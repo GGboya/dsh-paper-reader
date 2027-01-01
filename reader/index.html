@@ -526,6 +526,30 @@
   #cfg-pop, #theme-pop, #generate-pop { position: fixed; z-index: 60; display: none; background: var(--panel); border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 6px 24px rgba(0,0,0,.16); padding: 10px; width: min(320px, calc(100vw - 32px)); }
   /* 译文版本：进度常驻顶栏，详情/历史放进可滚动浮层；深色沿用阅读器变量。 */
   #versions-pop { position: fixed; z-index: 61; display: none; flex-direction: column; width: min(434px, calc(100vw - 24px)); max-height: min(720px, calc(100vh - 24px)); overflow: hidden; background: var(--panel); border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 18px 54px rgba(0,0,0,.22); }
+  #page-job { position:fixed; inset:54px 12px auto auto; margin:0; padding:16px; width:min(400px,calc(100vw - 24px)); max-height:calc(100dvh - 70px); border:1px solid var(--border); border-radius:14px; background:var(--panel); color:var(--text); box-shadow:0 12px 45px #0003; font-size:13px; }
+  #page-job::backdrop { background:transparent }
+  #page-job :is(header,footer,.pj-line,.pj-tabs,.pj-scopes,label) { display:flex; align-items:center; gap:6px; justify-content:space-between }
+  #page-job strong { font-size:16px }
+  #page-job :is(button,select,input) { font:inherit; color:inherit; background:var(--panel); border:1px solid var(--border); padding:7px 6px; border-radius:7px; min-width:0; accent-color:var(--accent) }
+  #page-job button { cursor:pointer; white-space:nowrap }
+  #page-job button:disabled { cursor:default; opacity:.55 }
+  #page-job button:enabled:hover, #page-job button[aria-pressed=true] { color:var(--accent); background:var(--accent-soft); border-color:var(--accent) }
+  #page-job header button { border:none; font-size:20px; line-height:1; padding:4px 8px }
+  #page-job :is(.pj-tabs,.pj-scopes) button { flex:1; padding-inline:1px }
+  #page-job .pj-tabs { background:var(--bg); padding:3px; border-radius:9px; margin:14px 0 }
+  #page-job .pj-tabs button { background:transparent; border:none }
+  #page-job .pj-tabs button[aria-pressed=true] { background:var(--panel); box-shadow:0 1px 4px #0002; font-weight:600 }
+  #page-job .pj-line { margin-bottom:6px }
+  #page-job :is(span,#pj-meta,#pj-summary) { color:var(--text-2); font-size:12px; overflow-wrap:anywhere }
+  #pj-summary,#pj-choice,#pj-range { margin-top:10px; width:100% }
+  #page-job #pj-summary[data-error] { color:var(--accent) }
+  #page-job label { padding:6px; cursor:pointer }
+  #page-job label span { margin-left:auto }
+  #page-job footer { margin-top:14px; padding-top:12px; border-top:1px solid var(--border); flex-wrap:wrap }
+  #page-job select { flex:1; text-overflow:ellipsis; min-width:105px }
+  #page-job footer button { margin-left:auto; padding:8px 12px; color:white; background:#245fce; border:none }
+  #page-job footer button:enabled:hover { color:white; background:#184ba8 }
+  @media(max-width:355px){ #page-job {padding:10px;font-size:12px} #page-job .pj-scopes {display:grid; grid-template-columns:1fr 1fr} }
   #versions-pop.on { display: flex; }
   #versions-head { display: flex; align-items: center; gap: 8px; min-height: 52px; padding: 0 14px; border-bottom: 1px solid var(--border); flex: none; }
   #versions-head h3 { flex: 1; margin: 0; font-size: 14px; }
@@ -776,6 +800,7 @@
   <button data-act="split">分屏（左右两列）</button>
   <hr>
   <button data-act="versions">译文版本…</button>
+  <button data-act="pages">选页翻译…</button>
   <button data-act="regen">新建翻译版本…</button>
   <button id="transcribe-open" class="tbtn" style="display:none" title="提问时会自动转录，也可以现在转录（MinerU 关闭时用 pdf.js）">转录</button>
 </div>
@@ -1018,6 +1043,26 @@
   </div>
 </div>
 
+<dialog id="page-job" aria-labelledby="pj-title">
+  <form>
+    <header><strong id="pj-title">选页翻译</strong><button type="button" aria-label="关闭">×</button></header>
+    <div id="pj-meta"></div>
+    <div class="pj-tabs" role="group" aria-label="操作">
+      <button type="button">补译</button><button type="button">重译</button><button type="button">重新排版</button>
+    </div>
+    <div class="pj-line">页码范围 <span id="pj-count"></span></div>
+    <div class="pj-scopes" role="group" aria-label="页码范围">
+      <button type="button">当前页</button><button type="button">已译页</button><button type="button">指定范围</button><button type="button">全部</button>
+    </div>
+    <input id="pj-range" type="text" autocomplete="off" maxlength="1500" aria-label="PDF 页码" placeholder="例如 80–120, 150, 203–210">
+    <div id="pj-summary" role="status"></div>
+    <div id="pj-choice" hidden>
+      <label><input type="radio" name="mix" value="old">只重译已译页<span></span></label>
+      <label><input type="radio" name="mix" value="both">同时补译未译页<span></span></label>
+    </div>
+    <footer><select aria-label="翻译模型"></select><span hidden>不调用模型</span><button type="submit" disabled>开始</button></footer>
+  </form>
+</dialog>
 <div id="versions-pop" role="dialog" aria-label="译文版本">
   <div id="versions-head"><h3>译文版本</h3><span id="versions-count"></span><button id="versions-new">＋ 新建翻译版本</button><button id="versions-close" title="关闭" aria-label="关闭">×</button></div>
   <div id="versions-body">
@@ -3426,10 +3471,27 @@ function ensureZhWatch() {
 }
 async function refreshZhState() {
   const prev = zhState;
-  zhState = await api(`/zh?topic=${encodeURIComponent(current.topic)}&name=${encodeURIComponent(current.name)}`);
+  const paper = current;
+  const next = await api(`/zh?topic=${encodeURIComponent(current.topic)}&name=${encodeURIComponent(current.name)}`);
+  if (current !== paper) return;
+  zhState = next;
   // 译文生成完成/被删除/新增：旧文档与已画节点全部失效（重新翻译后文件内容变了）。
-  if (!openingPaper && (prev.busy !== zhState.busy || prev.zh !== zhState.zh || prev.dual !== zhState.dual || prev.activeId !== zhState.activeId)) {
+  if (!openingPaper && (prev.busy !== zhState.busy || prev.zh !== zhState.zh || prev.dual !== zhState.dual || prev.activeId !== zhState.activeId || prev.activeRevision !== zhState.activeRevision)) {
+    const position = pdfDoc && viewMode !== 'orig' ? livePos() : null;
+    const scale = zoomScale, fit = fitMode;
+    const right = viewMode === 'split' ? captureScrollAnchor($('pdf-pane-zh'), $('pdf-pages-zh')) : null;
     await invalidateAltViews();
+    if (position && current === paper && prev.busy && !zhState.busy && !zhGenerating) {
+      if (viewMode === 'split' && zhState.zh) await openSplit();
+      if (current !== paper) return;
+      fitMode = fit;
+      if (scale !== zoomScale) { zoomScale = scale; await rerender(); }
+      if (pageMode === 'paged') await goPage(position.p, true);
+      else {
+        restoreScrollAnchor($('pdf-pane'), $('pdf-pages'), {page:position.p, ratio:position.r});
+        if (viewMode === 'split' && right) restoreScrollAnchor($('pdf-pane-zh'), $('pdf-pages-zh'), right);
+      }
+    }
   }
   const btn = $('zh-toggle');
   btn.style.display = '';
@@ -3874,9 +3936,143 @@ function renderVersions() {
     const actions = current
       ? `<span class="version-current-label">${preview ? '正在阅读' : '当前版本'}</span><button class="link" data-act="preview" data-id="${esc(v.id)}">${v.variants.zh ? '打开中文' : '打开对照'}</button>`
       : `<button data-act="activate" data-id="${esc(v.id)}">设为当前</button><button class="link" data-act="preview" data-id="${esc(v.id)}">预览</button><button class="delete ${versionDeleteArmed === v.id ? 'armed' : ''}" data-act="delete" data-id="${esc(v.id)}">${versionDeleteArmed === v.id ? '确认删除?' : '删除'}</button>`;
-    return `<article class="version-row ${current ? 'current' : ''}" data-version="${esc(v.id)}"><div class="version-main"><div class="version-line"><span class="version-name">${esc(v.id)}</span>${current ? '<span class="version-chip">当前</span>' : ''}${preview ? '<span class="version-chip preview">预览中</span>' : ''}<span class="version-time">${esc(versionTime(v.createdAt))}</span></div><div class="version-model" title="${esc(model)}">${esc(model)}</div><div class="version-meta">${esc(variants)} · ${versionBytes(v.bytes)}</div></div><div class="version-actions">${actions}</div></article>`;
+    return `<article class="version-row ${current ? 'current' : ''}" data-version="${esc(v.id)}"><div class="version-main"><div class="version-line"><span class="version-name">${esc(v.id)}</span>${current ? '<span class="version-chip">当前</span>' : ''}${preview ? '<span class="version-chip preview">预览中</span>' : ''}<span class="version-time">${esc(versionTime(v.createdAt))}</span></div><div class="version-model" title="${esc(model)}">${esc(model)}</div><div class="version-meta">${esc(variants)} · ${versionBytes(v.bytes)}</div></div><div class="version-actions">${actions}<button class="link" data-act="pages" data-id="${esc(v.id)}">版本重译</button></div></article>`;
   }).join('');
   list.querySelectorAll('button').forEach((b) => { b.disabled = versionActionBusy || (!b.dataset.act); });
+}
+// Physical PDF pages. Return a unique sorted list even for overlapping intervals.
+function parseJobPages(text, total) {
+  const picked = new Set();
+  for (const segment of text.split(/[,，、]/)) {
+    const match = segment.trim().match(/^(\d+)(?:\s*[-–—]\s*(\d+))?$/);
+    if (!match) throw Error('请输入页码或范围，例如 80–120, 150');
+    const a = Number(match[1]), b = Number(match[2] || match[1]);
+    if (a < 1 || a > b || b > total) throw Error('请输入 1–' + total + ' 之间的正序页码');
+    for (let p=a; p<=b; p++) picked.add(p);
+  }
+  return [...picked].sort((a,b) => a-b);
+}
+function jobCoverage(pages) {
+  if (!pages) return '旧版未记录范围，请手动选页';
+  const ranges = [];
+  for (const p of pages) {
+    const last = ranges.at(-1);
+    if (last && last[1] + 1 === p) last[1] = p;
+    else ranges.push([p,p]);
+  }
+  return '已译 ' + pages.length + ' 页 · ' + ranges.map(([a,b]) => a===b ? a : a+'–'+b).join(', ');
+}
+async function openPageJob(id) {
+  const paper = current;
+  if (!paper || openingPaper || !pdfDoc || zhState.busy) return toast('请等待文档加载或当前翻译完成');
+  let cfg;
+  try { await loadVersions(); cfg = await api('/translate/config').catch(() => ({})); }
+  catch(e) { return toast(e.message); }
+  if (current !== paper || !pdfDoc || openingPaper) return;
+  if (!versionData.pageSelection || versionData.warning || versionData.busy) return toast('暂时无法选页，请检查版本状态和插件更新');
+  const versionId = id || selectedVersion || versionData.activeId;
+  const base = versionData.versions.find(v => v.id === versionId);
+  if (versionId && !base) return toast('译文版本已变化，请刷新');
+  closeVersionsPop();
+  const dialog = $('page-job'), form = dialog.querySelector('form');
+  const tabs = [...form.querySelectorAll('.pj-tabs button')], scopes = [...form.querySelectorAll('.pj-scopes button')];
+  const input = $('pj-range'), choice = $('pj-choice'), run = form.querySelector('footer button');
+  const model = form.querySelector('select'), msg = $('pj-summary');
+  const total = pdfDoc.numPages, page = curPage, known = new Set(base?.translatedPages);
+  const all = Array.from({length:total}, (_, i) => i+1);
+  const meta = $('pj-meta'), coverage = base ? jobCoverage(base.translatedPages) : '未选页保留原文';
+  meta.title = coverage;
+  meta.textContent = (base ? base.id+' · ' : '') + '共 '+total+' 页 · '+(coverage.length > 48 ? coverage.slice(0,48)+'…' : coverage);
+  form.reset();
+  model.replaceChildren();
+  for (const e of (cfg.endpoints || []).filter(e => e.complete)) model.add(new Option(endpointDisplay(e), e.id, false, e.id === cfg.activeId));
+  if (!model.length) model.add(new Option('默认翻译模型',''));
+  let mode, scope, selection, sending = false;
+  function render(reset = true) {
+    if (reset) for (const r of choice.querySelectorAll('input')) r.checked = false;
+    tabs.forEach((b,i) => { b.disabled = !base && i>0; b.setAttribute('aria-pressed',i===mode); });
+    scopes.forEach((b,i) => b.setAttribute('aria-pressed',i===scope));
+    scopes[1].textContent = mode ? '已译页' : '未译页';
+    scopes[1].disabled = !!base && !base.translatedPages;
+    input.hidden = scope !== 2;
+    model.hidden = mode === 2;
+    form.querySelector('footer span').hidden = !model.hidden;
+    choice.hidden = true;
+    selection = null;
+    run.disabled = true;
+    msg.removeAttribute('data-error');
+    let pages;
+    try {
+      pages = scope===0 ? [page] : scope===1 ? all.filter(n => known.has(n) === !!mode) :
+        scope===2 ? parseJobPages(input.value,total) : all;
+    } catch(e) {
+      $('pj-count').textContent = '';
+      msg.textContent = e.message;
+      msg.setAttribute('data-error','');
+      run.textContent = '检查页码';
+      return;
+    }
+    $('pj-count').textContent = '选中 '+pages.length+' 页';
+    const old = pages.filter(p => known.has(p)), fresh = pages.filter(p => !known.has(p));
+    const unknown = base && !base.translatedPages;
+    const mixed = mode===1 && old.length && fresh.length;
+    const include = !!mixed && form.elements.mix.value === 'both';
+    msg.textContent = unknown ? '未记录覆盖范围，将处理所选的全部页面' :
+      mode===0 ? '跳过已译 '+old.length+' 页，补译 '+fresh.length+' 页' :
+      mode===2 ? '复用已有译文，跳过未译 '+fresh.length+' 页' :
+      '重译 '+old.length+' 页，另有 '+fresh.length+' 页未译';
+    if (mixed) {
+      choice.hidden = false;
+      choice.querySelectorAll('span').forEach((s,i) => s.textContent = (i ? pages.length : old.length)+' 页');
+      if (!form.elements.mix.value) { run.textContent = '请选择处理方式'; return; }
+    }
+    const targets = mode===0 ? fresh : (!unknown && mode===2 || mixed && !include) ? old : pages;
+    if (!targets.length) { run.textContent = '无可处理页面'; return; }
+    const action = mode===2 ? '重新排版' : include ? '重译并补译' : mode && (old.length || unknown) ? '重译' : base ? '补译' : '翻译';
+    run.textContent = action+' '+targets.length+' 页';
+    run.disabled = sending;
+    selection = { mode:['fill','retry','reflow'][mode], pages:targets, total, versionId, revision:base?.revision || 0, includeUntranslated:include };
+  }
+  function choose(i) {
+    mode = i;
+    scope = base && !base.translatedPages ? 2 : mode ? 1 : 0;
+    render();
+  }
+  tabs[0].textContent = base ? '补译' : '翻译';
+  tabs.forEach((b,i) => b.onclick = () => choose(i));
+  scopes.forEach((b,i) => b.onclick = () => { scope=i; render(); if(i===2) input.focus(); });
+  input.oninput = () => render();
+  choice.onchange = () => render(false);
+  form.querySelector('header button').onclick = () => dialog.close();
+  dialog.onkeydown = e => e.stopPropagation();
+  dialog.onclose = () => $('view-menu-btn').focus({preventScroll:true});
+  dialog.onclick = e => {
+    const box = dialog.getBoundingClientRect();
+    if (e.target === dialog && (e.clientX < box.left || e.clientX > box.right || e.clientY < box.top || e.clientY > box.bottom)) dialog.close();
+  };
+  form.onsubmit = async e => {
+    e.preventDefault();
+    if (!selection || sending || paper !== current || zhState.busy) return;
+    sending = run.disabled = true;
+    const job = selection;
+    try {
+      await api('/zh/generate', {method:'POST',headers:{'content-type':'application/json'},
+        body:JSON.stringify({...paper, selection:job, ...(mode!==2 && model.value ? {endpointId:model.value} : {})})});
+    } catch(err) {
+      sending = false;
+      run.disabled = false;
+      msg.textContent = err.message;
+      return;
+    }
+    dialog.close();
+    if (paper !== current) return;
+    zhState = {...zhState,busy:true,progress:null};
+    updateZhProgress();
+    ensureZhWatch();
+    toast('已开始处理 '+job.pages.length+' 页');
+  };
+  choose(id ? 1 : 0);
+  dialog.showModal();
 }
 async function loadVersions() {
   if (!current) return;
@@ -3908,6 +4104,7 @@ $('versions-list').onclick = async (e) => {
   const version = versionData.versions.find((v) => v.id === id);
   if (!version) return;
   const act = button.dataset.act;
+  if (act === 'pages') return openPageJob(id);
   if (act === 'delete') {
     if (versionDeleteArmed !== id) {
       versionDeleteArmed = id;
@@ -7338,6 +7535,7 @@ $('view-menu').onclick = (e) => {
   else if (act === 'zh') $('zh-toggle').click();
   else if (act === 'dual') $('dual-toggle').click();
   else if (act === 'split') $('split-toggle').click();
+  else if (act === 'pages') void openPageJob();
   else if (act === 'versions') void openVersionsPop();
   else if (act === 'regen') $('zh-regen').click();
 };

@@ -13,7 +13,8 @@ import { createHash } from 'node:crypto';
 import { execFile, spawn } from 'node:child_process';
 import { existsSync, closeSync, fstatSync, openSync, readSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
-import { collectAlignment } from './translation-alignment.js';
+import { collectAlignment, mergeAlignment } from './translation-alignment.js';
+import { prepareSelection, verifySelection, type PageSelection } from './page-selection.js';
 import { listTranslationVersions, publishTranslationVersion, translationVariantPath } from './translation-versions.js';
 import { join, dirname, basename, extname, isAbsolute } from 'node:path';
 import { freemem, tmpdir } from 'node:os';
@@ -43,6 +44,7 @@ export interface TranslateEndpoint {
 
 /** 任务级版本元数据；与端点配置分离，避免把版本信息写回凭据存储。 */
 export interface TranslationVersionMetadata {
+    selection?: PageSelection;
     provider?: string | null;
     endpointId?: string | null;
     pool?: PoolEntry[];
@@ -64,6 +66,7 @@ export interface TranslateProgress {
 
 /** 一篇文献的译文状态（GET /api/zh 直接展开这个对象）。 */
 export interface ZhStatus {
+    activeRevision?: number;
     zh: boolean;
     dual: boolean;
     busy: boolean;
@@ -199,6 +202,7 @@ export function zhStatus(ref: TranslatePaperRef): ZhStatus {
         dual: Boolean(active?.variants.dual),
         busy: b === null || Boolean(b && !b.error),
         activeId: active?.id ?? null,
+        ...(active?.revision ? { activeRevision: active.revision } : {}),
         ...(b?.error ? { error: b.error } : {}),
         ...(b && !b.error && b.phase ? { phase: b.phase } : {}),
         ...(b && !b.error && b.progress ? { progress: b.progress } : {}),
@@ -321,6 +325,7 @@ async function runPipeline(ref: TranslatePaperRef, dataDir: string, endpoint: Tr
     try {
         setPhase('正在检查翻译引擎…');
         await pool.update(metadata.pool ?? []);
+        if (metadata.selection?.mode === 'reflow') pool.supported = false;
         // DPR_SKIP_ENGINE_ENSURE=1：跳过「自检 + 缺失则自动安装」，只用现成的 babeldoc
         // （受限环境里起不了探测子进程时手工兜底用，正常路径永远走 ensureBabeldoc）
         const bin = process.env.DPR_SKIP_ENGINE_ENSURE === '1'
@@ -339,7 +344,7 @@ async function runPipeline(ref: TranslatePaperRef, dataDir: string, endpoint: Tr
     catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
         if (!task.cancelled) console.error('[dsh-paper-reader] babeldoc 自动安装失败:', msg);
-        setTaskBusy(ref, task, { error: task.cancelled ? '已取消翻译' : `翻译引擎安装失败：${msg}` });
+        setTaskBusy(ref, task, { error: task.cancelled ? '已取消翻译' : metadata.selection ? msg : `翻译引擎安装失败：${msg}` });
     }
     finally {
         if (tasks.get(ref.pdfPath) === task) {
@@ -392,12 +397,13 @@ export function stripBracketedIpv6Loopback(env: NodeJS.ProcessEnv): NodeJS.Proce
  * 发布前抽检产物的中文含量：采样首 3 页 + 中间 + 末页，数 CJK 字符（正常译文是数千级）。
  * 引擎无关、不信任退出码——比解析 babeldoc 日志稳。
  */
-export async function countCjkInPdf(pdfPath: string): Promise<number> {
+export async function countCjkInPdf(pdfPath: string, onPages?: (n: number) => void): Promise<number> {
     const { getDocument } = await import('pdfjs-dist/legacy/build/pdf.mjs');
     const data = new Uint8Array(await readFile(pdfPath));
     const loadingTask = getDocument({ data, disableFontFace: true, verbosity: 0 });
     const doc = await loadingTask.promise;
     try {
+        onPages?.(doc.numPages);
         const probes = new Set([1, 2, 3].filter((n) => n <= doc.numPages));
         probes.add(Math.max(1, Math.ceil(doc.numPages / 2)));
         probes.add(doc.numPages);
@@ -560,7 +566,14 @@ async function launch(ref: TranslatePaperRef, dataDir: string, endpoint: Transla
     // 优先用驱动脚本（能报进度、能解长度限制）；python 找不到或脚本缺失就退回直接跑 babeldoc
     const python = resolveDriverPython(bin);
     const useDriver = Boolean(python) && existsSync(DRIVER_PATH);
-    task.pool.supported = useDriver;
+    if (metadata.selection && (!useDriver || !existsSync(join(dirname(DRIVER_PATH), 'dpr_selection.py')) ||
+        !(await readFile(join(dirname(DRIVER_PATH), 'dpr_volumes.py'), 'utf8')).includes('PAGE_SELECTION_V1 = True')))
+        throw new Error('当前引擎不支持选页，已停止任务');
+    const selectionFile = join(tmpDir, 'selection.json');
+    const replay = join(tmpDir, 'replay.sqlite');
+    const prepared = metadata.selection ? await prepareSelection(ref, metadata.selection, selectionFile, replay) : null;
+    const offline = prepared?.selection.mode === 'reflow';
+    task.pool.supported = useDriver && !offline;
     const planFile = join(tmpDir, 'plan.json');
     if (useDriver) {
         const plan = await readPlan();
@@ -597,11 +610,15 @@ async function launch(ref: TranslatePaperRef, dataDir: string, endpoint: Transla
         catch (e) {
             spawnError = e instanceof Error ? e : new Error(String(e));
         }
+        const workerEnv = stripBracketedIpv6Loopback(process.env);
+        for (const key of ['DPR_SELECTION','DPR_PAGE_MODE','DPR_REPLAY','DPR_VOLUME_START','DPR_VOLUME_STOP','DPR_SOURCE_ID','DPR_HEARTBEAT']) delete workerEnv[key];
         const child = spawnError
             ? null
             : spawn(cmd, args, {
                 env: {
-                    ...stripBracketedIpv6Loopback(process.env),
+                    ...workerEnv,
+                    ...(useDriver ? { DPR_REPLAY: replay } : {}),
+                    ...(prepared ? { DPR_SELECTION: selectionFile } : {}),
                     HF_ENDPOINT: 'https://hf-mirror.com',
                     PYTHONIOENCODING: 'utf-8',
                     DPR_PLAN_FILE: planFile,
@@ -785,10 +802,12 @@ async function launch(ref: TranslatePaperRef, dataDir: string, endpoint: Transla
                     const mono = files.find((f) => f.startsWith(outputStem) && f.endsWith('.zh-CN.mono.pdf'));
                     const dual = mono ? null : files.find((f) => f.startsWith(outputStem) && f.endsWith('.zh-CN.dual.pdf'));
                     const probe = mono ?? dual ? join(tmpDir, (mono ?? dual)!) : null;
-                    if (probe) {
+                    let total = 0;
+                    if (prepared) await verifySelection(selectionFile, paraErrs);
+                    else if (probe) {
                         // -1 = 抽检自身失败(产物连解析都过不去,交给既有产物校验),绝不拦截发布
                         let cjk = -1;
-                        try { cjk = await countCjkInPdf(probe); } catch { /* 抽检失败不拦 */ }
+                        try { cjk = await countCjkInPdf(probe, n => { total = n; }); } catch { /* 抽检失败不拦 */ }
                         if (cjk >= 0 && cjk < ZH_EMPTY_THRESHOLD) {
                             console.error(`[dsh-paper-reader] 译文中文含量异常(${cjk} CJK/采样5页,段落失败 ${paraErrs} 次): ${ref.name}`);
                             setTaskBusy(ref, task, {
@@ -810,12 +829,19 @@ async function launch(ref: TranslatePaperRef, dataDir: string, endpoint: Transla
                         return;
                     }
                     // 先完整发布到新的不可变版本目录，再一次切换 activeId；当前版本在翻译/校验期间始终可用。
+                    const alignment = await collectAlignment(workParent, outputStem);
                     const version = await publishTranslationVersion(ref, {
-                        model: [ep.model, ...task.pool.models].join(' + '),
-                        provider: metadata.provider ?? null,
-                        endpointId: metadata.endpointId ?? null,
+                        ...(prepared ? { target: prepared.selection, translatedPages: prepared.translatedPages } :
+                            total && !paraErrs ? { translatedPages: Array.from({length: total}, (_, i) => i + 1) } : {}),
+                        ...(existsSync(replay) ? { replaySource: replay } : {}),
+                        isCancelled: () => task.cancelled || tasks.get(ref.pdfPath) !== task,
+                        ...(offline ? {} : {
+                            model: [ep.model, ...task.pool.models].join(' + '),
+                            provider: metadata.provider ?? null,
+                            endpointId: metadata.endpointId ?? null,
+                        }),
                         files: outputs,
-                        alignment: await collectAlignment(workParent, outputStem),
+                        alignment: prepared?.base ? await mergeAlignment(ref, prepared.base, prepared.selection, alignment) : alignment,
                     });
                     if (!version.variants.zh && !version.variants.dual) throw new Error('译文版本发布失败：没有可用变体');
                     // 发布完成才回收本次工作目录，失败时保留现场和日志。

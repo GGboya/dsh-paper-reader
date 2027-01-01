@@ -63,6 +63,8 @@ This fork enables [experimental BabelDOC layout](docs/evidence/babeldoc/README.m
 | Look up a sentence | Select text in the original, the left split pane or the left half of a bilingual page, then click **翻译**. |
 | Read the full paper | Choose **Chinese** to read a translated PDF that keeps columns and figures in place where possible. |
 | Compare paragraphs | Once the translation is ready, use **Split view** for two synchronized panes. **Bilingual view** places both languages on one wide PDF page. |
+| Translate selected pages | Open **视图 → 选页翻译** and enter physical PDF pages, e.g. `80-120, 150`. Fill skips translated pages. Other pages keep their existing translations or the original, preserving page numbers. |
+| Repair a translation | **译文版本 → 版本重译** updates the same version and defaults to its recorded pages. Confirm whether to include untranslated pages each time. Retranslation calls the model again. Reflow uses only the local translation archive and stops if records are missing. Older versions without coverage require manual selection. Both output PDFs are required. |
 | Try a different model | Start a new translation from **视图**. Keep reading the current copy until the new one succeeds. Translation version history keeps all successful versions. Preview, switch back or delete inactive copies. |
 
 **Highlight selections** in the original, Chinese and bilingual views. Use yellow, green, blue or pink. Click a quote in the notes list to return to the view and passage you marked. Dock the list beside the PDF or export notes, highlights and comments together as Markdown.

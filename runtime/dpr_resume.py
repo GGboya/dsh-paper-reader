@@ -20,6 +20,117 @@ def key(*parts):
     ).hexdigest()
 
 
+class ReplayError(RuntimeError):
+    pass
+
+
+class Replay:
+    """Version-local scratch archive. Node promotes only successful jobs."""
+
+    def __init__(self, path, doc, first, stop, readonly, tracking=None):
+        self.first, self.stop = first, stop
+        self.doc, self.readonly, self.tracking = doc, readonly, tracking
+        self.lock = threading.Lock()
+        self.failed = False
+        uri = Path(path).resolve().as_uri() + ("?mode=ro" if readonly else "?mode=rwc")
+        self.db = sqlite3.connect(uri, uri=True, check_same_thread=False)
+        try:
+            if readonly:
+                count = self.db.execute(
+                    "SELECT count(*) FROM coverage WHERE doc=? AND page>=? AND page<?",
+                    (doc, first, stop),
+                ).fetchone()[0]
+                if count != stop - first:
+                    raise ReplayError("所选页缺少可复用译文，请先翻译这些页面")
+            else:
+                self.db.execute("PRAGMA journal_mode=DELETE")
+                self.db.execute("CREATE TABLE IF NOT EXISTS coverage("
+                                "doc TEXT, page INTEGER, PRIMARY KEY(doc,page))")
+                self.db.execute("CREATE TABLE IF NOT EXISTS replay("
+                                "doc TEXT, start INTEGER, stop INTEGER, k TEXT, v TEXT, checksum TEXT,"
+                                "PRIMARY KEY(doc,k,start,stop))")
+                # Invalidate batches touching this span, retaining unaffected paragraphs.
+                self.db.execute("DELETE FROM replay WHERE doc=? AND start<? AND stop>?",
+                                (doc, stop, first))
+        except Exception:
+            self.db.close()
+            raise
+
+    def _write(self, first, stop, k, value):
+        args = (self.doc, first, stop, k, value)
+        self.db.execute("INSERT OR REPLACE INTO replay VALUES (?,?,?,?,?,?)",
+                        (*args, key(*args)))
+
+    def record(self, k, value):
+        with self.lock:
+            try:
+                self._write(self.first, self.stop, k, value)
+            except Exception:
+                self.failed = True
+                raise
+        return value
+
+    def _read(self, k, exact=False):
+        span = "start=? AND stop=?" if exact else "start>=? AND stop<=?"
+        rows = self.db.execute(
+            "SELECT start,stop,v,checksum FROM replay WHERE doc=? AND k=? AND " + span,
+            (self.doc, k, self.first, self.stop),
+        )
+        result = None
+        for first, stop, value, checksum in rows:
+            if (not isinstance(value, str) or not value.strip()
+                    or checksum != key(self.doc, first, stop, k, value)
+                    or (result is not None and value != result)):
+                raise ReplayError("译文损坏或段落存在多个译法，请缩小重排范围")
+            result = value
+        return result
+
+    def lookup(self, k, text, languages):
+        with self.lock:
+            try:
+                value = self._read(k, exact=True)
+                if value is not None:
+                    return value
+                # BabelDOC 0.8.2 groups paragraphs across page boundaries. Changing
+                # the selection changes IDs, surrounding titles and batch sizes.
+                _, marker, data = text.rpartition("## Here is the input:\n")
+                items = json.loads(data) if marker else []
+                if not isinstance(items, list) or not items:
+                    raise ReplayError("缺少可复用译文")
+                outputs = []
+                for item in items:
+                    value = self._read(key("paragraph", languages, item["input"]))
+                    if value is None:
+                        raise ReplayError("缺少可复用段落译文")
+                    outputs.append({"id": item["id"], "output": value})
+                return json.dumps(outputs, ensure_ascii=False)
+            except Exception as exc:
+                # Rust can catch callback errors and continue with original text.
+                self.failed = True
+                raise ReplayError("译文资料不足，已停止重新排版") from exc
+
+    def finish(self, languages):
+        if self.failed:
+            raise ReplayError("译文资料不足或损坏，无法完成操作，请重新翻译所选页")
+        if self.readonly:
+            return
+        if self.tracking and self.tracking.is_file():
+            pages = json.loads(self.tracking.read_text(encoding="utf8"))["page"]
+            if len(pages) == self.stop - self.first:
+                for i, page in enumerate(pages, self.first):
+                    values = {}
+                    for row in page.get("paragraph", []):
+                        source, out = row.get("input"), row.get("output")
+                        if isinstance(source, str) and isinstance(out, str) and out.strip():
+                            values.setdefault(source, set()).add(out)
+                    for source, outputs in values.items():
+                        self._write(i, i + 1, key("paragraph", languages, source),
+                                    next(iter(outputs)) if len(outputs) == 1 else None)
+        self.db.executemany("INSERT OR REPLACE INTO coverage VALUES (?,?)",
+                            ((self.doc, i) for i in range(self.first, self.stop)))
+        self.db.commit()
+
+
 class Checkpoints:
     def __init__(self, root, source, engine):
         root = Path(root)
@@ -154,6 +265,9 @@ class Pool:
         self.revision = None
         self.checked = self.reported = 0
         self.hits = 0
+        self.mode = os.getenv("DPR_PAGE_MODE")
+        self.replay = None
+        self.languages = None
         self.plan = (
             json.loads(Path(os.environ["DPR_PLAN_FILE"]).read_text(encoding="utf8"))
             if os.getenv("DPR_PLAN_FILE")
@@ -339,6 +453,10 @@ class Pool:
 
     def before_send(self):
         """A split or parameter fallback makes extra requests within one reservation."""
+        if self.mode == "reflow":
+            if self.replay:
+                self.replay.failed = True
+            raise ReplayError("重新排版禁止调用模型")
         lane = getattr(self.local, "lane", None)
         if lane is None:
             return
@@ -412,7 +530,19 @@ class Pool:
                 if not isinstance(text, str) or not text.strip():
                     return ""
                 owner.translate_call_count += 1
-                cache = not (ignore_cache or owner.ignore_cache)
+                cache = self.mode not in ("retry", "reflow") and not (ignore_cache or owner.ignore_cache)
+                if self.replay:
+                    self.languages = (owner.lang_in, owner.lang_out)
+                    replay_key = key("prompt", self.languages, llm, text,
+                                     bool((rate_limit_params or {}).get("request_json_mode")))
+                if self.mode == "reflow":
+                    if not self.replay:
+                        raise ReplayError("缺少可复用译文")
+                    saved = self.replay.lookup(replay_key, text, self.languages)
+                    owner.translate_cache_call_count += 1
+                    with self.lock:
+                        self.hits += 1
+                    return saved
                 request = key(
                     "prompt-v1",
                     self.terms,
@@ -446,7 +576,7 @@ class Pool:
                                 with self.lock:
                                     self.hits += 1
                                     self.report()
-                                return saved
+                                return self.replay.record(replay_key, saved) if self.replay else saved
                     excluded = set()
                     last = None
                     attempts = 0
@@ -483,7 +613,7 @@ class Pool:
                         finally:
                             self.local.lane = None
                             self.release(lane, error)
-                        if cache:
+                        if cache and not self.mode:
                             if self.store:
                                 self.store.put(key(request, lane.identity), out)
                             if lane is self.primary and not self.terms:
@@ -491,7 +621,7 @@ class Pool:
                                     owner.cache.set(text, out)
                                 except Exception:
                                     pass
-                        return out
+                        return self.replay.record(replay_key, out) if self.replay else out
                     status = getattr(last, "status_code", None)
                     if getattr(last, "output_truncated", False):
                         reason = "模型输出仍被截断"
@@ -543,13 +673,35 @@ def setup(engine, emit):
             install_layout(store, emit)
     except Exception as exc:
         emit({"kind": "cache-unavailable", "reason": type(exc).__name__})
-    return Pool(
+    pool = Pool(
         os.environ["DPR_CONTROL"],
         store,
-        os.environ["DPR_PRIMARY"],
+        "offline" if os.getenv("DPR_PAGE_MODE") == "reflow" else os.environ["DPR_PRIMARY"],
         int(sys.argv[sys.argv.index("--qps") + 1]),
         emit,
     )
+    path = os.getenv("DPR_REPLAY")
+    if pool.mode and not path:
+        raise ReplayError("缺少版本译文归档路径")
+    if path:
+        source = Path(sys.argv[sys.argv.index("--files") + 1])
+        first = int(os.getenv("DPR_VOLUME_START", "0"))
+        if os.getenv("DPR_VOLUME_STOP"):
+            stop = int(os.environ["DPR_VOLUME_STOP"])
+        else:
+            import pymupdf
+            with pymupdf.open(source) as doc:
+                stop = first + len(doc)
+        tracking = None
+        if "--working-dir" in sys.argv:
+            work = Path(sys.argv[sys.argv.index("--working-dir") + 1])
+            tracking = work / source.stem / "translate_tracking.json"
+        document = os.getenv("DPR_SOURCE_ID") or digest(source)
+        try:
+            pool.replay = Replay(path, document, first, stop, pool.mode == "reflow", tracking)
+        except sqlite3.Error as exc:
+            raise ReplayError("版本译文归档缺失、损坏或无法打开，请重新翻译所选页") from exc
+    return pool
 
 
 def prewarm(engine, source, work):

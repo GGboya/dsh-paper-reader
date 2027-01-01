@@ -88,6 +88,7 @@ import {
 } from './zotero.ts'
 import { alignmentPage } from './translation-alignment.ts'
 import { activateTranslationVersion, deleteTranslationVersion, listTranslationVersions } from './translation-versions.ts'
+import { validateSelection, type PageSelection } from './page-selection.ts'
 import {
   clearTranslateConfig,
   deleteTranslateEndpoint,
@@ -2012,10 +2013,12 @@ export function registerRoutes(ctx: Context, config: PluginConfig,
         json(res, 404, { error: err instanceof Error ? err.message : String(err), code: 'version-not-found' })
         return
       }
-      const versionTag = variant ? requestedVersion || listTranslationVersions(ref).activeId || 'none' : 'orig'
+      const versions = variant ? listTranslationVersions(ref) : null
+      const versionTag = variant ? requestedVersion || versions?.activeId || 'none' : 'orig'
+      const revision = versions?.versions.find(v => v.id === versionTag)?.revision
       const st = await stat(pdfPath) // 变体不存在时 404/500 由外层兜底
       // ETag = 版本指针 + 文件 mtime+size：切换版本时即使大小/时间相同也不会误用旧缓存。
-      const etag = `"${versionTag}-${Math.trunc(st.mtimeMs).toString(16)}-${st.size.toString(16)}"`
+      const etag = `"${versionTag}${revision ? `-r${revision}` : ''}-${Math.trunc(st.mtimeMs).toString(16)}-${st.size.toString(16)}"`
       const cacheHeaders: Record<string, string> = {
         etag,
         'last-modified': st.mtime.toUTCString(),
@@ -2193,7 +2196,7 @@ export function registerRoutes(ctx: Context, config: PluginConfig,
 
     if (sub === '/api/zh/versions' && req.method === 'GET') {
       const ref = locate(url)
-      json(res, 200, { ...listTranslationVersions(ref), busy: zhStatus(ref).busy })
+      json(res, 200, { ...listTranslationVersions(ref), busy: zhStatus(ref).busy, pageSelection: true })
       return
     }
 
@@ -2299,7 +2302,7 @@ export function registerRoutes(ctx: Context, config: PluginConfig,
 
     // 启动后台翻译（幂等；force=true 为新建候选版本，成功后自动切换，绝不先删当前版本）。
     if (sub === '/api/zh/generate' && req.method === 'POST') {
-      const body = (await readBody(req)) as { topic?: string; name?: string; path?: string; force?: boolean; endpointId?: string; pool?: unknown }
+      const body = (await readBody(req, 1024 * 1024)) as { topic?: string; name?: string; path?: string; force?: boolean; endpointId?: string; pool?: unknown; selection?: unknown }
       let ref: PaperRef
       try {
         // 同样写盘（<文献>-zh.pdf 落在 PDF 旁边）→ 与 transcribe 同一套 path 边界约束
@@ -2307,6 +2310,22 @@ export function registerRoutes(ctx: Context, config: PluginConfig,
       } catch (err) {
         if (manageFail(res, err)) return
         throw err
+      }
+      let selection: PageSelection | undefined
+      if (body.selection !== undefined) {
+        try { selection = validateSelection(body.selection, listTranslationVersions(ref)) }
+        catch (err) {
+          json(res, 400, { started: false, error: (err as Error).message, reason: (err as Error).message })
+          return
+        }
+      }
+      // Offline reflow must not create a provider bridge, load credentials into the worker or accept extra lanes.
+      if (selection?.mode === 'reflow') {
+        ref.pdfSource = await ensurePaperPdf(ref)
+        const offline = { model: 'offline', baseUrl: 'http://127.0.0.1:1/v1', apiKey: 'offline' }
+        const result = await restartTranslation(ref, libDir(), offline, {}, (await readTranslateEndpointStore()).options, { selection })
+        json(res, result.started ? 200 : 409, result)
+        return
       }
       const { endpoint, source } = await resolveTranslation(config.translate, undefined, body.endpointId)
       if (body.endpointId && source === 'none') {
@@ -2334,10 +2353,10 @@ export function registerRoutes(ctx: Context, config: PluginConfig,
         // 整篇 PDF 在任务开始时固定 provider/model；运行期间换 Harness 模型不会把任务切成两套模型。
         const versionMeta = {
           provider: followed?.providerName ?? (source === 'harness' ? 'Harness' : null),
-          endpointId: primary, pool: entries,
+          endpointId: primary, pool: entries, ...(selection ? { selection } : {}),
         }
         const endpointForRun = bridge?.endpoint ?? endpoint
-        const r = body.force
+        const r = body.force || selection?.versionId
           ? await restartTranslation(ref, libDir(), endpointForRun, hooks, runOptions, versionMeta)
           : await startTranslation(ref, libDir(), endpointForRun, hooks, runOptions, versionMeta)
         if (!r.started) await bridge?.close()

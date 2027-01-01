@@ -234,6 +234,24 @@ def install_translation(pool=None):
 
     from babeldoc.translator.translator import OpenAITranslator
 
+    if os.getenv("DPR_PAGE_MODE") == "reflow":
+        if not pool or pool.mode != "reflow" or not pool.replay:
+            raise RuntimeError("缺少重新排版所需的译文归档")
+
+        def offline(owner, text, *args, **kwargs):
+            if text is None:  # BabelDOC probes LLM support at startup.
+                return ""
+            pool.before_send()
+
+        pool.install(OpenAITranslator, offline, is_quota_exhausted)
+        OpenAITranslator.do_translate = offline
+        OpenAITranslator.do_llm_translate = offline
+        # The CLI requires a key and constructs a client even for cache hits.
+        # No usable SDK client should exist in this dedicated child process.
+        openai.OpenAI = lambda *args, **kwargs: None
+        sys.argv.extend(["--openai-api-key", "offline"])
+        return {}
+
     log = logging.getLogger("dpr.babeldoc")
 
     stats = {"splits": 0, "truncated": 0, "param_fallback": 0, "thinking_fallback": 0}
@@ -533,6 +551,10 @@ def load_layout_engine() -> str:
 
 def main() -> int:
     _reconfigure_streams()
+    strict = any(k in os.environ for k in ("DPR_SELECTION", "DPR_PAGE_MODE", "DPR_REPLAY"))
+    if strict and not os.getenv("DPR_CONTROL"):
+        note("缺少翻译任务控制文件，已停止")
+        return 1
     if os.getenv("DPR_CONTROL") and sys.argv[1:2] != ["--dpr-prewarm"]:
         from dpr_volumes import VolumeTranslationError, child_guard, translate_volumes
         if os.getenv("DPR_HEARTBEAT"):
@@ -557,6 +579,16 @@ def main() -> int:
 
     pool = None
     try:
+        mode = os.getenv("DPR_PAGE_MODE")
+        if "DPR_SELECTION" in os.environ or "DPR_PAGE_MODE" in os.environ:
+            if mode not in ("fill", "retry", "reflow"):
+                raise RuntimeError("缺少有效选页模式")
+            if "DPR_SELECTION" in os.environ:
+                with open(os.environ["DPR_SELECTION"], encoding="utf8") as selection:
+                    if json.load(selection)["mode"] != mode:
+                        raise RuntimeError("选页模式不一致")
+        if strict and not os.getenv("DPR_REPLAY"):
+            raise RuntimeError("缺少版本译文归档路径")
         install_progress()
         install_layout_device(layout_providers)
         if os.getenv("DPR_CONTROL"):
@@ -564,13 +596,24 @@ def main() -> int:
             pool = setup(engine, emit)
         install_translation(pool)
     except Exception as exc:  # 补丁失败也要能翻：退回原版 babeldoc
+        if strict:
+            if pool and pool.replay:
+                pool.replay.db.close()
+            note(f"翻译保护初始化失败，已停止：{exc}")
+            emit({"kind": "exit", "code": 1, "error": str(exc)})
+            return 1
         note(f"patch failed, falling back to plain babeldoc: {exc!r}")
 
-    import babeldoc.main as bmain
-
     try:
-        asyncio.run(bmain.main())
+        import babeldoc.main as bmain
+        try:
+            asyncio.run(bmain.main())
+        except SystemExit as exc:
+            if exc.code != 0:
+                raise
         if pool:
+            if pool.replay:
+                pool.replay.finish(pool.languages)
             pool.report(True)
     except SystemExit as exc:
         emit({"kind": "exit", "code": exc.code if isinstance(exc.code, int) else 1})
@@ -581,6 +624,9 @@ def main() -> int:
         traceback.print_exc()
         emit({"kind": "exit", "code": 1, "error": f"{type(exc).__name__}: {exc}"})
         return 1
+    finally:
+        if pool and pool.replay:
+            pool.replay.db.close()
     emit({"kind": "exit", "code": 0})
     return 0
 
