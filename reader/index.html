@@ -3472,21 +3472,36 @@ $('zh-cancel').onclick = async () => {
     await refreshZhState();
   }
 };
-// 别人启动的翻译（另开会话/刷新页面后进来）也要能看到进度：busy 就自动挂一个低成本轮询
+// 队列可能在打开论文之后才启动。可见时低频探测当前论文，忙时切换到进度刷新。
 let zhWatch = null;
+let zhChecking = false;
 let zhGenerating = false;
 function ensureZhWatch() {
-  if (zhState.busy && !zhWatch && !zhGenerating) {
-    zhWatch = setInterval(() => { void refreshZhState(); }, 1200);
-  } else if (!zhState.busy && zhWatch) {
-    clearInterval(zhWatch); zhWatch = null;
-  }
+  clearTimeout(zhWatch);
+  if (!current || document.hidden || zhGenerating || zhChecking) return;
+  zhWatch = setTimeout(checkZhActivity, zhState.busy ? 1200 : 5000);
 }
-async function refreshZhState() {
+async function checkZhActivity() {
+  clearTimeout(zhWatch);
+  if (!current || document.hidden || zhGenerating || zhChecking) return;
+  zhChecking = true;
+  try {
+    if (!openingPaper) await refreshZhState(true);
+  } catch { /* 短暂断连保留上次进度，下一轮重试。 */ }
+  finally { zhChecking = false; ensureZhWatch(); }
+}
+document.addEventListener('visibilitychange', checkZhActivity);
+window.addEventListener('focus', checkZhActivity);
+async function refreshZhState(background = false) {
   const prev = zhState;
   const paper = current;
   const next = await api(`/zh?topic=${encodeURIComponent(current.topic)}&name=${encodeURIComponent(current.name)}`);
   if (current !== paper) return;
+  if (background && (zhGenerating || prev !== zhState || openingPaper)) return;
+  // 空闲探测不重绘控件，也不扰动当前视图。
+  if (background && !prev.busy && !next.busy && prev.error === next.error &&
+      prev.zh === next.zh && prev.dual === next.dual && prev.activeId === next.activeId &&
+      prev.activeRevision === next.activeRevision) return;
   zhState = next;
   // 译文生成完成/被删除/新增：旧文档与已画节点全部失效（重新翻译后文件内容变了）。
   if (!openingPaper && (prev.busy !== zhState.busy || prev.zh !== zhState.zh || prev.dual !== zhState.dual || prev.activeId !== zhState.activeId || prev.activeRevision !== zhState.activeRevision)) {
