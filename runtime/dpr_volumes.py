@@ -557,7 +557,9 @@ def _translate_volumes(emit, selection):
         else:
             engine = version("babeldoc")
             identity = key(
-                "volumes-replay-v1" if archive else "volumes-v3",
+                # Reuse verified full-document volumes from before replay was
+                # introduced. Missing replay coverage only blocks offline reflow.
+                "volumes-v3",
                 source_id,
                 os.environ["DPR_PRIMARY"],
                 size,
@@ -593,7 +595,7 @@ def _translate_volumes(emit, selection):
                     else None,
                 }
             )
-            if ledger.valid(first, stop) and (not archive or (root / "replay.sqlite").is_file()):
+            if ledger.valid(first, stop):
                 resumed += 1
             else:
                 with tempfile.TemporaryDirectory(
@@ -773,6 +775,6 @@ def _translate_volumes(emit, selection):
                     file.write(json.dumps(data, ensure_ascii=False)[1:-1])
                 file.write(",{}" * (count - cursor))
                 file.write("]}")
-        if archive:
+        if archive and (root / "replay.sqlite").is_file():
             shutil.copyfile(root / "replay.sqlite", archive)
         return 0

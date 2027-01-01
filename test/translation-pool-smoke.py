@@ -138,6 +138,11 @@ for n in range(4):
         PYTHONIOENCODING="utf-8",
         OMP_NUM_THREADS="1",
     )
+    if volumes:
+        # Resume an interrupted pre-archive job with the upgraded reader.
+        env.pop("DPR_REPLAY", None)
+        if n:
+            env["DPR_REPLAY"] = str(target / "replay.sqlite")
     cmd = [
         sys.executable,
         "runtime/babeldoc-driver.py",
@@ -232,6 +237,7 @@ if os.getenv('DPR_VOLUME_START')=='2' and os.getenv('DPR_ONNX_DEVICE')=='dml':
             assert retries == ([2] if n == 1 else []), retries
             report = [e for e in events if e["kind"] == "volumes"][-1]
             assert report["resumed"] == {1: 1, 2: 3, 3: 2}[n], report
+            assert (target / "replay.sqlite").stat().st_size > 0
             track = json.loads(
                 (target / "work/test/translate_tracking.json").read_text(
                     encoding="utf8"
