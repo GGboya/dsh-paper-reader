@@ -13,6 +13,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
+import { runInNewContext } from 'node:vm'
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, statSync, existsSync, rmSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
@@ -29,7 +30,7 @@ process.env.DSH_HOME = HOME
 
 const { registerRoutes } = await import(pathToFileURL(dist('host.js')).href)
 const { mineruConfigPath, writeMineruConfig, MINERU_DEFAULTS } = await import(pathToFileURL(dist('mineru-config.js')).href)
-const { testMineruLocal } = await import(pathToFileURL(dist('mineru-config.js')).href)
+const { readMineruConfig, testMineruLocal } = await import(pathToFileURL(dist('mineru-config.js')).href)
 
 const DATA = mkdtempSync(join(tmpdir(), 'dpr-routes-data-'))
 
@@ -247,6 +248,32 @@ test('DELETE /api/mineru/config：清除自填配置并回落（文件删除）'
   assert.ok(!existsSync(mineruConfigPath(HOME)))
   const g = await api('/api/mineru/config')
   assert.equal(g.body.mode, MINERU_DEFAULTS.mode)
+})
+
+test('MinerU 设置：本地和云端草稿互不提交，切回普通 PDF 保存后仍保留原地址和两把密钥', async t => {
+  const client = readFileSync(join(ROOT, '..', 'lib', 'client.js'), 'utf8')
+  const payload = runInNewContext(client + '\n;dprMineruPayload', { window: { __ModuleLoader__: { load() {} } } })
+  const local = { ...MINERU_DEFAULTS.local, baseUrl: 'http://127.0.0.1:8000', apiKey: SENTINEL }
+  const cloud = { ...MINERU_DEFAULTS.cloud, apiKey: 'stored-cloud-token' }
+  await writeMineruConfig({ mode: 'local', local, cloud }, HOME)
+  t.after(() => api('/api/mineru/config', { method: 'DELETE' }))
+
+  const { backend, effort, parseMethod } = local
+  const draft = { baseUrl: 'http://127.0.0.1:9000', backend, effort, parseMethod, apiKey: '' }
+  const form = { mode: 'local', ...draft, cloudApiKey: 'draft-cloud-token' }
+  const request = () => structuredClone(payload(form))
+  assert.deepEqual(request(), { mode: 'local', local: draft })
+  form.mode = 'cloud'
+  assert.deepEqual(request(), { mode: 'cloud', cloud: { apiKey: form.cloudApiKey } })
+  form.mode = 'off'
+  const body = request()
+  assert.deepEqual(body, { mode: 'off' })
+  assert.equal((await postJson('/api/mineru/config', body)).status, 200)
+  const saved = await readMineruConfig(HOME)
+  assert.equal(saved.mode, 'off')
+  assert.equal(saved.local.baseUrl, local.baseUrl)
+  assert.equal(saved.local.apiKey, local.apiKey)
+  assert.equal(saved.cloud.apiKey, cloud.apiKey)
 })
 
 test('未知 /api/mineru/* 子路由 → 404', async () => {

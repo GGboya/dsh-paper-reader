@@ -759,10 +759,9 @@ test('C1 设置卡片：MinerU 描述有「什么时候需要 + 配好后入口�
     assert.ok(new RegExp(`t\\('${k}'\\)`).test(client), `${k} 必须在卡片里真的被引用（不是死键）`)
   }
   // 卡片里三句人话：scan/formula 场景、配置后入口（重新转录按钮）、关闭时的边界
-  assert.match(client, /setMineruWhy: '[^']*扫描版/, 'zh 人话要提到扫描版（用户能对上号）')
-  assert.match(client, /setMineruWhy: '[^']*重新转录/, '要说清配好之后入口出现在哪')
+  assert.match(client, /setMineruWhy: '[^']*扫描件[^']*页面提示[^']*「转录」[^']*更多工具 → 公式引用[^']*重新转录/, '扫描件和公式识别的入口不同')
   assert.match(client, /setMineruOffHint: '[^']*pdf\.js/, '「关闭」时要如实说明 pdf.js 能做什么')
-  assert.match(client, /setMineruWhy: 'Scanned PDFs unreadable/, 'en 同步')
+  assert.match(client, /setMineruWhy: '[^']*Transcribe[^']*page notice[^']*scanned PDFs[^']*More tools → Formula citations[^']*Re-parse with MinerU/, 'en 同步')
 })
 
 // 文档归口说明（README 瘦身重构）：MinerU 的配置指引与实测声明已从两份 README 搬到

@@ -7020,8 +7020,8 @@ function renderEqPanel() {
       : eqIndex.reason === 'no-equations'
         ? '这篇论文没有解析出公式块（MinerU 产物存在，但 content_list 里没有 equation）。'
         : mineruMode === 'off'
-          ? '未启用 MinerU：请到 dsh 设置 → 论文伴读 → MinerU 解析后端 选择「本地」或「云端」并保存，然后回到这里点「重新转录」。'
-          : '未找到 MinerU 解析产物。在 dsh 设置 → 论文伴读 → MinerU 解析后端 启用后点下面按钮重新转录。';
+          ? '未启用 MinerU。请在 dsh 设置 → 论文伴读 → 转录与检索 → PDF 转录 中选择本地服务或云端，保存后回到这里重新转录。'
+          : '未找到 MinerU 解析产物。请点击下方按钮重新转录。';
     list.appendChild(n);
     // 门控：mode==='off' 时不渲染按钮（auto 会落到 pdf.js 并删掉已有的 MinerU 富产物）；
     // mode 未知（接口不可用）时照旧给按钮，保持与旧版一致的行为。
@@ -7939,7 +7939,7 @@ function collectSelectionChars(range) {
 function trNote(resp) {
   const reason = eqIndex && eqIndex.reason;
   if (eqIndex && eqIndex.source === 'none' && reason === 'no-mineru-artifact') {
-    return '⚠ 该论文未用 MinerU 转录：原文里的公式在文本层不可读，译文可能不准（顶栏 ∑ 公式 → 「用 MinerU 重新转录」）';
+    return '⚠ 该论文未用 MinerU 转录：原文里的公式在文本层不可读，译文可能不准（更多工具 → 公式引用 → 用 MinerU 重新转录）';
   }
   if (reason === 'no-equations') return '⚠ MinerU 产物里没有公式块：公式可能不准';
   if (reason === 'bad-artifact') return '⚠ MinerU 产物损坏或不可读，已忽略：公式可能不准';
