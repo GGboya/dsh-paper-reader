@@ -3480,6 +3480,8 @@ function ensureZhWatch() {
   clearTimeout(zhWatch);
   if (!current || document.hidden || zhGenerating || zhChecking) return;
   zhWatch = setTimeout(checkZhActivity, zhState.busy ? 1200 : 5000);
+  // Node-based reader hosts should be able to exit while an idle poll is pending.
+  zhWatch?.unref?.();
 }
 async function checkZhActivity() {
   clearTimeout(zhWatch);
