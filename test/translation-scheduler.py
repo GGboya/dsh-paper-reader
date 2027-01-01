@@ -1,6 +1,8 @@
 """Offline failure handling, removal and document isolation. No remote calls."""
 
 import json
+import sqlite3
+from unittest.mock import patch
 import sys
 import tempfile
 import time
@@ -9,7 +11,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "runtime"))
-from dpr_resume import Checkpoints, Lane, Pool
+from dpr_resume import Checkpoints, Lane, Pool, ReplayError, open_replay
 
 
 class Error(Exception):
@@ -30,6 +32,23 @@ class Scheduler(unittest.TestCase):
         self.pool.refresh()
         self.alt = Lane("alt", "second", object(), 3, 1)
         self.pool.lanes.append(self.alt)
+
+    def test_replay_contention(self):
+        busy = sqlite3.OperationalError("busy")
+        busy.sqlite_errorcode = sqlite3.SQLITE_BUSY
+        busy.sqlite_errorname = "SQLITE_BUSY"
+        args = (self.root / "archive.sqlite", "doc", 250, 300, False, None)
+        with patch("dpr_resume.time.sleep"), patch("dpr_resume.Replay", side_effect=[busy, "opened"]):
+            self.assertEqual(open_replay(*args), "opened")
+        with patch("dpr_resume.time.sleep"), patch("dpr_resume.Replay", side_effect=busy) as replay:
+            with self.assertRaisesRegex(ReplayError, "占用.*SQLITE_BUSY"):
+                open_replay(*args)
+            self.assertEqual(replay.call_count, 3)
+        args[0].write_bytes(b"not a database" * 100)
+        with self.assertRaisesRegex(ReplayError, "格式异常.*SQLITE_NOTADB"):
+            open_replay(*args)
+        with self.assertRaisesRegex(ReplayError, "只读.*SQLITE_CANTOPEN"):
+            open_replay(self.root / "missing.sqlite", "doc", 0, 1, True, None)
 
     def test_limits_and_meter(self):
         self.pool.plan.update(rpm=1, tpm=10)

@@ -131,6 +131,30 @@ class Replay:
         self.db.commit()
 
 
+def open_replay(path, document, first, stop, readonly, tracking):
+    """Retry transient SQLite contention only, before any translation requests."""
+    for attempt in range(3):
+        try:
+            return Replay(path, document, first, stop, readonly, tracking)
+        except sqlite3.Error as exc:
+            code = getattr(exc, "sqlite_errorcode", 0) & 255
+            detail = getattr(exc, "sqlite_errorname", type(exc).__name__)
+            if code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                if attempt < 2:
+                    time.sleep(0.5 * (attempt + 1))
+                    continue
+                reason = "译文归档正被占用，请等待上一任务结束后重试"
+            elif code in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB):
+                reason = "译文归档格式异常，请保留原文件并检查备份"
+            elif code == sqlite3.SQLITE_FULL:
+                reason = "译文归档写入失败，请检查磁盘剩余空间"
+            elif readonly and code == sqlite3.SQLITE_CANTOPEN:
+                reason = "无法打开重排所需的只读译文归档，请检查版本文件"
+            else:
+                reason = "无法访问译文归档，请检查文件和目录权限后重试"
+            raise ReplayError(f"{reason}（{detail}）") from exc
+
+
 class Checkpoints:
     def __init__(self, root, source, engine):
         root = Path(root)
@@ -723,10 +747,7 @@ def setup(engine, emit):
             work = Path(sys.argv[sys.argv.index("--working-dir") + 1])
             tracking = work / source.stem / "translate_tracking.json"
         document = os.getenv("DPR_SOURCE_ID") or digest(source)
-        try:
-            pool.replay = Replay(path, document, first, stop, pool.mode == "reflow", tracking)
-        except sqlite3.Error as exc:
-            raise ReplayError("版本译文归档缺失、损坏或无法打开，请重新翻译所选页") from exc
+        pool.replay = open_replay(path, document, first, stop, pool.mode == "reflow", tracking)
     return pool
 
 
