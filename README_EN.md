@@ -25,7 +25,7 @@ Click **Ask with a screenshot** in the toolbar. Drag a rectangle on one page of 
 
 ## Install
 
-Current version **[v1.24.0](https://www.npmjs.com/package/@ggboy123/dsh-paper-reader)**. Supports dsh 0.2.x from 0.2.0-rc.2, 0.3.x from 0.3.0-rc.1, and 0.4.x from 0.4.0-rc.1.
+Current version **[v1.25.0](https://www.npmjs.com/package/@ggboy123/dsh-paper-reader)**. Supports dsh 0.2.x from 0.2.0-rc.2, 0.3.x from 0.3.0-rc.1, and 0.4.x from 0.4.0-rc.1.
 
 1. Sign in to the [DeepSeek desktop app](https://www.deepseek.com/download/), open **Plugins → Add plugin** in the sidebar and paste the package name.
 
