@@ -335,3 +335,115 @@ async function deleteLocked(ref: VersionPaperRef, id: string): Promise<Translati
   }
   return next
 }
+
+export async function publishRepair(ref: VersionPaperRef, input: PublishVersionInput, versionId: string): Promise<TranslationVersion> {
+  const expected = input.target?.revision
+  return serializeWrite(ref, () => reviseTranslation(ref, versionId, expected, input))
+}
+
+// Recover the last undo handle after reopening DSH. Never follow a link into another store.
+export function repairUndoHandle(ref:VersionPaperRef,id:string) {
+  try {
+    const state=listTranslationVersions(ref)
+    const base=state.versions.find(v=>v.id===id)
+    if (state.warning || !base?.revision || base.legacy) return null
+    const undo=join(translationStoreDir(ref),translationVersionFolder(base),'undo')
+    const marker=join(undo,'snapshot.json')
+    if (!lstatSync(undo).isDirectory() || !safeFile(marker) || statSync(marker).size>4096) return null
+    const snap=JSON.parse(readFileSync(marker,'utf8'))
+    if (snap.id===id && snap.revision===base.revision && typeof snap.undoId==='string' &&
+        /^[a-f0-9]{32}$/.test(snap.undoId)) return snap.undoId as string
+  } catch { /* No complete, readable snapshot */ }
+  return null
+}
+
+export async function undoRepair(ref: VersionPaperRef, versionId: string): Promise<TranslationVersion> {
+  const expected = listTranslationVersions(ref).versions.find(v => v.id === versionId)?.revision
+  return serializeWrite(ref, () => reviseTranslation(ref, versionId, expected))
+}
+
+function repairFileSize(path: string): number {
+  const stat = lstatSync(path)
+  if (!stat.isFile()) throw new Error('校对文件异常')
+  return stat.size
+}
+
+// A revision contains its own single undo snapshot. Never copy an earlier undo directory.
+async function reviseTranslation(ref: VersionPaperRef, id: string, expected: number | undefined, input?: PublishVersionInput): Promise<TranslationVersion> {
+  checkCancelled(input?.isCancelled)
+  assertWritableStore(ref)
+  const state = listTranslationVersions(ref)
+  const base = state.versions.find(v => v.id === id)
+  if (state.warning || !base?.variants.zh) throw new Error(state.warning || '目标译文版本不存在')
+  const stale = '译文版本已变化，请刷新后重试'
+  const revision = base.revision ?? 0
+  if (expected !== revision || (input && input.target?.versionId !== id)) throw new Error(stale)
+  if (!input && !revision) throw new Error('没有可撤销的校对')
+
+  const store = translationStoreDir(ref)
+  const current = join(store, translationVersionFolder(base))
+  const version = { ...base, revision: revision + 1, bytes: 0 }
+  delete version.legacy
+  const next = join(store, translationVersionFolder(version))
+  const variants = base.variants.dual ? ['zh', 'dual'] as const : ['zh'] as const
+  const sources = new Map(input?.files.map(f => [f.variant, f.source]))
+  if (input && (input.files.length !== variants.length || variants.some(v => !sources.has(v)))) {
+    throw new Error('校对产物必须包含原版本的全部 PDF')
+  }
+  const undo = join(input ? next : current, 'undo')
+  const marker = join(undo, 'snapshot.json')
+  let sizes: Record<string, number> = {}
+  if (!input) {
+    if (!lstatSync(undo, { throwIfNoEntry: false })?.isDirectory() ||
+      !lstatSync(marker, { throwIfNoEntry: false })?.isFile()) throw new Error('没有可撤销的校对')
+    const saved = JSON.parse(readFileSync(marker, 'utf8'))
+    if (saved.id !== id || saved.revision !== revision || !saved.sizes ||
+        Object.hasOwn(saved.sizes, 'dual.pdf') !== base.variants.dual) throw new Error(stale)
+    sizes = saved.sizes
+  }
+  await mkdir(store, { recursive: true })
+  await mkdir(next) // Never overwrite another writer's staging directory.
+  try {
+    if (input) await mkdir(undo)
+    async function stage(name: string, original?: string, replacement?: string) {
+      const backup = join(undo, name)
+      const dest = join(next, name)
+      if (input) {
+        if (original) {
+          sizes[name] = repairFileSize(original)
+          await copyFile(original, backup)
+        }
+        if (replacement) {
+          repairFileSize(replacement)
+          await copyFile(replacement, dest)
+        }
+      } else if (sizes[name] !== undefined) {
+        if (repairFileSize(backup) !== sizes[name]) throw new Error('撤销文件不完整')
+        await copyFile(backup, dest)
+      }
+    }
+    for (const variant of variants) {
+      const name = variant + '.pdf'
+      await stage(name, versionFile(ref, base, variant), sources.get(variant))
+      const bytes = repairFileSize(join(next, name))
+      if (!bytes) throw new Error('校对 PDF 为空')
+      version.bytes += bytes
+    }
+    const existing = (name: string) => {
+      const path = join(current, name)
+      return !base.legacy && lstatSync(path, { throwIfNoEntry: false }) ? path : undefined
+    }
+    const replay = existing('replay.sqlite')
+    await stage('replay.sqlite', replay, input?.replaySource ?? replay)
+    const alignment = existing('alignment.json')
+    await stage('alignment.json', alignment, input?.alignment === undefined ? alignment : undefined)
+    if (input?.alignment) await writeFile(join(next, 'alignment.json'), JSON.stringify(input.alignment), { mode: 0o600 })
+    if (input) await writeFile(marker, JSON.stringify({ id, revision: version.revision, sizes, undoId: randomBytes(16).toString("hex") }), { mode: 0o600 })
+    await writeState(ref, { ...state, versions: state.versions.map(v => v.id === id ? version : v) }, input?.isCancelled)
+  } catch (error) {
+    await rm(next, { recursive: true, force: true })
+    throw error
+  }
+  if (!base.legacy) await rm(current, { recursive: true, force: true }).catch(() => {})
+  return version
+}

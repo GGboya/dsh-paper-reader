@@ -15,7 +15,8 @@ export const inject = ['tools']
 
 export function apply(ctx: Context, config: PluginConfig = {}) {
   const catalog: CatalogHooks = {}
-  registerTools(ctx, config, catalog)
+  let images: import('./ask-images.ts').ImageService | undefined
+  registerTools(ctx, config, catalog, () => images)
   console.log(`[dsh-paper-reader] registered reading, study and library tools`)
 
   // dsh 0.2 / 0.3 的提示词服务是可选能力。自定义完整 persona 仍由宿主优先处理。
@@ -30,7 +31,6 @@ export function apply(ctx: Context, config: PluginConfig = {}) {
   // agentDefaultModel + llm 用于「全文翻译默认跟随 Harness」：只读当前选择并调用，不写宿主配置。
   ctx.inject(['webServer', 'connection', 'sessionController', 'workspaceController', 'workspaceRegistry', 'agentDefaultModel', 'llm'], (rctx) => {
     // Optional on older hosts. Keep text-only routes alive when absent.
-    let images: import('./ask-images.ts').ImageService | undefined
     rctx.inject(['attachments'], scope => {
       scope.effect(() => {
         images = (scope as unknown as { attachments: typeof images }).attachments

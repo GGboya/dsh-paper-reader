@@ -59,3 +59,28 @@ test('hidden, transient errors, concurrent wakeups and a stale paper response',a
   assert.equal(ctx.zhState.busy,false)
   assert.deepEqual([...timers.values()],[5000])
 })
+
+test('page 583 stays mounted during repair, failed replay and a pending preview', async()=>{
+  for(const mode of ['dual','zh','split']){
+    const {ctx}=reader()
+    let resets=0
+    const base={zh:true,dual:true,activeId:'v1',activeRevision:3}
+    Object.assign(ctx,{pdfDoc:{numPages:584},curPage:583,viewMode:mode,activeKey:mode,
+      zhState:{...base,busy:false},livePos:()=>({p:ctx.curPage,r:.45}),
+      captureScrollAnchor:()=>({page:583,ratio:.3}),
+      invalidateAltViews:async()=>{resets++;ctx.curPage=1},toast(){}})
+    for(const state of [{busy:true},{busy:false,error:'离线重排失败'},{busy:true},{busy:false}]){
+      ctx.api=async()=>({...base,...state})
+      await ctx.refreshZhState(true)
+      assert.equal(ctx.curPage,583)
+      assert.equal(resets,0)
+    }
+    Object.assign(ctx,{pageMode:'scroll',lazyView:true,openSplit:async()=>{},
+      ensureLazyPage:async p=>assert.equal(p,583),
+      restoreScrollAnchor:(pane,box,a)=>{ctx.curPage=a.page}})
+    ctx.api=async()=>({...base,busy:false,activeRevision:4})
+    await ctx.refreshZhState(true)
+    assert.equal(resets,1)
+    assert.equal(ctx.curPage,583)
+  }
+})

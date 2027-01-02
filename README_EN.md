@@ -23,6 +23,12 @@ Hold **Ctrl (or ⌘) and scroll** to zoom around the pointer from 10% to 300%. C
 
 Click **Ask with a screenshot** in the toolbar. Drag a rectangle on one page of the original, translation, bilingual PDF or either split pane. Type a question and send it. Redraw to adjust the crop or press Esc to cancel. The preview and attachment reflect the PDF’s current color mode. DSH sends the image with your question to the conversation and model. The plugin saves no copy in the paper library or notes. Only select content you are willing to share with the model. Text questions remain available on hosts without image support.
 
+## Proofread a translation
+
+Select a region on the translated side with the screenshot tool. Enter “修复这里” to choose a repair in chat or “保留代码原样，翻译所有注释” to translate comments while preserving code. This requires the local PDF translation environment. The reader may expand the selection to a complete block and send relevant source text, translated text and previews to the model. Full-page retranslation requires separate confirmation and may incur charges.
+
+Hold to compare, switch candidates or refine the preview in place. Accept updates the current translation version and supports undoing the latest change. Reject discards the candidates. The original PDF stays intact.
+
 ## Install
 
 Current version **[v1.25.0](https://www.npmjs.com/package/@ggboy123/dsh-paper-reader)**. Supports dsh 0.2.x from 0.2.0-rc.2, 0.3.x from 0.3.0-rc.1, and 0.4.x from 0.4.0-rc.1.

@@ -45,6 +45,7 @@ export interface TranslateEndpoint {
 /** 任务级版本元数据；与端点配置分离，避免把版本信息写回凭据存储。 */
 export interface TranslationVersionMetadata {
     selection?: PageSelection;
+    stageRepair?: (candidate: import('./translation-versions.js').PublishVersionInput) => Promise<void>;
     provider?: string | null;
     endpointId?: string | null;
     pool?: PoolEntry[];
@@ -210,7 +211,7 @@ export function zhStatus(ref: TranslatePaperRef): ZhStatus {
 }
 
 /** 找 babeldoc 可执行文件：pdfqa venv（文献库同级 .venv-pdf2zh）→ 默认位置的同级 venv → PATH → miniconda（仅 macOS）。 */
-async function findBabeldoc(dataDir: string): Promise<string | null> {
+export async function findBabeldoc(dataDir: string): Promise<string | null> {
     const isWin = process.platform === 'win32';
     const venvBin = (root: string) => isWin
         ? join(dirname(root), '.venv-pdf2zh', 'Scripts', 'babeldoc.exe')
@@ -505,7 +506,7 @@ function buildProgress(event: DriverEvent, stages: StageWeight[]): TranslateProg
 }
 
 /** 找与 babeldoc 同 venv 的 python（驱动脚本要 import babeldoc）。 */
-function resolveDriverPython(bin: string | null): string | null {
+export function resolveDriverPython(bin: string | null): string | null {
     if (!bin || !isAbsolute(bin))
         return null;
     const candidates = process.platform === 'win32'
@@ -794,7 +795,10 @@ async function launch(ref: TranslatePaperRef, dataDir: string, endpoint: Transla
                 if (error || code !== 0) {
                     const detail = (tail.trim() || error?.message || '').slice(-MAX_TAIL_CHARS);
                     console.error('[dsh-paper-reader] babeldoc failed:', detail);
-                    setTaskBusy(ref, task, { error: `babeldoc 执行失败: ${detail || `退出码 ${code}`}${scannedHint(tail)}` });
+                    const replayMissing = offline && /ReplayError|译文资料不足|版本译文归档缺失/.test(tail);
+                    setTaskBusy(ref, task, { error: replayMissing
+                        ? '本页译文缓存不完整或不可用，无法离线重排。原译文已保留，可选择重译本页。'
+                        : `babeldoc 执行失败: ${detail || `退出码 ${code}`}${scannedHint(tail)}` });
                     resolveDone();
                     return;
                 }
@@ -835,7 +839,7 @@ async function launch(ref: TranslatePaperRef, dataDir: string, endpoint: Transla
                     }
                     // 先完整发布到新的不可变版本目录，再一次切换 activeId；当前版本在翻译/校验期间始终可用。
                     const alignment = await collectAlignment(workParent, outputStem);
-                    const version = await publishTranslationVersion(ref, {
+                    const candidate: import('./translation-versions.js').PublishVersionInput = {
                         ...(prepared ? { target: prepared.selection, translatedPages: prepared.translatedPages } :
                             total && !paraErrs ? { translatedPages: Array.from({length: total}, (_, i) => i + 1) } : {}),
                         ...(existsSync(replay) ? { replaySource: replay } : {}),
@@ -847,8 +851,13 @@ async function launch(ref: TranslatePaperRef, dataDir: string, endpoint: Transla
                         }),
                         files: outputs,
                         alignment: prepared?.base ? await mergeAlignment(ref, prepared.base, prepared.selection, alignment) : alignment,
-                    });
-                    if (!version.variants.zh && !version.variants.dual) throw new Error('译文版本发布失败：没有可用变体');
+                    };
+                    if (metadata.stageRepair) {
+                        await metadata.stageRepair(candidate);
+                    } else {
+                        const version = await publishTranslationVersion(ref, candidate);
+                        if (!version.variants.zh && !version.variants.dual) throw new Error('译文版本发布失败：没有可用变体');
+                    }
                     // 发布完成才回收本次工作目录，失败时保留现场和日志。
                     await rm(tmpDir, { recursive: true, force: true }).catch(() => {});
                     if (paraErrs > 0)

@@ -1,3 +1,4 @@
+import { Repair } from './repair.ts'
 // tools.ts — 工具注册（Cordis 壳；核心逻辑在 library/transcribe/search 纯函数里）。
 
 import type { Context } from '@deepseek-ai/cordis'
@@ -106,7 +107,8 @@ function producerLabel(producer: string): string {
   }
 }
 
-export function registerTools(ctx: Context, config: PluginConfig, hooks: CatalogHooks = {}) {
+export function registerTools(ctx: Context, config: PluginConfig, hooks: CatalogHooks = {},
+  getImages: () => import('./ask-images.ts').ImageService | undefined = () => undefined) {
   const shortlistSize = resolveShortlistSize(config.typesafe)
   // 跟列表和 HTTP 路由共用同一套位置优先级；每次执行重新解析，不能缓存注册时的目录。
   const location = () => resolveLibraryDir(config.dataDir)
@@ -125,6 +127,75 @@ export function registerTools(ctx: Context, config: PluginConfig, hooks: Catalog
     const { topic, name } = locate({}, exec)
     return { topic, name }
   })
+
+  const capabilities = [
+    ['inspect','inspect','先分析校对选区，读取原译文、代码边界、注释列表和可选方案。按返回指令询问用户。'],
+    ['restore_code','code','从原 PDF 恢复代码和注释，保留等宽字体和缩进，生成候选。'],
+    ['restore_formula','formula','按原位置恢复原文公式，生成候选。'],
+    ['translate_comments','comments','仅替换注释。按 pdf_inspect 的 comments 顺序传入简短译文，空字符串保留原文。'],
+    ['reflow','reflow','离线重排当前页；requestRetry 仅请求读者授权付费重译。'],
+    ['preview','preview','提交完整选区译文生成候选，或仅传 candidate 切换已有候选。'],
+    ['visual','visual','查看当前候选实际渲染图，仅复核，不应用。'],
+  ] as const
+  const definitions=capabilities.map(([suffix,op,description])=>defineTool({
+    name:'pdf_'+suffix,
+    description,
+    parameters:{
+      ...(op==='preview'?{
+        text:{type:'string' as const,description:'完整译文，保留换行，支持 t_{Ack} 和 x^{2}'},
+        reason:{type:'string' as const,description:'简短方案名称'},
+        cell:{type:'integer' as const,description:'表格单元格编号，从 1 开始'},
+        candidate:{type:'integer' as const,description:'已有候选序号，从 1 开始'},
+      }:{}),
+      ...(op==='comments'?{comments:{type:'array' as const,items:{type:'string' as const},required:true as const}}:{}),
+      ...(op==='reflow'?{requestRetry:{type:'boolean' as const}}:{}),
+    },
+    output: {schema:{type:'string'},render:(_args,value)=>{
+      const {attachment,...report}=JSON.parse(value)
+        if (attachment?.attachmentId) return [
+          {type:'text' as const,text:JSON.stringify(report)},
+          {type:'image' as const,attachment},
+        ]
+      return [{type:'text' as const,text:value}]
+    }},
+    execute: async (args,exec)=>{
+      const action=op==='preview' && args.candidate!=null?'select':
+        op==='reflow' && args.requestRetry?'retry':op
+      const result=await Repair.agent(location().dir,exec?.agent?.id,
+        {action,cell:args.cell,text:args.text,reason:args.reason,comments:args.comments,candidate:args.candidate},
+        name=>exec?.agent ? ctx.tools.get(name,exec.agent) : undefined,
+        !!(exec?.agent && ctx.tools.get('ask_user_question',exec.agent)))
+      const {candidateImage,...report}=JSON.parse(result)
+      if(!candidateImage) return JSON.stringify(report)
+      try {
+        // Only the injected child scope can read Cordis attachments.
+        const service=getImages()
+        const data=Buffer.from(candidateImage,'base64')
+        const attachment=await service?.saveImage?.({data,mediaType:'image/png',name:'repair-preview.png'})
+        if(attachment?.attachmentId) return JSON.stringify({...report,attachment,
+          visualReview:'附图为本次候选 PDF 实际渲染。请检查字体、行距、缩进、断行、遮挡与缺字，发现问题时修正后复核。看不到图时请明确说明，不得声称已目视复核。'})
+      } catch { /* Do not expose document bytes or host errors. */ }
+      return JSON.stringify({...report,visualReview:'无法附加候选图，仅做文字与几何校验。禁止读取文件、执行命令或切换服务商。'})
+    },
+  }))
+
+  // Use the host composition contract directly. Older plugin SDKs lack the
+  // pipeline export. The execution path also checks the bound document/session.
+  type Scope={id?:string}
+  type Registry={get(name:string,agent?:Scope):typeof definitions[number]|undefined
+    getAll(agent?:Scope):typeof definitions}
+  const host=ctx.tools as unknown as {include?:(registry:Registry)=>()=>void}
+  if(host.include){
+    const visible=(agent?:Scope)=>agent===undefined || Repair.active(agent.id)
+    ctx.effect(()=>host.include!({
+      get:(name,agent)=>visible(agent)?definitions.find(d=>d.name===name):undefined,
+      getAll:agent=>visible(agent)?definitions:[],
+    }))
+  } else {
+    for(const definition of definitions) ctx.tools.register(definition)
+  }
+  const events=ctx as unknown as {on?:(name:string,handler:(session:{id:string},event:Parameters<typeof Repair.event>[1])=>void,opts:{global:true})=>void}
+  events.on?.('session/event',(session,event)=>Repair.event(session.id,event),{global:true})
 
   ctx.tools.register(defineTool({
     name: 'list_papers',

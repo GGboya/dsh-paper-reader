@@ -732,6 +732,81 @@
   #shot-cancel {background:transparent;color:inherit}
   #shot-send:disabled {opacity:.45}
   #shot-status:not(:empty) {position:absolute;top:100%;left:14px;padding:5px 10px;background:var(--panel);border-radius:8px;font-size:12px}
+  #shot-status:not(:empty) {max-width:calc(100% - 32px);overflow-wrap:anywhere;box-shadow:0 4px 12px #0002}
+  #shot-bar.above #shot-status {top:auto;bottom:100%}
+  #repair-bar, #repair-notice {
+    position:fixed;z-index:9890;bottom:max(14px,env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);
+    width:min(400px,calc(100vw - 20px));box-sizing:border-box;border:1px solid var(--border);
+    background:var(--panel);color:var(--text);box-shadow:0 6px 28px #0003;border-radius:16px;
+    font:13px/1.45 system-ui,sans-serif;padding:10px 12px;max-height:48vh;overflow:auto
+  }
+  #repair-bar.high {bottom:auto;top:8px}
+  #repair-notice {width:max-content;max-width:95vw}
+  .repair-line:not([hidden]) {display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+  #repair-state {flex:1;min-width:7em;overflow-wrap:anywhere;color:var(--text-2)}
+  #repair-state[data-error] {color:var(--text)}
+  #repair-bar[data-busy] #repair-state:before {content:'◌';display:inline-block;color:var(--accent);margin-right:5px}
+  :is(#repair-bar,#repair-notice) button {background:var(--bg);color:inherit;font:inherit;cursor:pointer;border:1px solid var(--border);padding:6px 10px;border-radius:9px}
+  #repair-bar button:hover {border-color:var(--accent)}
+  #repair-bar button:disabled {opacity:.5;cursor:default}
+  #repair-bar .repair-primary {background:#1265d9;border-color:transparent;color:white;font-weight:600}
+  #repair-bar #repair-hold {touch-action:none;user-select:none}
+  #repair-hold[aria-pressed=true] {color:var(--accent)}
+  #repair-actions,#repair-approval,#repair-follow {margin-top:8px}
+  #repair-actions {justify-content:flex-end}
+  #repair-bar #repair-page,#repair-notice #repair-undo {color:var(--accent);font-weight:600}
+  #repair-more {flex:1;min-width:5em;background:var(--bg);border:1px solid var(--border);border-radius:9px;color:inherit;font:inherit;padding:7px}
+  #repair-approval span {flex:1 0 100%}
+  .page > canvas.repair-preview {position:absolute;inset:0;width:100%;height:100%;z-index:30;background:white}
+  .page > canvas.repair-preview.comparing {visibility:hidden}
+  #repair-bar.compact {
+    display:flex;align-items:center;gap:4px;flex-wrap:nowrap;transform:none;
+    top:var(--repair-y);left:var(--repair-x);bottom:auto;width:max-content;max-width:calc(100vw - 12px);
+    padding:5px;border-radius:24px;box-shadow:0 3px 14px #0002,0 1px 3px #0001
+  }
+  #repair-bar.compact.pending #repair-state {position:static;clip-path:none;width:auto;height:auto;max-width:min(48vw,23em);min-width:0;text-overflow:ellipsis;padding-left:10px}
+  #repair-bar.compact.pending #repair-state[data-error]:before {content:'!';display:inline-grid;place-items:center;border-radius:50%;background:#ef9a1622;color:#d88812;width:18px;height:18px;margin-right:6px}
+  #repair-bar.compact.pending #repair-reject {font-size:16px;color:var(--text-2)}
+  #repair-bar.compact.replying #repair-actions,#repair-bar.compact.replying > .repair-line:first-child {display:none}
+  #repair-bar.replying {width:min(378px,calc(100vw - 12px));padding:4px}
+  #repair-bar #repair-more {border:0;background:transparent;padding-left:10px;outline:none}
+  #repair-bar.replying:focus-within {border-color:var(--accent)}
+  #repair-bar #repair-follow button {width:32px;height:32px;padding:0;font-size:18px}
+  #repair-bar[hidden] {display:none}
+  #repair-bar.compact > .repair-line:first-child,#repair-bar.compact #repair-actions {display:contents}
+  #repair-bar.compact #repair-page {display:none}
+  #repair-bar.compact #repair-state {
+    position:absolute;clip-path:inset(50%);width:1px;height:1px;min-width:0;overflow:hidden;white-space:nowrap
+  }
+  #repair-bar.compact button {white-space:nowrap;border-radius:20px;padding:7px clamp(5px,2vw,11px);line-height:18px}
+  #repair-bar.compact button:not(.repair-primary) {background:transparent;border-color:transparent}
+  #repair-bar.compact button:not(.repair-primary):hover,#repair-bar.compact #repair-hold[aria-pressed=true] {background:var(--bg)}
+  #repair-bar.compact #repair-reject {order:1}
+  #repair-bar.compact #repair-accept {order:2}
+  #repair-bar.compact #repair-follow:not([hidden]) {display:flex;gap:3px;order:-1;min-width:0;margin:0;flex-wrap:nowrap}
+  #repair-bar.compact #repair-more {min-width:0;width:clamp(80px,26vw,160px);color:inherit}
+  #repair-bar.compact.replying #repair-more {width:100%}
+  #repair-bar.compact.replying #repair-follow {flex:1}
+  #repair-bar.compact:not(.replying) #repair-follow button,#repair-bar.away #repair-follow,#repair-bar.away #repair-actions,#repair-bar [hidden] {display:none!important}
+  #repair-bar.compact #repair-accept,#repair-bar.compact #repair-reject {width:32px;height:32px;padding:0;font-size:18px;flex:none}
+  #repair-history {display:inline-flex;align-items:center;color:var(--text-2);font-size:12px;font-variant-numeric:tabular-nums;white-space:nowrap}
+  #repair-bar.compact #repair-history button {width:24px;padding:5px 0;font-size:18px}
+  #repair-bar:has(#repair-history:not([hidden])) #repair-more {width:clamp(44px,calc(100vw - 300px),120px)}
+  #repair-bar.away #repair-history,#repair-bar.replying #repair-history {display:none}
+  #repair-bar.away {width:max-content;border-radius:26px;padding:5px}
+  #repair-bar.away .repair-line {flex-wrap:nowrap}
+  #repair-bar.away #repair-page {white-space:nowrap}
+  #repair-bar.away:not(.pending) #repair-state {display:none}
+  @media(max-width:300px) {
+    #repair-bar.compact {font-size:11px;gap:1px;padding:3px}
+    #repair-bar.compact button {padding:5px 3px}
+  }
+  @media(max-width:460px){
+    #repair-bar {padding:8px;font-size:12px}
+    #repair-bar button {padding:6px 8px}
+    #repair-actions {gap:4px}
+    #shot-preview {width:28px}
+  }
 </style>
 <link rel="stylesheet" href="/paper-reader/desk.css">
 <script src="/paper-reader/desk.js"></script>
@@ -805,6 +880,7 @@
   <button data-act="split">分屏（左右两列）</button>
   <hr>
   <button data-act="versions">译文版本…</button>
+  <button data-act="undo-repair" hidden>撤销上次校对</button>
   <button data-act="pages">选页翻译…</button>
   <button data-act="regen">新建翻译版本…</button>
   <button id="transcribe-open" class="tbtn" style="display:none" title="提问时会自动转录，也可以现在转录（MinerU 关闭时用 pdf.js）">转录</button>
@@ -917,11 +993,38 @@
 <div id="shot-box" hidden></div>
 <div id="shot-bar" hidden role="group" aria-label="截图提问">
   <img id="shot-preview" alt="选区预览">
-  <input id="shot-input" type="text" placeholder="针对截图提问…" aria-label="截图问题">
+  <input id="shot-input" type="text" placeholder="提问，或说「修复这里」" aria-label="截图问题或修复指令">
   <button id="shot-cancel" title="取消 (Esc)" aria-label="取消">×</button>
   <button id="shot-send" title="发送 (Enter)" aria-label="发送" disabled>↑</button>
   <span id="shot-status" role="status"></span>
 </div>
+<section id="repair-bar" hidden aria-label="译文修复">
+  <div class="repair-line">
+    <button id="repair-page" title="返回校对位置"></button>
+    <span id="repair-state" role="status"></span>
+    <button id="repair-reject">拒绝</button>
+  </div>
+  <div class="repair-line" id="repair-actions">
+    <span id="repair-history" hidden>
+      <button id="repair-prev" aria-label="上一个候选">‹</button>
+      <span id="repair-count" aria-live="polite"></span>
+      <button id="repair-next" aria-label="下一个候选">›</button>
+    </span>
+    <button id="repair-hold" aria-pressed="false">按住对比</button>
+    <button id="repair-accept" class="repair-primary" title="接受修改" aria-label="接受修改">✓</button>
+  </div>
+  <div class="repair-line" id="repair-approval" hidden>
+    <span id="repair-cost"></span>
+    <button id="repair-cancel">取消</button>
+    <button id="repair-confirm" class="repair-primary">允许一次重译</button>
+  </div>
+  <form id="repair-follow" class="repair-line" hidden>
+    <input id="repair-more" placeholder="继续修改…" aria-label="继续修改" required>
+    <button id="repair-back" type="button" aria-label="返回预览">×</button>
+    <button class="repair-primary" type="submit" aria-label="发送回复">↑</button>
+  </form>
+</section>
+<div id="repair-notice" role="status" hidden>已更新当前译文　<button id="repair-undo">撤销</button></div>
 <div id="ask-pop">
   <div class="pop-grip" id="ask-grip" title="拖动移动气泡"></div>
   <div id="ask-quote"></div>
@@ -1617,6 +1720,7 @@ async function openPaper(topic, name, opts = {}) {
   globalThis.dprDesk?.reset();
   askPop.style.display = 'none';
   askSelection = null;
+  if (typeof reviewJob !== 'undefined') { releaseReview(reviewJob); clearRepairUndo(); }
   current = { topic, name };
   selectedVersion = null;
   versionData = { activeId: null, versions: [], warning: null };
@@ -3513,18 +3617,21 @@ async function refreshZhState(background = false) {
       prev.activeRevision === next.activeRevision) return;
   zhState = next;
   // 译文生成完成/被删除/新增：旧文档与已画节点全部失效（重新翻译后文件内容变了）。
-  if (!openingPaper && (prev.busy !== zhState.busy || prev.zh !== zhState.zh || prev.dual !== zhState.dual || prev.activeId !== zhState.activeId || prev.activeRevision !== zhState.activeRevision)) {
+  if (!openingPaper && (prev.zh !== zhState.zh || prev.dual !== zhState.dual || prev.activeId !== zhState.activeId || prev.activeRevision !== zhState.activeRevision)) {
     const position = pdfDoc && viewMode !== 'orig' ? livePos() : null;
     const scale = zoomScale, fit = fitMode;
     const right = viewMode === 'split' ? captureScrollAnchor($('pdf-pane-zh'), $('pdf-pages-zh')) : null;
     await invalidateAltViews();
-    if (position && current === paper && prev.busy && !zhState.busy && !zhGenerating) {
+    if (current !== paper) return;
+    if (position) {
       if (viewMode === 'split' && zhState.zh) await openSplit();
       if (current !== paper) return;
       fitMode = fit;
       if (scale !== zoomScale) { zoomScale = scale; await rerender(); }
       if (pageMode === 'paged') await goPage(position.p, true);
       else {
+        if (lazyView) await ensureLazyPage(position.p);
+        if (current !== paper) return;
         restoreScrollAnchor($('pdf-pane'), $('pdf-pages'), {page:position.p, ratio:position.r});
         if (viewMode === 'split' && right) restoreScrollAnchor($('pdf-pane-zh'), $('pdf-pages-zh'), right);
       }
@@ -3910,9 +4017,7 @@ async function startGenerate(force, endpointId, pool = []) {
       if (zhState.dual || zhState.zh) {
         toast(`新译文版本 ${zhState.activeId || ''} 已生成并设为当前`);
         // 重翻完成时用户可能正停在译文视图/分屏：原地刷新，而不是来回切换
-        if (viewMode === 'split') await openSplit(); // 分屏：重翻后重新拉 -zh.pdf（旧文档已失效）
-        else if (zhVariant) await activateView(zhVariant); // 单文档：缓存已被 refreshZhState 失效，重新加载新译文
-        else $('zh-toggle').click();
+        if (viewMode === 'orig' && !zhState.error) $('zh-toggle').click();
       }
       else if (!zhState.error) toast('生成失败：未知原因', 8000); // 具体错误已由 refreshZhState 持续展示并提示
     }
@@ -4659,7 +4764,9 @@ function stopCapture() {
 }
 function shotStatus(message = '') {
   $('shot-status').textContent = message
-  $('shot-send').disabled = !capture?.image || !shotInput.value.trim() || !!capture.sending
+  const intent=repairIntent(shotInput.value)
+  $('shot-send').title=intent?'发送修复指令 (Enter)':'发送截图问题 (Enter)'
+  $('shot-send').disabled = !capture || (!capture.image && !(intent && capture.width)) || !shotInput.value.trim() || !!capture.sending
 }
 $('shot-open').onclick = () => {
   if (capture) return stopCapture()
@@ -4678,6 +4785,7 @@ function positionShot(c) {
   if (shotBar.hidden) return
   const clamp = (n,max) => Math.max(8,Math.min(n,max-8))
   shotBar.style.left = clamp(x, innerWidth-shotBar.offsetWidth)+'px'
+  shotBar.classList.toggle('above',y>innerHeight-100)
   shotBar.style.top = clamp(y > shotBar.offsetHeight+12 ? y-shotBar.offsetHeight-8 :
     y+c.h*r.height+8, innerHeight-shotBar.offsetHeight)+'px'
 }
@@ -4797,7 +4905,9 @@ async function makeShot(c) {
 }
 $('shot-send').onclick = async () => {
   const c = capture, question = shotInput.value.trim()
-  if (!c?.image || c.sending || !question || current !== c.paper) return
+  if (!c || c.sending || !question || current !== c.paper) return
+  if (repairIntent(question)) return openRepair(c,question)
+  if (!c.image) return
   c.sending = true
   shotStatus('发送中…')
   try {
@@ -4815,6 +4925,548 @@ $('shot-send').onclick = async () => {
 shotInput.onkeydown = e => {
   if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); $('shot-send').click() }
   e.stopPropagation()
+}
+
+// A request to change the PDF must be explicit. Questions still use screenshot chat.
+function repairIntent(text) {
+  const t = text.trim().toLowerCase()
+  if (/不要|不用|无需|别修|别改|暂不|不必|只问|只解释|只想知道|怎么|如何|为什么|为何|是否|能否|什么|哪些|哪里|解释一下|[吗么][？?]?$|[？?]$|^(?:how|why|what|is|should)\b|don't|do not/.test(t)) return ''
+  if (/翻译(?:所有|全部|这些|代码|的|\s)*注释|注释(?:全部|都|全|\s)*(?:翻译|译成|翻成|汉化)|汉化注释/.test(t.replace(/\s/g,'')) && !/不翻译|别翻译/.test(t)) return 'repair'
+  if (/代码|源码|程序清单|\bcode\b/.test(t) && !/不(?:保留|恢复|保持|还原)|翻译注释/.test(t) &&
+      /(?:保留|保持|恢复|还原|沿用).{0,10}原(?:来|本|文|始|样|格式|式)|原样保留|恢复.{0,5}(?:代码|源码)/.test(t)) return 'code'
+  if (!/不(?:要|用)?(?:保留|恢复|保持)/.test(t) && /(?:保留|保持|恢复|还原|沿用).{0,5}原(?:来|本|文|始|样|格式|式)|原样保留/.test(t) && (/公式|算式|等式/.test(t) || /^(?:请)?(?:保留|保持|恢复)原(?:来|本|始)?的?(?:样式|格式|样)(?:就行)?[。！]?$/.test(t))) return 'formula'
+  if (/离线.{0,6}重排|重排整页|整页重排|(?:这[一]?页|本页|整页).{0,5}重新排版/.test(t)) return 'reflow'
+  if (/翻译错了|译错了|译文有误|漏译了|[上下]标(?:丢了|丢失|错位|没了)|(?:列表|条目).{0,6}(?:分行|换行|挤在一起)|恢复.{0,6}(?:缩进|上下标|列表)|(?:字|文字|段落)重叠/.test(t)) return 'repair'
+  if (/整页重译|(?:重译|重新翻译).{0,4}(?:整页|本页|这页|这一页)/.test(t)) return 'retry'
+  return /修复|修好|修正|修一下|纠正|校对|改正|改成|改为|改一下|修改(?:一下|这里|这块|这段|此处|译文|翻译|排版)|调整.{0,6}(?:排版|字号|行距|布局)|优化.{0,6}(?:排版|译文|翻译)|重排|重译|重新翻译|(?:^|请)(?:帮我)?修改$|^(?:please\s+)?(?:fix|repair|correct|proofread|reformat|retranslate)\b/.test(t) ? 'repair' : ''
+}
+
+let reviewJob = null, repairUndo = null
+const repairBar = $('repair-bar')
+const reviewPost = (path,body) => api(path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)})
+function repairCall(j,action,extra={}) {
+  return reviewPost('/zh/repair',{...j.paper,action,id:j.id,...extra})
+}
+function reviewLive(j) { return !!j && reviewJob===j && current===j.paper }
+function repairNote(j,text,error=false) {
+  if(!reviewLive(j)) return
+  const el=$('repair-state')
+  if(el.textContent!==text) el.textContent=text
+  el.title=text
+  el.toggleAttribute('data-error',error)
+}
+function repairDirection(j,target) {
+  const pane=$(viewMode==='split'?'pdf-pane-zh':'pdf-pane').getBoundingClientRect()
+  const r=target?.getBoundingClientRect()
+  if(!r?.height) return j.page<curPage?'↑':'↓'
+  const [x,y,w,h]=j.box, dual=viewMode==='dual'
+  const left=r.left+r.width*(dual?(1+x)/2:x), top=r.top+r.height*y
+  if(top+h*r.height<=pane.top) return '↑'
+  if(top>=pane.bottom) return '↓'
+  if(left+r.width*w/(dual?2:1)<=pane.left) return '←'
+  return left>=pane.right?'→':''
+}
+function positionRepair(j) {
+  if(!reviewLive(j) || j.comparing) return
+  const target=repairTarget(j) ||
+    $('pdf-pages').querySelector('.page[data-page="'+j.page+'"]')
+  const direction=viewMode==='orig' && j.draft?'↗':repairDirection(j,target)
+  const away=!!direction && !j.approval
+  const compact=!away && !j.approval
+  repairBar.classList.toggle('away',away)
+  if(away) {
+    const label=direction+' 第 '+j.page+' 页'+(j.draft && !j.waiting && !j.working && !j.busy && !$('repair-state').hasAttribute('data-error')?' · 预览就绪':'')
+    if($('repair-page').textContent!==label) $('repair-page').textContent=label
+  }
+  repairBar.classList.toggle('pending',!j.draft || !!j.busy || !!j.working || !!j.waiting || $('repair-state').hasAttribute('data-error'))
+  repairBar.classList.toggle('compact',!!compact)
+  if(!compact) return
+  const r=target.getBoundingClientRect(), [x,y,w,h]=j.box
+  // Dual PDFs place the translated page in the right half.
+  const right=r.left+r.width*(target.dataset.variant==='dual'?(1+x+w)/2:x+w)
+  const top=r.top+r.height*y,bottom=top+r.height*h
+  const width=repairBar.offsetWidth,height=repairBar.offsetHeight
+  const minY=Math.max(6,($('pdf-pane').getBoundingClientRect().top || 0)+6)
+  const maxY=innerHeight-height-6
+  const preferred=bottom+10<=maxY?bottom+10:top-height-10
+  repairBar.style.setProperty('--repair-x',Math.max(6,Math.min(innerWidth-width-6,right-width))+'px')
+  repairBar.style.setProperty('--repair-y',Math.max(6,Math.min(maxY,Math.max(minY,preferred)))+'px')
+}
+function followRepairSelection() {
+  const j=reviewJob
+  if(!j || j.placement) return
+  j.placement=requestAnimationFrame(()=>{j.placement=0;positionRepair(j)})
+}
+document.addEventListener('scroll',followRepairSelection,true)
+window.addEventListener('resize',followRepairSelection)
+function repairControls(j) {
+  if(!reviewLive(j)) return
+  const busy=!!(j.working || j.busy)
+  const ready=!!(j.draft && j.canvas?.isConnected && j.canvas.parentElement===repairTarget(j))
+  repairBar.toggleAttribute('data-busy',busy)
+  $('repair-page').textContent='第 '+j.page+' 页'
+  $('repair-page').disabled=!j.draft || !!j.working
+  $('repair-reject').textContent='×'
+  $('repair-reject').title=j.draft?'拒绝预览':'关闭校对'
+  $('repair-reject').setAttribute('aria-label',$('repair-reject').title)
+  $('repair-reject').disabled=!!j.committing
+  $('repair-actions').hidden=!!j.approval || !j.id
+  $('repair-approval').hidden=!j.approval
+  $('repair-confirm').disabled=busy
+  $('repair-accept').hidden=$('repair-hold').hidden=!j.draft
+  $('repair-accept').disabled=busy || !ready || !!j.comparing
+  $('repair-hold').disabled=!ready
+  const i=j.choices?.findIndex(item=>item.id===j.draft)??-1
+  $('repair-history').hidden=i<0 || j.choices.length<2
+  if(i>=0){
+    $('repair-count').textContent=(i+1)+'/'+j.choices.length
+    $('repair-count').title=j.choices[i].reason
+    $('repair-prev').disabled=busy || i===0
+    $('repair-next').disabled=busy || i===j.choices.length-1
+  }
+  const replying=!!(j.replying && j.draft && !j.approval && !busy)
+  repairBar.classList.toggle('replying',replying)
+  $('repair-follow').hidden=!j.draft || !!j.approval || busy
+  $('repair-more').disabled=$('repair-follow').querySelector('[type=submit]').disabled=busy
+  positionRepair(j)
+}
+function discardRepairPdf(j) {
+  j.paint?.cancel()
+  j.paint=null
+  j.canvas?.remove()
+  j.canvas=null
+  if(j.pdf) void j.pdf.destroy().catch(()=>{})
+  j.pdf=null
+  j.pdfKey=''
+  j.renderKey=''
+  j.comparing=false
+  $('repair-hold').setAttribute('aria-pressed','false')
+}
+function releaseReview(j) {
+  if(!j || reviewJob!==j) return
+  reviewJob=null
+  clearTimeout(j.timer)
+  cancelAnimationFrame(j.frame)
+  cancelAnimationFrame(j.placement)
+  j.observer?.disconnect()
+  j.resize?.disconnect()
+  discardRepairPdf(j)
+  repairBar.hidden=true
+  repairBar.classList.remove('compact','expanded')
+  $('repair-more').value=''
+  if(j.id && !j.applied) void repairCall(j,'close').catch(()=>{})
+}
+function repairTarget(j) {
+  if((selectedVersion||zhState.activeId)!==j.version || viewMode==='orig') return null
+  const box=$(viewMode==='split'?'pdf-pages-zh':'pdf-pages')
+  return box.querySelector('.page[data-page="'+j.page+'"][data-variant="'+(viewMode==='dual'?'dual':'zh')+'"]')
+}
+function queueRepairPaint(j) {
+  if(!reviewLive(j) || !j.draft || j.frame) return
+  j.frame=requestAnimationFrame(()=>{
+    j.frame=0
+    void paintRepair(j).catch(e=>{
+      if(reviewLive(j) && e.name!=='RenderingCancelledException') {
+        repairNote(j,'预览加载失败，点击页码重试。'+e.message,true)
+        repairControls(j)
+      }
+    })
+  })
+}
+// Only paint the affected physical page from the staged PDF. Keep the underlying
+// reader document, lazy pages, scroll offsets and text layers intact for compare.
+async function paintRepair(j) {
+  const target=repairTarget(j)
+  if(j.target!==target) {
+    j.resize.disconnect()
+    j.target=target
+    if(target) j.resize.observe(target)
+  }
+  const base=target?.firstElementChild
+  if(!target || base?.tagName!=='CANVAS' || !target.clientWidth) {
+    j.canvas?.remove()
+    repairControls(j)
+    return
+  }
+  const variant=target.dataset.variant
+  const key=j.draft+'/'+variant
+  const width=parseFloat(target.style.width)||target.clientWidth
+  const renderKey=key+'/'+width+'/'+devicePixelRatio
+  if(j.renderKey===renderKey) {
+    if(j.canvas && j.canvas.parentElement!==target) base.after(j.canvas)
+    repairControls(j)
+    return
+  }
+  if(j.pdfKey!==key) {
+    discardRepairPdf(j)
+    const q=new URLSearchParams({...j.paper,id:j.id,draft:j.draft,variant})
+    j.pdf=pdfjsLib.getDocument({url:PR_API_BASE+'/zh/repair/pdf?'+q,...PDFJS_IMAGE_OPTS})
+    j.pdfKey=key
+  }
+  j.paint?.cancel()
+  j.canvas?.remove()
+  j.canvas=null
+  j.renderKey=renderKey
+  repairControls(j)
+  const task=j.pdf
+  const valid=()=>reviewLive(j) && task===j.pdf && renderKey===j.renderKey
+  try {
+    const doc=await task.promise
+    if(!valid()) return
+    const page=await doc.getPage(j.page)
+    if(!valid()) return
+    const viewport=page.getViewport({scale:width/page.getViewport({scale:1}).width})
+    const ratio=paintRatio(viewport)
+    const canvas=document.createElement('canvas')
+    canvas.className='repair-preview'
+    canvas.setAttribute('aria-label','第 '+j.page+' 页修复预览')
+    canvas.width=Math.max(1,Math.round(viewport.width*ratio))
+    canvas.height=Math.max(1,Math.round(viewport.height*ratio))
+    j.paint=page.render({canvasContext:canvas.getContext('2d'),viewport,transform:[ratio,0,0,ratio,0,0],background:'#fff'})
+    await j.paint.promise
+    if(!valid()) return
+    j.canvas=canvas
+    j.paint=null
+    queueRepairPaint(j)
+  } catch(e) {
+    if(!valid()) return
+    discardRepairPdf(j)
+    j.paintFailed=true
+    throw e
+  }
+}
+async function revealRepair(j) {
+  if(!reviewLive(j)) return
+  if((selectedVersion||zhState.activeId)!==j.version) throw Error('译文版本已变化，请重新框选')
+  if(viewMode==='orig') {
+    const scale=zoomScale, fit=fitMode, left=$('pdf-pane').scrollLeft
+    await setViewMode('zh')
+    if(!reviewLive(j)) return
+    if(!fit) {
+      fitMode=false
+      fitBtn.classList.remove('active')
+      zoomScale=scale
+      await rerender()
+      if(!reviewLive(j)) return
+      $('pdf-pane').scrollLeft=left
+    }
+  }
+  const right=viewMode==='split'
+  const pane=$(right?'pdf-pane-zh':'pdf-pane')
+  const target=repairTarget(j)
+  if(!target || target.getBoundingClientRect().bottom<pane.getBoundingClientRect().top ||
+     target.getBoundingClientRect().top>pane.getBoundingClientRect().bottom) {
+    await goPage(j.page,true,null,right)
+  }
+  if(!reviewLive(j)) return
+  const r=repairTarget(j)?.getBoundingClientRect()
+  if(r) {
+    const y=r.top+r.height*(j.box[1]+j.box[3]/2)
+    const bounds=pane.getBoundingClientRect(), mid=j.box[0]+j.box[2]/2
+    const x=r.left+r.width*(viewMode==='dual'?(1+mid)/2:mid)
+    pane.scrollTop+=y-bounds.top-bounds.height/2
+    pane.scrollLeft+=x-bounds.left-bounds.width/2
+    repairBar.classList.toggle('high',y>innerHeight*.65)
+  }
+  j.paintFailed=false
+  queueRepairPaint(j)
+}
+function requestRepairApproval(j) {
+  j.approval=true
+  $('repair-cost').textContent='将第 '+j.page+' 页发送到默认翻译模型，可能产生额外费用。仅允许本次整页重译？'
+  repairControls(j)
+}
+function scheduleReview(j) {
+  clearTimeout(j.timer)
+  if(!reviewLive(j) || !j.id || j.committing || j.expired) return
+  j.timer=setTimeout(()=>void pollReview(j),j.busy || !j.draft ? 1500 : 4000)
+}
+async function reviewStatus(j,state) {
+  if(!reviewLive(j)) return
+  j.choices=state.choices||[]
+  j.busy=!!state.busy
+  if(state.needsApproval && !j.dismissed) requestRepairApproval(j)
+  if(!state.needsApproval) j.dismissed=false
+  if(j.busy) repairNote(j,state.phase || '正在生成修复预览…')
+  else if(state.choosing && !state.draft) {
+    j.waiting=0
+    repairNote(j,state.error?'请在右侧选择其他方案 →':'请在右侧选择修复方案 →')
+  }
+  else if(state.draft && state.draft!==j.draft) {
+    discardRepairPdf(j)
+    j.draft=state.draft
+    j.initialBox??=j.box
+    j.box=state.bounds||j.initialBox
+    j.waiting=0
+    j.paintFailed=false
+    repairNote(j,(state.scope==='page'?'整页':'选区')+'预览 · '+(state.reason || '请核对后接受'))
+    const target=repairTarget(j) || $('pdf-pages').querySelector('.page[data-page="'+j.page+'"]')
+    if(viewMode==='orig' && !repairDirection(j,target)) await setViewMode('zh')
+    queueRepairPaint(j)
+  } else if(state.error) repairNote(j,state.error,true)
+  else if(j.waiting && Date.now()-j.waiting>90000) repairNote(j,j.draft?'尚未收到新预览，保留上次结果':'尚未收到预览，请检查伴读会话',true)
+  else if(j.busyBefore) repairNote(j,j.draft?'请核对预览':'等待伴读生成预览…')
+  repairControls(j)
+}
+async function pollReview(j) {
+  if(!reviewLive(j) || j.working) return
+  const seq=++j.seq
+  try {
+    const state=await repairCall(j,'status')
+    if(seq!==j.seq || !reviewLive(j)) return
+    j.busyBefore=j.busy
+    await reviewStatus(j,state)
+  } catch(e) {
+    if(seq!==j.seq || !reviewLive(j)) return
+    j.expired=e.status===409
+    if(j.expired) discardRepairPdf(j)
+    repairNote(j,j.expired?e.message:'连接中断，正在重试…',true)
+    repairControls(j)
+  } finally { if(seq===j.seq) scheduleReview(j) }
+}
+async function repairAction(j,message,work) {
+  if(!reviewLive(j) || j.working || j.busy) return
+  clearTimeout(j.timer)
+  j.seq++
+  j.working=true
+  repairNote(j,message)
+  repairControls(j)
+  try {
+    const state=await work()
+    if(state) await reviewStatus(j,state)
+  } catch(e) { repairNote(j,e.message,true) }
+  finally {
+    j.working=false
+    j.committing=false
+    repairControls(j)
+    scheduleReview(j)
+  }
+}
+async function sendRepair(j,question) {
+  const key='dpr.sessionN.'+j.paper.topic+'/'+j.paper.name
+  const n=j.n || +localStorage.getItem(key) || undefined
+  const follow=j.sent
+  const payload={...j.paper,page:j.page,n,question,repairId:j.id}
+  if(follow) payload.reviewDraft=j.draft
+  if(localStorage.getItem('dpr.reviewImages')!=='off') {
+    const limits=await api('/ask/image-limits').catch(()=>null)
+    if(!reviewLive(j)) return
+    if(limits?.maxImagesPerMessage>=2 && limits.mediaTypes.includes('image/png')) {
+      const image=j.draft?(await repairCall(j,'preview',{draft:j.draft})).image:j.image
+      if(image && j.sourceImage && Math.max(image.length,j.sourceImage.length)*.75<=limits.maxImageBytes &&
+        (image.length+j.sourceImage.length)*.75<=limits.maxMessageImageBytes)
+        payload.images=[j.sourceImage,image].map((data,i)=>({mediaType:'image/png',data,name:i?'translation.png':'original.png'}))
+    }
+  }
+  if(!reviewLive(j)) return
+  const r=await reviewPost('/ask',payload)
+  if(!reviewLive(j)) return
+  j.sent=true
+  j.waiting=Date.now()
+  j.n=r.n
+  $('repair-more').value=''
+  repairNote(j,'正在校对…')
+  if($('bar').classList.contains('focused')) $('focus-toggle').click()
+  postToParent({type:'dpr:repair-session',...j.paper,sessionId:r.sessionId,n:r.n})
+  return repairCall(j,'status')
+}
+async function openRepair(c,question) {
+  const version=selectedVersion||zhState.activeId
+  if(!c || (c.paper && c.paper!==current) || !c.w || !c.h) return
+  if(!version || !zhState.zh) return shotStatus('请先生成中文译文')
+  let x=c.left,w=c.w
+  if(viewMode==='dual') {
+    if(x<.5 && x+w>.5) return shotStatus('请只框选对照页的一侧')
+    x=x*2-(x>=.5?1:0); w*=2
+  }
+  if(reviewJob?.committing) return shotStatus('正在应用修复，请稍候')
+  if(reviewJob && !confirm('放弃上次校对并重新框选？')) return
+  releaseReview(reviewJob)
+  const j=reviewJob={paper:current,page:c.page,version,box:[x,c.top,w,c.h],seq:0}
+  stopCapture()
+  clearRepairUndo()
+  repairBar.classList.remove('high')
+  repairBar.hidden=false
+  j.resize=new ResizeObserver(()=>queueRepairPaint(j))
+  j.observer=new MutationObserver(records=>{
+    if(j.draft && !j.paintFailed && records.some(r=>r.target.id==='pdf-pages' || r.target.id==='pdf-pages-zh' ||
+        r.target.classList?.contains('page') && +r.target.dataset.page===j.page)) queueRepairPaint(j)
+  })
+  for(const id of ['pdf-pages','pdf-pages-zh']) j.observer.observe($(id),{childList:true,subtree:true})
+  await repairAction(j,'正在本地核对原文和译文…',async()=>{
+    const data=await repairCall(j,'open',{version,page:j.page,box:j.box})
+    Object.assign(j,data)
+    if(!reviewLive(j)) { void repairCall(j,'close').catch(()=>{}); return }
+    const intent=repairIntent(question)
+    if(intent==='formula' || intent==='code') return repairCall(j,intent)
+    if(intent==='reflow') {
+      if(!j.archive || !j.dual) throw Error('缺少译文归档或对照版，无法离线重排')
+      return repairCall(j,'page',{mode:'reflow'})
+    }
+    if(intent==='retry') {
+      if(!j.dual) throw Error('缺少对照版，无法重译整页')
+      repairNote(j,'等待授权')
+      return requestRepairApproval(j)
+    }
+    return sendRepair(j,question)
+  })
+}
+for(const [name,delta] of [['prev',-1],['next',1]]){
+  $('repair-'+name).onclick=()=>{
+    const j=reviewJob
+    if(!j?.draft) return
+    const next=j.choices[j.choices.findIndex(item=>item.id===j.draft)+delta]
+    if(next) void repairAction(j,'正在切换预览…',()=>repairCall(j,'select',{draft:j.draft,next:next.id}))
+  }
+}
+$('repair-reject').onclick=()=>{
+  if(reviewJob?.committing) return
+  releaseReview(reviewJob)
+  toast('已关闭校对，译文未更改')
+}
+$('repair-page').onclick=()=>{
+  const j=reviewJob
+  if(j) void revealRepair(j).catch(e=>repairNote(j,e.message,true))
+}
+$('repair-cancel').onclick=()=>{
+  const j=reviewJob
+  j.dismissed=true
+  j.approval=false
+  repairNote(j,'已取消重译，未产生重译费用')
+  repairControls(j)
+}
+$('repair-confirm').onclick=()=>{
+  const j=reviewJob
+  if(!j?.approval) return
+  j.dismissed=true
+  j.approval=false
+  void repairAction(j,'正在重译整页…',()=>repairCall(j,'page',{mode:'retry',confirm:'send-one-page'}))
+}
+function toggleRepairReply(open) {
+  const j=reviewJob
+  if(!j?.draft) return
+  j.replying=open
+  repairControls(j)
+  if(!open) $('repair-more').blur()
+}
+$('repair-more').onfocus=()=>toggleRepairReply(true)
+$('repair-back').onclick=()=>toggleRepairReply(false)
+repairBar.onkeydown=e=>{
+  e.stopPropagation()
+  if(e.key==='Escape' && !e.isComposing && reviewJob?.replying) toggleRepairReply(false)
+}
+$('repair-follow').onsubmit=e=>{
+  e.preventDefault()
+  const j=reviewJob,question=$('repair-more').value.trim()
+  if(!question || !j?.draft) return
+  j.replying=false
+  void repairAction(j,'正在处理回复…',async()=>{
+    const intent=repairIntent(question)
+    if(!intent && /为什么|什么|怎么|如何|解释|只问|不要改|不保留|不要保留|[？?]$/.test(question)) {
+      repairNote(j,'预览未变')
+      toast('这里用于修改预览。提问请使用截图提问')
+      return
+    }
+    if(intent==='retry') return requestRepairApproval(j)
+    if(intent==='reflow') return repairCall(j,'page',{mode:'reflow'})
+    if(intent==='formula' || intent==='code') {
+      const state=await repairCall(j,intent,{draft:j.draft})
+      $('repair-more').value=''
+      return state
+    }
+    return sendRepair(j,question)
+  })
+}
+function compareRepair(on) {
+  const j=reviewJob
+  if(!j) return
+  j.comparing=on
+  j.canvas?.classList.toggle('comparing',on)
+  $('repair-hold').setAttribute('aria-pressed',String(on))
+  repairControls(j)
+}
+const repairHold=$('repair-hold')
+repairHold.onpointerdown=e=>{
+  if(e.button!==0) return
+  repairHold.setPointerCapture(e.pointerId)
+  compareRepair(true)
+}
+repairHold.onpointerup=repairHold.onlostpointercapture=repairHold.onpointercancel=repairHold.onblur=()=>compareRepair(false)
+repairHold.onkeydown=e=>{if([' ','Enter'].includes(e.key)){e.preventDefault();compareRepair(true)}}
+repairHold.onkeyup=()=>compareRepair(false)
+window.addEventListener('blur',()=>compareRepair(false))
+async function reloadRepair(paper,version,revision) {
+  if(paper!==current) return
+  const mode=viewMode,scale=zoomScale,fit=fitMode,p=curPage,rightScale=zhZoom,rightFit=zhFit
+  const positions=splitCols().map(({pane,box})=>({pane,box,left:pane.scrollLeft,anchor:captureScrollAnchor(pane,box)}))
+  const oldRevision=zhState.activeRevision
+  selectedVersion=version===zhState.activeId?null:version
+  await refreshZhState()
+  if(paper!==current) return
+  // Non-active versions and a status watcher that already saw the change
+  // won't invalidate the cached visible document during refreshZhState.
+  if(oldRevision===zhState.activeRevision || version!==zhState.activeId) await invalidateAltViews()
+  if(paper!==current) return
+  if(version===zhState.activeId && revision!=null && zhState.activeRevision!=null && revision!==zhState.activeRevision)
+    toast('译文修订号已变化，已重新载入最新版本')
+  if(mode==='split') await openSplit()
+  else if(mode==='orig') await setViewMode('zh')
+  if(paper!==current) return
+  fitMode=fit
+  fitBtn.classList.toggle('active',fit)
+  const restoreRight=mode==='split' && viewMode==='split' && (rightScale!==zhZoom || rightFit!==zhFit)
+  if(restoreRight) {zhZoom=rightScale;zhFit=rightFit}
+  if(scale!==zoomScale || restoreRight) {zoomScale=scale;await rerender()}
+  if(paper!==current) return
+  if(pageMode==='paged' && p!==curPage) await goPage(p,true)
+  if(lazyView && pageMode!=='paged') await ensureLazyPage(positions[0].anchor.page || p)
+  if(paper===current) for(const {pane,box,left,anchor} of positions) {
+    if(!anchor.page && !anchor.ratio && p>1) anchor.page=p
+    restoreScrollAnchor(pane,box,anchor)
+    pane.scrollLeft=left
+  }
+}
+function clearRepairUndo() {
+  clearTimeout(repairUndo?.timer)
+  repairUndo=null
+  $('repair-notice').hidden=true
+}
+function showRepairUndo() {
+  clearTimeout(repairUndo.timer)
+  // The view menu retrieves the last undo independently via undo-info.
+  repairUndo.timer=setTimeout(clearRepairUndo,2500)
+  $('repair-undo').disabled=false
+  $('repair-notice').hidden=false
+}
+$('repair-accept').onclick=()=>{
+  const j=reviewJob
+  if(!j?.draft || !j.canvas?.isConnected || j.canvas.parentElement!==repairTarget(j) || j.comparing) return
+  void repairAction(j,'正在应用…',async()=>{
+    j.committing=true
+    repairControls(j)
+    const {version,revision,undoId}=await repairCall(j,'apply',{draft:j.draft,confirm:'publish-preview'})
+    j.applied=true
+    if(!reviewLive(j)) return
+    clearRepairUndo()
+    if(undoId) repairUndo={paper:j.paper,undoId,version}
+    releaseReview(j)
+    try {await reloadRepair(j.paper,version,revision)} catch {toast('已应用，请重新打开译文')}
+    if(j.paper!==current || reviewJob) return
+    if(!undoId) return toast('已更新当前译文',2500)
+    if(repairUndo?.undoId===undoId) showRepairUndo()
+  })
+}
+$('repair-undo').onclick=async()=>{
+  const u=repairUndo
+  if(!u || u.paper!==current) return
+  $('repair-undo').disabled=true
+  try {
+    const result=await reviewPost('/zh/repair',{...u.paper,action:'undo',undoId:u.undoId,version:u.version})
+    if(u.paper!==current) return
+    clearRepairUndo()
+    await reloadRepair(u.paper,result.version,result.revision)
+    if(u.paper===current) toast('已撤销修复')
+  } catch(e) {if(u.paper===current){$('repair-undo').disabled=false;toast(e.message)}}
 }
 
 let lazyView = null; // {doc, pane, container, scale, token, observer, pages: Map<pageNo,{div,page,vp,rendered,painting}>}
@@ -7578,7 +8230,23 @@ function openBarMenu(menuId, btnId) {
   closeBarMenus();
   $('theme-pop').style.display = 'none';
   closeCfgPop();
-  if (menuId === 'view-menu') syncViewMenu();
+  if (menuId === 'view-menu') {
+    syncViewMenu()
+    const undo=$('view-menu').querySelector('[data-act="undo-repair"]')
+    if(undo) {
+      undo.hidden=true
+      const paper=current,version=selectedVersion||zhState.activeId
+      if(paper && version && !zhState.busy && !reviewJob) {
+        reviewPost('/zh/repair',{...paper,version,action:'undo-info'}).then(({undoId})=>{
+          if(undoId && current===paper && !reviewJob && version===(selectedVersion||zhState.activeId)) {
+            undo.dataset.undoId=undoId
+            undo.dataset.version=version
+            undo.hidden=false
+          }
+        }).catch(()=>{})
+      }
+    }
+  }
   const menu = $(menuId), btn = $(btnId);
   menu.hidden = false;
   btn.setAttribute('aria-expanded', 'true');
@@ -7618,6 +8286,12 @@ $('view-menu').onclick = (e) => {
   else if (act === 'zh') $('zh-toggle').click();
   else if (act === 'dual') $('dual-toggle').click();
   else if (act === 'split') $('split-toggle').click();
+  else if (act === 'undo-repair' && !reviewJob && b.dataset.version===(selectedVersion||zhState.activeId)) {
+    clearRepairUndo()
+    repairUndo={paper:current,version:b.dataset.version,undoId:b.dataset.undoId}
+    $('repair-undo').disabled=false
+    $('repair-undo').click()
+  }
   else if (act === 'pages') void openPageJob();
   else if (act === 'versions') void openVersionsPop();
   else if (act === 'regen') $('zh-regen').click();

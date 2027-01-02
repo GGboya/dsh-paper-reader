@@ -8,6 +8,7 @@ export interface ImageLimits {
 }
 export interface ImageService {
   imageLimits: ImageLimits
+  saveImage?(input: {mediaType: 'image/png'; name: string; data: Uint8Array}): Promise<{attachmentId: string}>
   validateImage(input: { mediaType: string; data: Uint8Array }): Promise<void>
 }
 export type ImagePart = { type: 'image'; mediaType: string; data: string; name?: string }
