@@ -1,12 +1,13 @@
 import { repairAgentInstructions } from './repair-agents.ts'
 import { execFile } from 'node:child_process'
+import { tmpdir } from 'node:os'
 import { randomUUID } from 'node:crypto'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { lstatSync } from 'node:fs'
-import { copyFile, mkdir, mkdtemp, rm } from 'node:fs/promises'
+import { copyFile, mkdtemp, rm } from 'node:fs/promises'
 import { findBabeldoc, resolveDriverPython, zhStatus, type TranslatePaperRef } from './translate.ts'
-import { listTranslationVersions, publishRepair, undoRepair, repairUndoHandle, translationStoreDir, translationVariantPath, type PublishVersionInput } from './translation-versions.ts'
+import { listTranslationVersions, publishRepair, undoRepair, repairUndoHandle, translationVariantPath, type PublishVersionInput } from './translation-versions.ts'
 import { mergeAlignment } from './translation-alignment.ts'
 import type { PageSelection } from './page-selection.ts'
 
@@ -95,9 +96,15 @@ export class Repair {
     check(!this.locked,'正在处理，请稍后再关闭')
     clearTimeout(this.timer)
     repairs.delete(this.id)
-    for (const candidate of this.history) void discard(candidate.folder)
+    const cleanup = Promise.all(this.history.map(item => discard(item.folder)))
     this.history = []
     this.draft = undefined
+    return cleanup
+  }
+  static release(id:string, root:string, paper:{topic:string;name:string}) {
+    const job = repairs.get(id)
+    check(job && job.root === root && job.ref.topic === paper.topic && job.ref.name === paper.name)
+    return job.close()
   }
   static async open(root:string, ref:TranslatePaperRef, data:{page:number;version:string;box:number[]}) {
     const {page,version,box} = data
@@ -127,10 +134,8 @@ export class Repair {
     return processPdf<T>(this.python,{...this.files,page:this.page,box:this.box,...options})
   }
   private async folder() {
-    const store = translationStoreDir(this.ref)
-    await mkdir(store,{recursive:true})
-    check(lstatSync(store).isDirectory())
-    return mkdtemp(join(store,'.repair-'))
+    // A paper can move while a preview is open. Keep drafts outside its directory.
+    return mkdtemp(join(tmpdir(),'dpr-repair-'))
   }
   private async setDraft(folder:string,input:PublishVersionInput,preview:Preview, reason:string) {
     this.verify()
@@ -215,6 +220,7 @@ export class Repair {
       // Drop obsolete paragraph pairs on this page rather than cite stale translated text.
       const alignment = await mergeAlignment(this.ref,base,{total,pages:[this.page,...others]},null)
       const input: PublishVersionInput = {files,alignment,
+        ...(previous?.input.translatedPages ? {translatedPages:previous.input.translatedPages} : {}),
         target:{versionId:this.version,revision:base.revision??0},
         ...(!base.legacy && lstatSync(replay,{throwIfNoEntry:false})?.isFile()?{replaySource:replay}:{})}
       await this.setDraft(folder,input,preview,reason)
@@ -249,7 +255,9 @@ export class Repair {
           check(files.length===2 && !input.isCancelled?.())
           const preview=await this.run<Preview>({action:'previewPage',candidate:join(folder,'zh.pdf')})
           check(!input.isCancelled?.())
-          await this.setDraft(folder,{...input,files,...(input.replaySource?{replaySource:replay}:{})},preview,
+          const stagedInput = {...input,files,...(input.replaySource?{replaySource:replay}:{})}
+          if (mode === 'reflow') delete stagedInput.translatedPages
+          await this.setDraft(folder,stagedInput,preview,
             mode==='retry'?'整页重译':'离线重排')
           staged=true
         } catch(e){await discard(folder);throw e}
@@ -269,17 +277,17 @@ export class Repair {
       const version = await publishRepair(this.ref,{...this.draft.input,isCancelled:()=>{
         this.verify()
         return zhStatus(this.ref).busy
-      }},this.version)
+      }},this.version,this.active)
       const undoId=repairUndoHandle(this.ref,version.id)
       this.locked=false
-      this.close()
+      await this.close()
       return {version:version.id,revision:version.revision,undoId}
     } finally {this.locked=false}
   }
   static async undo(ref:TranslatePaperRef,version:string,undoId:string) {
     check(undoId && repairUndoHandle(ref,version)===undoId && !zhStatus(ref).busy,
       '译文已变化、正在处理或没有可撤销的修改')
-    const restored=await undoRepair(ref,version)
+    const restored=await undoRepair(ref,version,undoId)
     return {version:restored.id,revision:restored.revision}
   }
   followup(session:string,draft:string,question='') {
@@ -316,20 +324,45 @@ export class Repair {
       r.lastEvent=event.seq
     }
     const d=event.data
-    if(event.type==='tool/call' && d?.name==='ask_user_question' && d.callId){
+    if(event.type==='tool/call' && d?.name==='ask_user_question' && typeof d.callId==='string' && d.callId){
       r.question=d.callId
       r.choosing=true
-    } else if(event.type==='tool/result' && r.question && d?.message?.source?.callId===r.question){
+      return
+    }
+    const accept = (answer:unknown) => {
+      if (typeof answer !== 'string') return
+      const choice = answer.trim()
+      if (choice && !/^(取消|跳过|放弃|停止|暂不|算了|已跳过|不继续|cancel|skip)/i.test(choice)) r.resetRounds(choice)
+    }
+    if(event.type==='tool/result' && r.question && d?.message?.source?.callId===r.question){
       try {
         const value=JSON.parse(d.message.content[0].text)
-        if(Array.isArray(value.answers) && value.answers.some((a:{selected?:string[];custom?:string})=>
-          [...(Array.isArray(a.selected)?a.selected:[]),a.custom].some(v=>typeof v==='string' && v.trim() && !/^(取消|跳过|放弃|停止|暂不|算了|cancel|skip)/i.test(v.trim())))) r.resetRounds()
+        if (!Array.isArray(value.answers) || value.answers.length !== 1 || value.cancelled || value.skipped) return
+        const a=value.answers[0]
+        if (a.cancelled || a.skipped) return
+        if (a.selected?.length) {
+          if (Array.isArray(a.selected) && a.selected.length===1) accept(a.selected[0])
+        } else accept(a.custom)
       } catch { /* keep waiting for a deliberate reply */ }
     } else if(event.type==='user/message' && Array.isArray(d?.content)){
-      const text=d.content.find((part:{type:string})=>part.type==='text')?.text?.trim()
-      if(!text || text.startsWith('<system-reminder>') || /请用校对工具|请先调用 pdf_inspect/.test(text)) return
-      if(text.startsWith('<send_user_message_question_reply>') && (!r.question || !text.includes(r.question))) return
-      if(!/^(取消|跳过|放弃|停止|暂不|算了|cancel|skip)/i.test(text)) r.resetRounds(text)
+      const raw=d.content.find((part:{type:string})=>part.type==='text')?.text
+      if(typeof raw !== 'string') return
+      const text=raw.trim()
+      if(text.startsWith('<')) {
+        const tag='send_user_message_question_reply'
+        if (!r.question || !text.startsWith('<'+tag+'>') || !text.endsWith('</'+tag+'>')) return
+        try {
+          const items=JSON.parse(text.slice(tag.length+2,-tag.length-3))
+          if (!Array.isArray(items) || items.length!==1) return
+          const item=items[0]
+          if (item.skipped || item.cancelled || typeof item.questionItemId !== 'string') return
+          const key=JSON.parse(item.questionItemId)
+          if (Array.isArray(key) && key.length===3 && ['ask_user_question','request_user_input_async'].includes(key[0]) &&
+              key[1]===r.question && key[2]===0) accept(item.answer)
+        } catch { /* malformed or unrelated reply */ }
+        return
+      }
+      if (!r.question && !/请用校对工具|请先调用 pdf_inspect|send_user_message_question_reply/.test(text)) accept(text)
     }
   }
   bind(session:string,runPage:(mode:'retry'|'reflow')=>Promise<void>,images:boolean,question="") {

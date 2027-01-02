@@ -107,6 +107,15 @@ test('校对 · 会话隔离、受限工具、选区与整页预览、发布和�
   reply(2,'q1',{pending:true})
   reply(3,'stale',{answers:[{selected:['1']}]})
   await assert.rejects(invoke('preview'),/选择/)
+  const answer=(callId,answer)=>emit(scope,{type:'user/message',data:{content:[{type:'text',text:
+    '<send_user_message_question_reply>'+JSON.stringify([{questionItemId:JSON.stringify(['ask_user_question',callId,0]),answer}])+'</send_user_message_question_reply>'}]}})
+  for(const [key,value] of [['q1','取消'],['q1','跳过'],['q10','1'],['q1',{}]]){
+    answer(key,value)
+    await assert.rejects(invoke('preview'),/选择/)
+  }
+  answer('q1','1')
+  assert.equal(JSON.parse(await invoke('inspect')).waitingForChoice,false)
+  emit(scope,{type:'tool/call',data:{name:'ask_user_question',callId:'q1'}})
   reply(4,'q1',{answers:[{selected:['1']}]})
   await assert.rejects(invoke('preview','other'),/截图/)
   await assert.rejects(invoke('retry'),/授权/)
@@ -181,14 +190,14 @@ test('校对 · 会话隔离、受限工具、选区与整页预览、发布和�
   }
   const stale=await post('open')
   const result=await post('apply',{id,confirm:'publish-preview',draft:final.draft})
-  assert.equal(result.version,'v1')
+  assert.equal(result.version,'v2')
   assert.ok(result.undoId)
-  assert.equal((await post('undo-info')).undoId,result.undoId)
-  assert.equal(listTranslationVersions(paper).versions.length,1)
+  assert.equal((await post('undo-info',{version:result.version})).undoId,result.undoId)
+  assert.equal(listTranslationVersions(paper).versions.length,2)
   assert.equal((await pdf(final.draft)).status,409)
   await post('edit',{id:stale.id,text:'old',factor:1},409)
   await post('close',{id:stale.id})
-  const changed=translationVariantPath(paper,'zh','v1')
+  const changed=translationVariantPath(paper,'zh',result.version)
   assert.notDeepEqual(readFileSync(changed),original)
   writeFileSync(join(folder,'before.pdf'),original)
   execFileSync(python,['-c',[
@@ -199,12 +208,12 @@ test('校对 · 会话隔离、受限工具、选区与整页预览、发布和�
     '    if path.endswith("zh.pdf"): assert old[1].get_pixmap().samples==new[1].get_pixmap().samples',
     '    assert "KEEP THIS TEXT" in new[0].get_text() and "DMA old text" not in new[0].get_text()',
     '    if path.endswith("dual.pdf"):assert "acknowledgement" in new[0].get_text()'
-  ].join('\n'),changed,translationVariantPath(paper,'dual','v1')],{cwd:folder})
-  await post('undo',{undoId:'invalid'},409)
-  await post('undo',{undoId:result.undoId})
+  ].join('\n'),changed,translationVariantPath(paper,'dual',result.version)],{cwd:folder})
+  await post('undo',{version:result.version,undoId:'invalid'},409)
+  await post('undo',{version:result.version,undoId:result.undoId})
   assert.deepEqual(readFileSync(translationVariantPath(paper,'zh','v1')),original)
-  await post('undo',{undoId:result.undoId},409)
-  assert.equal((await post('undo-info')).undoId,null)
+  await post('undo',{version:result.version,undoId:result.undoId},409)
+  assert.equal((await post('undo-info',{version:result.version})).undoId,null)
   if(process.env.DPR_REPAIR_SMOKE==='1'){
     process.env.DPR_SKIP_ENGINE_ENSURE='1'
     const requests=[]
@@ -245,7 +254,7 @@ test('校对 · 会话隔离、受限工具、选区与整页预览、发布和�
     assert.ok((await post('preview',{id:pageJob.id,draft:state.draft})).full)
     const initial=await post('apply',{id:pageJob.id,confirm:'publish-preview',draft:state.draft})
     const count=requests.length
-    const reflow=await post('open')
+    const reflow=await post('open',{version:initial.version})
     assert.ok(reflow.archive)
     const offline=Repair.get(reflow.id,dataDir,paper)
     let calls=0
@@ -268,9 +277,18 @@ test('校对 · 会话隔离、受限工具、选区与整页预览、发布和�
     await assert.rejects(runAction('reflow'),/已尝试/)
     assert.equal(requests.length,count)
     await post('close',{id:reflow.id})
-    await post('undo',{undoId:initial.undoId})
+    await post('undo',{version:initial.version,undoId:initial.undoId})
     assert.deepEqual(readFileSync(translationVariantPath(paper,'zh','v1')),original)
   }
+  const pending=await post('open')
+  const candidate=await post('edit',{id:pending.id,text:'DMA',factor:1})
+  const path=Repair.get(pending.id,dataDir,paper).candidate(candidate.draft,'zh')
+  const {renameSync,existsSync}=await import('node:fs')
+  assert.ok(existsSync(path))
+  renameSync(folder,folder+'-renamed')
+  await post('close',{id:pending.id})
+  assert.equal(existsSync(path),false)
+  renameSync(folder+'-renamed',folder)
   if(!process.env.DPR_BROWSER) return
   const browser=await createRequire(import.meta.url)('playwright-core').chromium.launch({channel:process.env.DPR_BROWSER})
   try {
@@ -284,6 +302,9 @@ test('校对 · 会话隔离、受限工具、选区与整页预览、发布和�
     assert.deepEqual(await p.evaluate(()=>['这是什么意思？','不要改动，只解释','这里翻译错了','这些列表应该分行','请重新翻译这一页','这一页全部重新排版'].map(repairIntent)),['','','repair','repair','retry','reflow'])
     assert.deepEqual(await p.evaluate(()=>['这里是公式保留原来样式就行','公式是什么意思？','不要保留原样','保留原来的样式','这是公式，保持原样'].map(repairIntent)),['formula','','','formula','formula'])
     assert.deepEqual(await p.evaluate(()=>['修复这里，这是代码，应该保留原来的样式','代码原样保留','代码是什么意思？','不要恢复代码'].map(repairIntent)),['code','code','',''])
+    await p.evaluate(()=>setViewMode('orig'))
+    assert.equal(await p.evaluate(()=>shotRepairIntent({left:0},'把这段伪代码改成 Python')),'')
+    await p.evaluate(()=>setViewMode('zh'))
     await p.click('#shot-open')
     const rect=await p.locator('#pdf-pane .page').first().boundingBox()
     const move=(x,y)=>p.mouse.move(rect.x+rect.width*x,rect.y+rect.height*y)
@@ -333,7 +354,7 @@ test('校对 · 会话隔离、受限工具、选区与整页预览、发布和�
     await p.click('[data-act="undo-repair"]')
     await p.waitForFunction(()=>!repairUndo && zhState.activeId==='v1')
     assert.deepEqual(readFileSync(translationVariantPath(paper,'zh','v1')),original)
-    await p.waitForFunction(rev=>zhState.activeRevision===rev,process.env.DPR_REPAIR_SMOKE==='1'?6:4)
+    assert.equal(await p.evaluate(()=>zhState.activeRevision ?? 0),0)
     const manual=execFileSync(python,['-c',[
       'import pymupdf as pdf,sys',
       'd=pdf.open()',

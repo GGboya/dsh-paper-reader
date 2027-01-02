@@ -4762,9 +4762,15 @@ function stopCapture() {
   $('shot-preview').removeAttribute('src')
   $('shot-status').textContent = ''
 }
+function shotRepairIntent(c, text) {
+  if (!c || !zhState.zh || !(selectedVersion || zhState.activeId)) return ''
+  const translated = viewMode === 'zh' || (viewMode === 'dual' && c.left >= .5) ||
+    (viewMode === 'split' && c.lv?.pane === $('pdf-pane-zh'))
+  return translated ? repairIntent(text) : ''
+}
 function shotStatus(message = '') {
   $('shot-status').textContent = message
-  const intent=repairIntent(shotInput.value)
+  const intent=shotRepairIntent(capture,shotInput.value)
   $('shot-send').title=intent?'发送修复指令 (Enter)':'发送截图问题 (Enter)'
   $('shot-send').disabled = !capture || (!capture.image && !(intent && capture.width)) || !shotInput.value.trim() || !!capture.sending
 }
@@ -4906,7 +4912,7 @@ async function makeShot(c) {
 $('shot-send').onclick = async () => {
   const c = capture, question = shotInput.value.trim()
   if (!c || c.sending || !question || current !== c.paper) return
-  if (repairIntent(question)) return openRepair(c,question)
+  if (shotRepairIntent(c,question)) return openRepair(c,question)
   if (!c.image) return
   c.sending = true
   shotStatus('发送中…')
@@ -5400,7 +5406,7 @@ async function reloadRepair(paper,version,revision) {
   const mode=viewMode,scale=zoomScale,fit=fitMode,p=curPage,rightScale=zhZoom,rightFit=zhFit
   const positions=splitCols().map(({pane,box})=>({pane,box,left:pane.scrollLeft,anchor:captureScrollAnchor(pane,box)}))
   const oldRevision=zhState.activeRevision
-  selectedVersion=version===zhState.activeId?null:version
+  selectedVersion=null
   await refreshZhState()
   if(paper!==current) return
   // Non-active versions and a status watcher that already saw the change

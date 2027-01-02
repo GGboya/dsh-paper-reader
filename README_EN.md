@@ -27,7 +27,7 @@ Click **Ask with a screenshot** in the toolbar. Drag a rectangle on one page of 
 
 Select a region on the translated side with the screenshot tool. Enter “修复这里” to choose a repair in chat or “保留代码原样，翻译所有注释” to translate comments while preserving code. This requires the local PDF translation environment. The reader may expand the selection to a complete block and send relevant source text, translated text and previews to the model. Full-page retranslation requires separate confirmation and may incur charges.
 
-Hold to compare, switch candidates or refine the preview in place. Accept updates the current translation version and supports undoing the latest change. Reject discards the candidates. The original PDF stays intact.
+Hold to compare, switch candidates or refine the preview in place. Accept publishes and activates a new version. Undo returns to the previous version. Older translations remain available in the version list. Reject discards the candidates. The original PDF stays intact.
 
 ## Install
 

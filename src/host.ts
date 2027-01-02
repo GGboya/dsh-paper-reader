@@ -2252,6 +2252,11 @@ export function registerRoutes(ctx: Context, config: PluginConfig,
       }
       try {
         const root = libDir()
+        if (body.action === 'close') {
+          await Repair.release(body.id,root,body)
+          json(res,200,{ok:true})
+          return
+        }
         const ref = locateForWrite({topic:body.topic,name:body.name})
         if (body.action === 'open') {
           ref.pdfSource = await ensurePaperPdf(ref)
@@ -2274,7 +2279,6 @@ export function registerRoutes(ctx: Context, config: PluginConfig,
         else if (body.action === 'code') json(res,200,await job.restoreCode(body.draft))
         else if (body.action === 'formula') json(res,200,await job.restoreFormula(body.draft))
         else if (body.action === 'edit') json(res,200,await job.edit(body.text,body.factor,'本地调整',body.others))
-        else if (body.action === 'close') { job.close(); json(res,200,{ok:true}) }
         else if (body.action === 'apply' && body.confirm==='publish-preview') json(res,200,await job.apply(body.draft))
         else if (body.action === 'page' && (body.mode==='reflow' || (body.mode==='retry' && body.confirm==='send-one-page'))) {
           ref.pdfSource = await ensurePaperPdf(ref)
