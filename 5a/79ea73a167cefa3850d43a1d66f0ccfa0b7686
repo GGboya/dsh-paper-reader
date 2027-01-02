@@ -1,0 +1,21 @@
+README_EN.md
+  s_9049ba8211a43c::t_3376e3132393d7 57,63,69
+README.md
+  s_9049ba8211a43c::t_62b5033ae7ac83 57,63,69
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.10",
+  "base_commit_sha": "5a79ea73a167cefa3850d43a1d66f0ccfa0b7686",
+  "prompts": {},
+  "sessions": {
+    "s_9049ba8211a43c": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2c7b7-1a2f-72b1-b2a4-a34e32fa227c",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "ggboysongyuhang <ggboysongyuhang@didiglobal.com>"
+    }
+  }
+}
