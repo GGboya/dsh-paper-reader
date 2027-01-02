@@ -183,7 +183,7 @@ function assertWritableStore(ref: VersionPaperRef): void {
 }
 function readIndex(ref: VersionPaperRef) {
   return JSON.parse(readFileSync(indexPath(ref), 'utf8')) as {
-    activeId?: unknown; versions?: unknown; lastId?: number; legacyRetired?: boolean
+    activeId?: unknown; versions?: unknown; lastId?: number; legacyRetired?: boolean; undo?: RepairUndo
   }
 }
 
@@ -200,7 +200,7 @@ async function serializeWrite<T>(ref: VersionPaperRef, action: () => Promise<T>)
 function checkCancelled(isCancelled?: () => boolean) {
   if (isCancelled?.()) throw new Error('翻译已取消')
 }
-async function writeState(ref: VersionPaperRef, state: TranslationVersionState, isCancelled?: () => boolean): Promise<void> {
+async function writeState(ref: VersionPaperRef, state: TranslationVersionState, isCancelled?: () => boolean, undo?: RepairUndo): Promise<void> {
   assertWritableStore(ref)
   const dir = translationStoreDir(ref)
   await mkdir(dir, { recursive: true })
@@ -208,7 +208,7 @@ async function writeState(ref: VersionPaperRef, state: TranslationVersionState, 
   // 删除最高版本后也不复用 ID，避免旧任务通过 revision=0 检查。
   const lastId = highestVersionNumber(ref, state.versions, previous.lastId)
   const legacyRetired = previous.legacyRetired === true || state.versions.some(v => v.id === 'v1' && !!v.revision)
-  const payload = JSON.stringify({ v: 1, lastId, legacyRetired, activeId: state.activeId, versions: [...state.versions].sort(byNewest) }, null, 2)
+  const payload = JSON.stringify({ v: 1, lastId, legacyRetired, undo, activeId: state.activeId, versions: [...state.versions].sort(byNewest) }, null, 2)
   const tmp = join(dir, `index.json.tmp-${process.pid}-${randomBytes(4).toString('hex')}`)
   try {
     checkCancelled(isCancelled)
@@ -236,7 +236,7 @@ export async function publishTranslationVersion(ref: VersionPaperRef, input: Pub
   return serializeWrite(ref, () => publishLocked(ref, input))
 }
 
-async function publishLocked(ref: VersionPaperRef, input: PublishVersionInput): Promise<TranslationVersion> {
+async function publishLocked(ref: VersionPaperRef, input: PublishVersionInput, repairBase?: string): Promise<TranslationVersion> {
   checkCancelled(input.isCancelled)
   if (!input.files.length) throw new Error('没有可发布的译文产物')
   assertWritableStore(ref)
@@ -265,7 +265,9 @@ async function publishLocked(ref: VersionPaperRef, input: PublishVersionInput): 
       if (file.variant !== 'zh' && file.variant !== 'dual') throw new Error('未知译文变体')
       if (variants[file.variant] || !safeFile(file.source)) throw new Error('译文产物重复或文件无效')
       const target = join(dir, `${file.variant}.pdf`)
-      await rename(file.source, target)
+      // Drafts can live on a different drive. Keep them available if publication fails.
+      if (repairBase) await copyFile(file.source, target)
+      else await rename(file.source, target)
       variants[file.variant] = true
       bytes += fileBytes(target)
     }
@@ -291,7 +293,8 @@ async function publishLocked(ref: VersionPaperRef, input: PublishVersionInput): 
       bytes,
     }
     // A selection reads its base, but never replaces the user's archived files.
-    await writeState(ref, { activeId: id, versions: [version, ...state.versions] }, input.isCancelled)
+    const undo = repairBase ? { id, base: repairBase, token: randomBytes(16).toString('hex') } : undefined
+    await writeState(ref, { activeId: id, versions: [version, ...state.versions] }, input.isCancelled, undo)
     return version
   } catch (e) {
     // 只删这次新建的候选目录；index.json 尚未指向它，当前版本与历史版本都不动。
@@ -334,4 +337,52 @@ async function deleteLocked(ref: VersionPaperRef, id: string): Promise<Translati
     await rm(dir, { recursive: true, force: true })
   }
   return next
+}
+
+// Publish the immutable version and its single undo link in one index write.
+type RepairUndo = { id: string; base: string; token: string }
+
+export async function publishRepair(ref: VersionPaperRef, input: PublishVersionInput, versionId: string,
+  expectedActive: string | null = versionId): Promise<TranslationVersion> {
+  return serializeWrite(ref, async () => {
+    const state = listTranslationVersions(ref)
+    const base = state.versions.find(v => v.id === versionId)
+    if (state.warning || !base || state.activeId !== expectedActive || input.target?.versionId !== versionId)
+      throw new Error('译文版本已变化，请刷新后重试')
+    for (const variant of ['zh', 'dual'] as const) {
+      const file = input.files.find(f => f.variant === variant)
+      if (!!file !== base.variants[variant] || (file && !fileBytes(file.source))) throw new Error('校对文件不完整')
+    }
+    const replay = join(translationStoreDir(ref), translationVersionFolder(base), 'replay.sqlite')
+    const replaySource = input.replaySource ?? (!base.legacy && safeFile(replay) ? replay : undefined)
+    return publishLocked(ref, replaySource ? { ...input, replaySource } : input, versionId)
+  })
+}
+
+function currentUndo(ref: VersionPaperRef, id: string) {
+  const state = listTranslationVersions(ref)
+  if (state.warning || state.activeId !== id || !existsSync(indexPath(ref))) return null
+  const undo = readIndex(ref).undo
+  if (!undo || undo.id !== id || typeof undo.token !== 'string' || !/^[a-f0-9]{32}$/.test(undo.token)) return null
+  const base = state.versions.find(v => v.id === undo.base && v.id !== id)
+  return base ? { base, token: undo.token } : null
+}
+
+export function repairUndoHandle(ref: VersionPaperRef, id: string) {
+  try { return currentUndo(ref, id)?.token ?? null } catch { return null }
+}
+
+export async function undoRepair(ref: VersionPaperRef, id: string, token: string): Promise<TranslationVersion> {
+  return serializeWrite(ref, async () => {
+    const undo = currentUndo(ref, id)
+    if (!undo || undo.token !== token) throw new Error('没有可撤销的修改')
+    const { base } = undo
+    for (const variant of ['zh', 'dual'] as const) {
+      if (!base.variants[variant]) continue
+      const path = translationVariantPath(ref, variant, base.id)
+      if (!safeFile(path) || !fileBytes(path)) throw new Error('撤销文件不完整')
+    }
+    await activateLocked(ref, base.id)
+    return base
+  })
 }

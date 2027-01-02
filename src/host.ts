@@ -1,3 +1,5 @@
+import { repairUndoHandle } from './translation-versions.ts'
+import { Repair } from './repair.ts'
 // host.ts — webServer 路由：阅读器页面 + PDF 文件 + 转录数据接口 + 选中即问。
 // 壳层代码：只做 HTTP ↔ 纯函数核心(library/transcribe)的转接。
 
@@ -823,6 +825,30 @@ export function registerRoutes(ctx: Context, config: PluginConfig,
       if (n) annotationWrites.set(key, n)
       else annotationWrites.delete(key)
     }
+  }
+
+  const repairPage = (job:Repair,ref:PaperRef,root:string,mode:'retry'|'reflow',endpointId?:string) => {
+    if (root!==libDir() || locateForWrite({topic:ref.topic,name:ref.name}).pdfPath!==ref.pdfPath)
+      throw Error('文献已变化，请重新框选')
+    return job.startPage(mode,async (selection,stageRepair,finish)=>{
+      const options=(await readTranslateEndpointStore()).options
+      const metadata={selection,stageRepair}
+      if (selection.mode==='reflow') {
+        return (await restartTranslation(ref,root,{model:'offline',baseUrl:'http://127.0.0.1:1/v1',apiKey:'offline'},
+          {onFinish:finish},options,metadata)).started
+      }
+      const {endpoint,source}=await resolveTranslation(config.translate,undefined,endpointId)
+      const followed=source==='harness'?harnessModel():null
+      if (source==='none'||(source==='harness'&&!followed)) throw Error('翻译模型不可用，请重新选择')
+      const bridge=followed?await openHarnessTranslationBridge(llm!,followed,options.thinking):null
+      let started=false
+      try {
+        started=(await restartTranslation(ref,root,bridge?.endpoint??endpoint,{
+          onFinish:async()=>{finish();await bridge?.close()},
+        },options,{...metadata,provider:followed?.providerName??null,endpointId:endpointId??source})).started
+        return started
+      } finally { if(!started) await bridge?.close() }
+    })
   }
 
   const dispatch = async (req: Req, res: Res, url: URL) => {
@@ -2195,6 +2221,73 @@ export function registerRoutes(ctx: Context, config: PluginConfig,
       return
     }
 
+    if (sub === '/api/zh/repair/pdf' && req.method === 'GET') {
+      // Only expose the current candidate of this paper. Never accept a client file path.
+      try {
+        const q = url.searchParams
+        const job = Repair.get(q.get('id') || '',libDir(),locate(url))
+        const path = job.candidate(q.get('draft') || '',q.get('variant') || 'zh')
+        const size = (await stat(path)).size
+        const headers = {'content-type':'application/pdf','cache-control':'private, no-store',
+          'accept-ranges':'bytes','x-content-type-options':'nosniff'}
+        const range = req.headers.range?.match(/^bytes=(\d+)-(\d*)$/)
+        const start = range ? Number(range[1]) : 0
+        const end = range?.[2] ? Math.min(size-1,Number(range[2])) : size-1
+        if (start>end || start>=size) {
+          res.writeHead(416,{'content-range':'bytes */'+size})
+          res.end()
+          return
+        }
+        res.writeHead(range ? 206 : 200,{...headers,'content-length':end-start+1,
+          ...(range ? {'content-range':`bytes ${start}-${end}/${size}`} : {})})
+        pipeline(createReadStream(path,{start,end}),res,()=>{})
+      } catch { json(res,409,{error:'预览已过期，请重新框选'}) }
+      return
+    }
+
+    if (sub === '/api/zh/repair' && req.method === 'POST') {
+      const body = await readBody(req, 65536) as {
+        topic:string; name:string; action:string; id:string; draft:string; next:string; page:number; box:number[]
+        version:string; undoId:string; text:string; factor:number; mode:string; confirm:string; endpointId?:string; others?:number[]; start:number
+      }
+      try {
+        const root = libDir()
+        if (body.action === 'close') {
+          await Repair.release(body.id,root,body)
+          json(res,200,{ok:true})
+          return
+        }
+        const ref = locateForWrite({topic:body.topic,name:body.name})
+        if (body.action === 'open') {
+          ref.pdfSource = await ensurePaperPdf(ref)
+          json(res,200,await Repair.open(root,ref,body))
+          return
+        }
+        if (body.action === 'undo-info') {
+          json(res,200,{undoId:repairUndoHandle(ref,body.version)})
+          return
+        }
+        if (body.action === 'undo') {
+          json(res,200,await Repair.undo(ref,body.version,body.undoId))
+          return
+        }
+        const job = Repair.get(body.id,root,ref)
+        if (body.action === 'status') json(res,200,job.status())
+        else if (body.action === 'preview') json(res,200,job.preview(body.draft))
+        else if (body.action === 'select') json(res,200,job.select(body.draft,body.next))
+        else if (body.action === 'scan') json(res,200,await job.scan(body.start))
+        else if (body.action === 'code') json(res,200,await job.restoreCode(body.draft))
+        else if (body.action === 'formula') json(res,200,await job.restoreFormula(body.draft))
+        else if (body.action === 'edit') json(res,200,await job.edit(body.text,body.factor,'本地调整',body.others))
+        else if (body.action === 'apply' && body.confirm==='publish-preview') json(res,200,await job.apply(body.draft))
+        else if (body.action === 'page' && (body.mode==='reflow' || (body.mode==='retry' && body.confirm==='send-one-page'))) {
+          ref.pdfSource = await ensurePaperPdf(ref)
+          json(res,200,await repairPage(job,ref,root,body.mode,body.endpointId))
+        } else json(res,400,{error:'需要确认操作'})
+      } catch(err) { json(res,409,{error:readableError(err)}) }
+      return
+    }
+
     if (sub === '/api/zh/versions' && req.method === 'GET') {
       const ref = locate(url)
       json(res, 200, { ...listTranslationVersions(ref), busy: zhStatus(ref).busy, pageSelection: true })
@@ -2880,6 +2973,7 @@ export function registerRoutes(ctx: Context, config: PluginConfig,
       const service = getImages()
       const bytes = service?.imageLimits?.maxMessageImageBytes ?? 0
       const body = (await readBody(req, 1024 * 1024 + Math.ceil(bytes / 3) * 4)) as {
+        repairId?: string; reviewDraft?:string
         images?: unknown
         topic?: string; name?: string; path?: string
         question: string; selectedText?: string; page?: number | null
@@ -2983,13 +3077,28 @@ export function registerRoutes(ctx: Context, config: PluginConfig,
       const prompt = lines.join('\n')
       const { n, sessionId } = await selectPaperSession(ref, body.n, body.fresh ? 'fresh' : 'resume')
       try {
+        let review = ''
+        if (body.repairId) {
+          const dir=libDir()
+          const job=Repair.get(body.repairId,dir,ref)
+          review=body.reviewDraft ? job.followup(sessionId,body.reviewDraft,body.question) : job.bind(sessionId,async mode=>{
+            if(mode==='retry') throw Error('整页重译需要读者确认')
+            ref.pdfSource=await ensurePaperPdf(ref)
+            await repairPage(job,ref,dir,mode)
+          },images.length>0,body.question)
+        }
         const result = await sc.prompt({
           sessionId, mode: 'queue',
-          content: [{ type: 'text', text: prompt }, ...images],
+          content: [{ type: 'text', text: review ? body.question+'\n'+review : prompt }, ...images],
           requestId: randomUUID(),
         }, AbortSignal.timeout(30_000))
-        if (images.length && result?.accepted !== true) throw new Error('not accepted')
+        if ((images.length || body.repairId) && result?.accepted !== true) throw new Error('not accepted')
       } catch (err) {
+        if (body.repairId) {
+          try { if(!body.reviewDraft) Repair.get(body.repairId,libDir(),ref).unbind(sessionId) } catch { /* expired */ }
+          json(res,502,{error:'校对未确认送达，请检查伴读会话，或改用纯文字模式'})
+          return
+        }
         if (!images.length) throw err
         json(res, 502, { error: '未确认图片送达，请检查会话后重试' })
         return

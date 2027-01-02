@@ -2076,7 +2076,9 @@ test('VA16[契约·实现方自查③] 新增 live 用例不抢 GPU：t2 的测�
   assert.match(live, /CUDA OOM/, '文件里必须写明不触发解析的理由（可复核）')
   // 全仓库：真正会跑 MinerU 解析的只有**既有**的两个文件（mineru-live / mineru-routes 的 live 用例）
   const runners = []
-  for (const f of readdirSync(join(REPO, 'test'))) {
+  for (const entry of readdirSync(join(REPO, 'test'), { withFileTypes: true })) {
+    if (entry.isDirectory()) continue // Python unittest generates __pycache__ alongside the tests.
+    const f = entry.name
     const s = readFileSync(join(REPO, 'test', f), 'utf8')
     const callsParse = /transcribePaper\([^)]*source: 'mineru-local'/.test(s) || /\/api\/transcribe[\s\S]{0,200}source: 'mineru-local'/.test(s)
     const probesLive = /127\.0\.0\.1:8000/.test(s)
